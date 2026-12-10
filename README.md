@@ -70,6 +70,19 @@ The "Demo mode" badge disappears and the tiles show your real room.
 1. At console.anthropic.com, make an API key in your Sterling workspace, and set a **monthly spend limit** there.
 2. Put it in `.env` as `ANTHROPIC_API_KEY=` and run `./deploy/update.sh`.
 
+### 8. Drive it from your phone (Claude Code Remote Control)
+Do this once at the box, then you never need its keyboard again.
+```bash
+curl -fsSL https://claude.ai/install.sh | bash   # install Claude Code
+sudo apt install -y tmux
+cd ~/sterling
+claude                                            # first run: /login with your Claude (Pro) account, then /exit
+tmux new -s claude                                # a session that survives closing the terminal
+claude remote-control                             # prints a session link
+```
+Open the **Claude** app on your iPhone. The session shows up under Code (or open the link it printed). Everything runs on the Q558. Your phone is just the screen.
+If it ever stops (reboot), at the box or over Tailscale SSH run: `tmux new -s claude` then `cd ~/sterling && claude remote-control`.
+
 ---
 
 ## Everyday
