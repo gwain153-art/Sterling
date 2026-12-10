@@ -1,0 +1,23 @@
+# Everything Sterling needs on the Q558. Start with: docker compose up -d --build
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: homeassistant
+    network_mode: host          # needed so Home Assistant can find devices on your Wi-Fi
+    volumes:
+      - ./homeassistant:/config
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - TZ=Europe/London
+    restart: unless-stopped
+
+  sterling:
+    build: .
+    container_name: sterling
+    network_mode: host          # Sterling on :8000, reaches Home Assistant at localhost:8123
+    env_file: .env
+    environment:
+      - TZ=Europe/London
+    volumes:
+      - ./data:/app/data        # chat log, reminders, approvals, usage
+    restart: unless-stopped

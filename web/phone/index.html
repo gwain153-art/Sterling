@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sterling">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>Sterling</title>
+<link rel="manifest" href="/s/phone/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/s/phone/apple-touch-icon.png">
+<link rel="icon" href="/s/phone/icon.png">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/s/phone/phone.css">
+<script type="importmap">{"imports":{"three":"/s/vendor/three/three.module.min.js","three/addons/":"/s/vendor/three/addons/"}}</script>
+</head>
+<body>
+<div class="app home" id="app">
+  <header class="top">
+    <button class="icon back" id="back" aria-label="Back to home"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="brand"><b>Sterling</b><span class="status"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span></div>
+    <button class="icon" id="inboxBtn" aria-label="Inbox"><svg viewBox="0 0 24 24"><path d="M4 13l2.5-8h11L20 13v6H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg><span class="badge" id="badge" hidden></span></button>
+  </header>
+
+  <section class="orb" id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div><div class="state" id="state">Idle</div></section>
+  <div class="caption" id="caption"></div>
+
+  <div class="tiles" id="tiles">
+    <button class="tile" id="t-light"><small>Lights</small><strong id="v-light">–</strong></button>
+    <button class="tile" id="t-music"><small>Soundbar</small><strong id="v-music">–</strong></button>
+    <button class="tile" id="t-heat"><small>Heating</small><strong id="v-heat">–</strong><em id="v-heatsub"></em></button>
+    <button class="tile" id="t-next"><small id="k-next">Next up</small><strong id="v-next">–</strong></button>
+  </div>
+
+  <main class="chat" id="chat" aria-live="polite"></main>
+  <div class="sugg" id="sugg">
+    <button>Lights off</button><button>Lights to 30%</button><button>Pause</button><button>What's on tomorrow?</button><button>Remind me to charge the bike in 1 hour</button>
+  </div>
+
+  <form class="bar" id="bar" autocomplete="off">
+    <button type="button" class="icon wall" id="wall" aria-label="Show chats on the wall: on"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+    <button type="button" class="ask" id="ask" aria-label="Ask Sterling"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
+    <input class="inp" id="inp" placeholder="Ask Sterling" enterkeyhint="send" aria-label="Message">
+    <button type="submit" class="icon send" id="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+    <button type="button" class="icon" id="chatBtn" aria-label="Open chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="unread" id="unread"></span></button>
+  </form>
+</div>
+
+<div class="sheet-bg" id="inbox"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="inT">
+  <h2 id="inT">Inbox</h2>
+  <h3>Waiting for you</h3><div id="approvals"></div>
+  <h3>Reminders</h3><div id="reminders"></div>
+  <h3>Wall screen</h3>
+  <div class="seg" id="night" role="group" aria-label="Night mode"><button data-v="auto">Auto</button><button data-v="on">Night</button><button data-v="off">Day</button></div>
+  <button class="close" id="closeInbox">Close</button>
+</div></div>
+
+<div class="pair" id="pair" hidden><form class="pairbox" id="pairForm">
+  <h2>Pair this phone</h2>
+  <p>Enter the PIN from Sterling's settings file (STERLING_PIN).</p>
+  <input id="pin" inputmode="numeric" autocomplete="one-time-code" placeholder="PIN" aria-label="PIN">
+  <p class="err" id="pinErr" hidden>That PIN didn't work.</p>
+  <button class="go">Pair</button>
+</form></div>
+
+<div class="toast" id="toast" role="status"></div>
+<script type="module" src="/s/phone/phone.js"></script>
+</body>
+</html>

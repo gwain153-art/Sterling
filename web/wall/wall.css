@@ -1,0 +1,49 @@
+/* Sterling wall dashboard. Mono palette: black, white, grey, red only for alerts.
+   Laid out on a fixed 1600x900 stage that is scaled to whatever monitor it runs on. */
+:root{color-scheme:dark;--ink:#F5F5F5;--mute:#8A8A8A;--panel:#0e0e0e;--red:#FF3B30}
+[hidden]{display:none!important}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#000;color:var(--ink);font-family:"Inter Tight",system-ui,sans-serif;overflow:hidden;cursor:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+#fit{position:absolute;inset:0}
+#stage{width:1600px;height:900px;position:absolute;left:50%;top:50%;transform-origin:center;transition:filter 1.2s}
+#stage.night{filter:brightness(.32)}
+
+.col{position:absolute;top:70px;bottom:150px;width:360px;display:flex;flex-direction:column;gap:36px}
+.left{left:80px}
+.right{right:80px;top:150px;text-align:right;align-items:flex-end}
+.time{font-size:120px;font-weight:300;line-height:.95;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.date{font-size:26px;color:var(--mute);margin-top:10px}
+.k{font-size:18px;color:var(--mute);margin-bottom:6px}
+.v{font-size:34px;line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:360px}
+.sub{font-size:20px;color:var(--mute);margin-top:4px}
+.rems{display:flex;flex-direction:column;gap:8px}
+.rem{font-size:24px;line-height:1.25}
+.rem small{display:block;font-size:17px;color:var(--mute)}
+.rems .none{font-size:22px;color:#4d4d4d}
+.red .v,.red .k,.red .sub{color:var(--red)}
+
+.pill{position:absolute;top:70px;right:80px;font-size:18px;color:var(--mute);border:1px solid #262626;border-radius:22px;padding:8px 16px}
+.pill b{color:var(--ink);font-weight:500}
+.badge{z-index:2;position:absolute;top:24px;left:50%;transform:translateX(-50%);font-size:15px;color:var(--mute);border:1px solid #262626;border-radius:16px;padding:4px 12px}
+
+#orb{position:absolute;left:430px;top:20px;width:740px;height:640px}
+#orb canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.lbl{position:absolute;opacity:0;transform:translate(-50%,-170%);font-size:17px;color:var(--ink);white-space:nowrap;pointer-events:none;transition:opacity .3s}
+.lbl.r{color:var(--red)}
+
+.caps{position:absolute;left:540px;right:540px;top:665px;text-align:center}
+.state{font-size:20px;color:var(--mute)}
+.state.alert{color:var(--red)}
+.said{font-size:24px;color:var(--mute);margin-top:14px;min-height:30px;opacity:0;transition:opacity .4s}
+.reply{font-size:34px;margin-top:6px;min-height:46px;opacity:0;transition:opacity .4s;line-height:1.2}
+.show{opacity:1}
+
+.phone{position:absolute;left:80px;bottom:70px;width:420px;background:var(--panel);border:1px solid #1d1d1d;border-radius:18px;padding:16px 20px;opacity:0;transform:translateY(12px);transition:opacity .4s,transform .4s}
+.phone.show{opacity:1;transform:none}
+.phone .k{display:flex;justify-content:space-between}
+.phone .q{font-size:22px;margin:4px 0 8px}
+.phone .a{font-size:20px;color:var(--mute)}
+
+.conn{position:absolute;right:80px;bottom:70px;font-size:18px;color:var(--mute)}

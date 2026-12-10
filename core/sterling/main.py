@@ -1,0 +1,97 @@
+"""Sterling core: serves the wall and phone apps and the WebSocket they share."""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import load_settings
+from .home import FakeHome, HomeAssistant
+from .hub import Client, Hub
+from .memory import Memory
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+LOCAL = {"127.0.0.1", "::1", "localhost"}
+PROXY_HEADERS = ("x-forwarded-for", "forwarded", "cf-connecting-ip", "x-real-ip", "tailscale-user-login")
+
+
+def create_app(settings=None, home=None, memory=None, brain=None, background: bool = True) -> FastAPI:
+    s = settings or load_settings()
+    home = home or (FakeHome(s) if s.demo else HomeAssistant(s))
+    memory = memory or Memory(s.data_dir / "sterling.db")
+    hub = Hub(s, home, memory, brain)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(hub.run_forever()) if background else None
+        yield
+        if task:
+            task.cancel()
+
+    app = FastAPI(title="Sterling", lifespan=lifespan)
+    app.state.hub = hub
+
+    def allowed(socket: WebSocket, device: str, token: str) -> bool:
+        """Phones always need the PIN. Only the wall screen on the box itself gets in without it,
+        and never through a proxy or tunnel (those add forwarding headers)."""
+        if not s.pin or hmac.compare_digest(token or "", s.pin):
+            return True
+        host = socket.client.host if socket.client else None
+        proxied = any(h in socket.headers for h in PROXY_HEADERS)
+        return device == "wall" and host in LOCAL and not proxied
+
+    @app.get("/")
+    def root():
+        return RedirectResponse("/phone")
+
+    @app.get("/wall")
+    def wall():
+        return FileResponse(s.web_dir / "wall" / "index.html")
+
+    @app.get("/phone")
+    def phone():
+        return FileResponse(s.web_dir / "phone" / "index.html")
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "demo": s.demo, "claude": hub.brain.available, "clients": len(hub.clients),
+                "home_online": home.room.online}
+
+    @app.websocket("/ws")
+    async def ws(socket: WebSocket, device: str = "phone", token: str = ""):
+        if device not in ("wall", "phone"):
+            await socket.close(code=4400)
+            return
+        if not allowed(socket, device, token):
+            await socket.accept()
+            await socket.send_json({"t": "auth", "ok": False})
+            await socket.close(code=4401)
+            return
+        await socket.accept()
+        await socket.send_json({"t": "auth", "ok": True})
+        client = Client(socket, device)
+        await hub.join(client)
+        try:
+            while True:
+                msg = await socket.receive_json()
+                if isinstance(msg, dict):
+                    await hub.handle(client, msg)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            hub.drop(client)
+
+    app.mount("/s", StaticFiles(directory=s.web_dir), name="static")
+    return app
+
+
+app = None
+
+
+def get_app():  # uvicorn factory entry point
+    return create_app()

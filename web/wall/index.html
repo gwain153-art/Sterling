@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sterling</title>
+<link rel="icon" href="/s/phone/icon.png">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/s/wall/wall.css">
+<script type="importmap">{"imports":{"three":"/s/vendor/three/three.module.min.js","three/addons/":"/s/vendor/three/addons/"}}</script>
+</head>
+<body>
+<div id="fit"><div id="stage">
+  <aside class="col left">
+    <div><div class="time" id="time">--:--</div><div class="date" id="date"></div></div>
+    <div id="w-next"><div class="k">Next up</div><div class="v" id="next">–</div><div class="sub" id="nextWhen"></div></div>
+    <div id="w-rem"><div class="k">Reminders</div><div id="rems" class="rems"></div></div>
+  </aside>
+
+  <div class="pill" id="appr" hidden><b id="apprN">0</b> waiting on your phone</div>
+  <div class="badge" id="badge" hidden></div>
+
+  <aside class="col right">
+    <div id="w-light"><div class="k">Lights</div><div class="v" id="light">–</div></div>
+    <div><div class="k">Soundbar</div><div class="v" id="music">–</div></div>
+    <div id="w-heat"><div class="k">Heating</div><div class="v" id="heat">–</div><div class="sub" id="heatSub"></div></div>
+  </aside>
+
+  <section id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div></section>
+
+  <div class="caps">
+    <div class="state" id="state">Idle</div>
+    <div class="said" id="said"></div>
+    <div class="reply" id="reply"></div>
+  </div>
+
+  <div class="phone" id="phone"><div class="k"><span>From your phone</span><span>silent</span></div><div class="q" id="pq"></div><div class="a" id="pa"></div></div>
+  <div class="conn" id="conn" hidden>Reconnecting to Sterling…</div>
+</div></div>
+<script type="module" src="/s/wall/wall.js"></script>
+</body>
+</html>

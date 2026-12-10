@@ -1,0 +1,29 @@
+from fastapi.testclient import TestClient
+from sterling.main import create_app
+from sterling.memory import Memory
+from helpers import settings
+
+def test_pin_required_off_box_and_pages_served():
+    app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
+    c = TestClient(app)  # TestClient's host is "testclient", i.e. not local
+    assert c.get("/api/health").json()["demo"] is True
+    assert c.get("/wall").status_code == 200 and c.get("/phone").status_code == 200
+    with c.websocket_connect("/ws?device=phone&token=nope") as ws:
+        assert ws.receive_json() == {"t": "auth", "ok": False}
+    with c.websocket_connect("/ws?device=phone&token=4321") as ws:
+        assert ws.receive_json() == {"t": "auth", "ok": True}
+        assert ws.receive_json()["t"] == "state"
+        assert ws.receive_json()["t"] == "history"
+        ws.send_json({"t": "say", "text": "lights off"})
+        seen = [ws.receive_json() for _ in range(4)]
+        assert any(m.get("text") == "Lights off." for m in seen)
+
+def test_wall_needs_pin_when_not_on_the_box():
+    app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
+    with TestClient(app).websocket_connect("/ws?device=wall") as ws:
+        assert ws.receive_json() == {"t": "auth", "ok": False}
+
+def test_no_pin_means_open():
+    app = create_app(settings(pin=""), memory=Memory(":memory:"), background=False)
+    with TestClient(app).websocket_connect("/ws?device=phone") as ws:
+        assert ws.receive_json() == {"t": "auth", "ok": True}

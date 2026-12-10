@@ -1,0 +1,7 @@
+.env
+data
+homeassistant
+.git
+**/__pycache__
+**/.pytest_cache
+core/tests

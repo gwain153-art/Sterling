@@ -1,0 +1,221 @@
+"""The hub: keeps track of the wall and phones, routes every message, and runs the background loop.
+
+Routing rules:
+- A reply always goes back to the device that asked.
+- The room only speaks when the wall asked (voice). Phone chats show on the wall silently.
+- Private mode on the phone keeps its chats off the wall.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import itertools
+import logging
+from dataclasses import dataclass, field
+
+from fastapi import WebSocket
+
+from . import fastlane
+from .actions import Actions, Result, fmt_time
+from .brain import Brain
+
+log = logging.getLogger("sterling.hub")
+_ids = itertools.count(1)
+
+
+@dataclass
+class Client:
+    ws: WebSocket
+    kind: str  # "wall" or "phone"
+    id: int = field(default_factory=lambda: next(_ids))
+
+
+def _hm(s: str) -> dt.time:
+    h, m = s.split(":")
+    return dt.time(int(h), int(m))
+
+
+def is_night(now: dt.datetime, start: str, end: str) -> bool:
+    a, b, t = _hm(start), _hm(end), now.time()
+    return (t >= a or t < b) if a > b else (a <= t < b)
+
+
+class Hub:
+    def __init__(self, settings, home, memory, brain: Brain | None = None):
+        self.s, self.home, self.mem = settings, home, memory
+        self.actions = Actions(home, memory, settings)
+        self.brain = brain or Brain(self.actions, memory, settings)
+        self.clients: list[Client] = []
+        self.night_override: bool | None = None
+        self._night_last: bool | None = None
+        self._alerted = False
+        self.lock = asyncio.Lock()
+
+    # ---------- sending ----------
+    async def _send(self, c: Client, msg: dict) -> None:
+        try:
+            await c.ws.send_json(msg)
+        except Exception:
+            self.drop(c)
+
+    async def to(self, kind: str, msg: dict) -> None:
+        for c in [c for c in self.clients if c.kind == kind]:
+            await self._send(c, msg)
+
+    async def everyone(self, msg: dict) -> None:
+        for c in list(self.clients):
+            await self._send(c, msg)
+
+    def night(self) -> bool:
+        if self.night_override is not None:
+            return self.night_override
+        return is_night(dt.datetime.now(), self.s.night_start, self.s.night_end)
+
+    def snapshot(self) -> dict:
+        return {
+            "t": "state",
+            "room": self.home.room.to_dict(),
+            "reminders": [{"id": r["id"], "text": r["text"], "due": r["due"], "when": fmt_time(r["due"]) if r["due"] else ""}
+                          for r in self.mem.reminders()],
+            "approvals": self.mem.approvals(),
+            "night": self.night(),
+            "night_override": self.night_override,
+            "demo": self.s.demo,
+            "claude": self.brain.available,
+        }
+
+    async def push_state(self) -> None:
+        await self.everyone(self.snapshot())
+
+    # ---------- connections ----------
+    async def join(self, c: Client) -> None:
+        self.clients.append(c)
+        await self._send(c, self.snapshot())
+        if c.kind == "phone":
+            await self._send(c, {"t": "history", "messages": [
+                {"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in self.mem.recent(40)]})
+
+    def drop(self, c: Client) -> None:
+        if c in self.clients:
+            self.clients.remove(c)
+
+    # ---------- incoming ----------
+    async def handle(self, c: Client, msg: dict) -> None:
+        kind = msg.get("t")
+        if kind == "say":
+            await self.say(c, str(msg.get("text", ""))[:2000], bool(msg.get("private")))
+        elif kind == "approve":
+            await self.approve(c, int(msg.get("id", 0)), bool(msg.get("ok")))
+        elif kind == "done":
+            self.mem.finish_reminder(int(msg.get("id", 0)))
+            await self.push_state()
+        elif kind == "night":
+            self.night_override = msg.get("on")
+            await self.push_state()
+
+    async def say(self, c: Client, text: str, private: bool = False) -> None:
+        text = text.strip()
+        if not text:
+            return
+        async with self.lock:  # one conversation turn at a time
+            mirror = c.kind == "phone" and not private
+            self.mem.log(c.kind, "user", text, private)
+            await self._send(c, {"t": "msg", "role": "user", "text": text})
+            if mirror:
+                await self.to("wall", {"t": "convo", "from": "phone", "q": text})
+
+            intent = fastlane.parse(text)
+            audience = [c] + ([w for w in self.clients if w.kind == "wall"] if mirror else [])
+            if intent is None:
+                for x in audience:
+                    await self._send(x, {"t": "mode", "mode": "thinking"})
+                result = await self.brain.respond(text)
+            else:
+                result = await self.run(intent)
+            chips = (["Fast lane"] if intent else []) + [r for r in result.route if r != "Claude" or not intent]
+
+            for x in audience:
+                await self._send(x, {"t": "route", "labels": result.route})
+            self.mem.log("sterling", "sterling", result.reply, private)
+            await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips,
+                                 "speak": c.kind == "wall"})
+            if mirror:
+                await self.to("wall", {"t": "convo", "from": "phone", "q": text, "a": result.reply})
+            for x in audience:
+                await self._send(x, {"t": "mode", "mode": "idle"})
+        await self.push_state()
+
+    async def run(self, intent: fastlane.Intent) -> Result:
+        a, n = intent.args, intent.name
+        if n == "lights":
+            return await self.actions.lights(a["on"], a.get("brightness"))
+        if n == "heating":
+            return await self.actions.heating(a.get("temp"), a.get("delta"))
+        if n == "music":
+            return await self.actions.music(a["action"])
+        if n == "remind":
+            return await self.actions.remind(a["text"], a["due"])
+        if n == "calendar":
+            return self.actions.calendar()
+        if n == "time":
+            return Result(dt.datetime.now().strftime("It's %H:%M."), [])
+        return Result("Not sure what you meant.", [])
+
+    async def approve(self, c: Client, aid: int, ok: bool) -> None:
+        item = self.mem.resolve_approval(aid, ok)
+        if not item:
+            return
+        if ok:
+            result = await self.actions.run_approved(item["action"])
+            await self.everyone({"t": "route", "labels": ["Claude"] + result.route})
+            text = result.reply
+        else:
+            text = f"Cancelled: {item['title']}."
+        self.mem.log("sterling", "sterling", text)
+        await self._send(c, {"t": "msg", "role": "sterling", "text": text, "chips": ["Approvals"]})
+        await self.push_state()
+
+    # ---------- background ----------
+    async def tick(self) -> None:
+        """One pass of the background loop: refresh the room, alerts, reminders, night mode."""
+        before = self.home.room.to_dict()
+        await self.home.refresh()
+        changed = self.home.room.to_dict() != before
+
+        cur = self.home.room.heating_current
+        if cur is not None and cur < self.s.alert_min_temp and not self._alerted:
+            self._alerted = True
+            text = f"The heating has dropped to {cur:g}°."
+            await self.everyone({"t": "alert", "label": "Heating", "text": text})
+            await self._notify(text)
+        elif cur is not None and cur >= self.s.alert_min_temp + 0.5:
+            self._alerted = False
+
+        for r in self.mem.due_reminders():
+            self.mem.mark_notified(r["id"])
+            await self.everyone({"t": "reminder", "text": r["text"]})
+            await self._notify(f"Reminder: {r['text']}")
+            changed = True
+
+        auto = is_night(dt.datetime.now(), self.s.night_start, self.s.night_end)
+        if self._night_last is not None and auto != self._night_last:
+            self.night_override = None  # a manual toggle lasts until the next switchover
+            changed = True
+        self._night_last = auto
+
+        if changed:
+            await self.push_state()
+
+    async def _notify(self, text: str) -> None:
+        try:
+            await self.home.notify(text)
+        except Exception as e:
+            log.warning("notify failed: %s", e)
+
+    async def run_forever(self, every: float = 10) -> None:
+        while True:
+            try:
+                await self.tick()
+            except Exception:
+                log.exception("background tick failed")
+            await asyncio.sleep(every)

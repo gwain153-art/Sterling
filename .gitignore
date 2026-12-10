@@ -1,0 +1,6 @@
+.env
+data/
+homeassistant/
+__pycache__/
+*.pyc
+.pytest_cache/
