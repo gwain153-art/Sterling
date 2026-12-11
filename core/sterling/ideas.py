@@ -23,6 +23,7 @@ FRESH_FOR = 24 * 3600   # look again after a day
 STARTED = time.time()   # when this version of Sterling started
 RETRY_GAP = 3600        # after George has dealt with every idea, wait before suggesting more on its own
 MAX_TOKENS = 4000
+MIN_GOOD = 2            # fewer good ideas than this and the batch is thrown away
 
 SYSTEM = f"""You suggest upgrades to Sterling, George's home assistant. If George approves one, Claude Code builds it
 in Sterling's own code: a Python (FastAPI) core with Sterling's tools and fixed phrases, plus the phone app and
@@ -148,21 +149,29 @@ class Ideas:
             return fail("I've hit this month's API limit, so no new ideas until the 1st.")
         self.busy = True
         try:
-            resp = await self.brain.client.messages.create(
-                model=self.s.model, max_tokens=MAX_TOKENS, system=SYSTEM,
-                messages=[{"role": "user", "content": self.facts()}],
-                output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}})
-            self.mem.add_tokens(resp.usage.input_tokens + resp.usage.output_tokens)
-            text = "".join(b.text for b in resp.content if b.type == "text")
-            if resp.stop_reason != "end_turn" or not text:
-                log.warning("idea generation stopped early: %s", resp.stop_reason)
-                return fail("I couldn't come up with ideas just now. Try again in a bit.")
-            ideas = clean(json.loads(text).get("ideas", []))
-            if not ideas:
-                return fail("I couldn't come up with ideas just now. Try again in a bit.")
-            self.mem.replace_ideas(ideas)
-            return Result(f"{len(ideas)} new upgrade idea{'s' if len(ideas) > 1 else ''} in your inbox.", changed=True)
-        except Exception as e:  # network, auth, bad JSON
+            facts = self.facts()
+            for attempt in (1, 2):  # one retry if Claude's answer doesn't pass the checks
+                resp = await self.brain.client.messages.create(
+                    model=self.s.model, max_tokens=MAX_TOKENS, system=SYSTEM,
+                    messages=[{"role": "user", "content": facts}],
+                    output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}})
+                self.mem.add_tokens(resp.usage.input_tokens + resp.usage.output_tokens)
+                text = "".join(b.text for b in resp.content if b.type == "text")
+                if resp.stop_reason != "end_turn" or not text:
+                    log.warning("ideas attempt %d stopped early: %s", attempt, resp.stop_reason)
+                    continue
+                try:
+                    raw = json.loads(text).get("ideas", [])
+                except (ValueError, AttributeError):
+                    log.warning("ideas attempt %d: not JSON: %.300s", attempt, text)
+                    continue
+                ideas = clean(raw)
+                if len(ideas) >= MIN_GOOD:
+                    self.mem.replace_ideas(ideas)
+                    return Result(f"{len(ideas)} new upgrade ideas in your inbox.", changed=True)
+                log.warning("ideas attempt %d: only %d of %d passed the checks: %.500s", attempt, len(ideas), len(raw) if isinstance(raw, list) else 0, text)
+            return fail("I couldn't come up with good ideas just now. Try again in a bit.")
+        except Exception as e:  # network, auth
             log.warning("idea generation failed: %s", e)
             return fail("I couldn't reach Claude for ideas just now.")
         finally:
@@ -184,14 +193,21 @@ def ago(seconds: float) -> str:
     return f"{m} min ago" if m < 60 else f"{m // 60} h ago" if m < 48 * 60 else f"{m // 1440} days ago"
 
 
+def good(title: str, why: str, details: str) -> bool:
+    """Reject junk like a one-word title or "x" as details: an idea must be readable and buildable."""
+    return (len(title) >= 8 and len(title.split()) >= 2 and len(why) >= 20 and len(why.split()) >= 4
+            and len(details) >= 80 and len(details.split()) >= 15)
+
+
 def clean(raw) -> list[dict]:
-    out = []
+    out, seen = [], set()
     for i in raw if isinstance(raw, list) else []:
         if not isinstance(i, dict):
             continue
         title = str(i.get("title", "")).strip().rstrip(".")[:80]
         why = str(i.get("why", "")).strip()[:300]
         details = str(i.get("details", "")).strip()[:3000]
-        if title and details:
+        if good(title, why, details) and title.lower() not in seen:
+            seen.add(title.lower())
             out.append({"title": title, "why": why, "details": details})
     return out[:COUNT]

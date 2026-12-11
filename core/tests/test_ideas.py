@@ -28,7 +28,14 @@ def reply(ideas, stop="end_turn"):
     return NS(stop_reason=stop, content=[NS(type="text", text=text)], usage=NS(input_tokens=500, output_tokens=200))
 
 
-IDEAS = [{"title": f"Idea {n}", "why": f"Helps {n}.", "details": f"Build thing {n}. Test it."} for n in range(1, 4)]
+def idea(title):
+    return {"title": title, "why": f"It would make {title.lower()} quicker for George every day.",
+            "details": f"Build {title.lower()} in the core and show it on the phone and the wall screen. "
+                       "Add a fixed phrase for it and a test that sends the phrase and checks the reply."}
+
+
+IDEAS = [idea(f"Idea number {n}") for n in range(1, 4)]
+JUNK = [{"title": "Accept", "why": "x", "details": "x"}]
 POD = Device("media_player.pod", "media", "Bedroom homepod", playing=False)
 
 
@@ -48,7 +55,7 @@ async def test_generate_stores_ideas_from_facts_only(tmp_path):
     hub.mem.log("sterling", "sterling", "There's no light connected, so I can't do that.")
     hub.mem.log("phone", "user", "my secret thing", private=True)
     r = await hub.ideas.generate()
-    assert r.ok and [i["title"] for i in hub.ideas.list()] == ["Idea 1", "Idea 2", "Idea 3"]
+    assert r.ok and [i["title"] for i in hub.ideas.list()] == ["Idea number 1", "Idea number 2", "Idea number 3"]
     call = hub.brain.client.calls[0]
     assert call["output_config"]["format"]["type"] == "json_schema"
     facts = call["messages"][0]["content"]
@@ -67,8 +74,8 @@ async def test_asking_for_an_idea_makes_exactly_one_approval(tmp_path):
     phone = Client(FakeWS(), "phone"); await hub.join(phone)
     await hub.handle(phone, {"t": "idea", "id": first["id"], "action": "propose"})
     aps = hub.mem.approvals()
-    assert len(aps) == 1 and aps[0]["title"] == "Upgrade: Idea 1" and aps[0]["detail"] == first["details"]
-    assert [i["title"] for i in hub.ideas.list()] == ["Idea 2", "Idea 3"]
+    assert len(aps) == 1 and aps[0]["title"] == "Upgrade: Idea number 1" and aps[0]["detail"] == first["details"]
+    assert [i["title"] for i in hub.ideas.list()] == ["Idea number 2", "Idea number 3"]
     assert not list((tmp_path / "upgrades").glob("*.json"))   # nothing queued until the approval is approved
     await hub.handle(phone, {"t": "idea", "id": first["id"], "action": "propose"})
     assert len(hub.mem.approvals()) == 1                         # can't be proposed twice
@@ -87,22 +94,34 @@ async def test_wall_cannot_touch_ideas(tmp_path):
 
 @pytest.mark.asyncio
 async def test_dismissed_and_old_ideas_are_not_suggested_again(tmp_path):
-    hub = make(tmp_path, reply(IDEAS), reply([{"title": "Fresh", "why": "", "details": "Do it."}]))
+    hub = make(tmp_path, reply(IDEAS), reply([idea("Fresh idea one"), idea("Fresh idea two")]))
     await hub.ideas.generate()
     hub.ideas.dismiss(hub.ideas.list()[0]["id"])
     await hub.ideas.generate()
-    assert [i["title"] for i in hub.ideas.list()] == ["Fresh"]   # a new batch replaces the old one
+    assert [i["title"] for i in hub.ideas.list()] == ["Fresh idea one", "Fresh idea two"]   # a new batch replaces the old one
     facts = hub.brain.client.calls[1]["messages"][0]["content"]
-    assert "Idea 1 (suggested before)" in facts and "Idea 2 (suggested before)" in facts
+    assert "Idea number 1 (suggested before)" in facts and "Idea number 2 (suggested before)" in facts
 
 
 @pytest.mark.asyncio
 async def test_failures_leave_no_ideas_and_say_so(tmp_path):
-    hub = make(tmp_path, reply(IDEAS, stop="max_tokens"), RuntimeError("down"), reply([]))
-    for _ in range(3):
+    hub = make(tmp_path, reply(IDEAS, stop="max_tokens"), reply([]),   # two bad attempts
+               RuntimeError("down"))
+    for _ in range(2):
         r = await hub.ideas.generate()
         assert not r.ok and "couldn't" in r.reply
-    assert hub.ideas.list() == [] and hub.ideas.busy is False
+    assert hub.ideas.list() == [] and hub.ideas.busy is False and not hub.brain.client.replies
+
+
+@pytest.mark.asyncio
+async def test_junk_ideas_are_thrown_away_then_retried(tmp_path):
+    hub = make(tmp_path, reply(JUNK + [idea("Only one good idea")]), reply(IDEAS))
+    r = await hub.ideas.generate()
+    assert r.ok and len(hub.brain.client.calls) == 2           # first answer had one good idea, so it retried
+    titles = [i["title"] for i in hub.ideas.list()]
+    assert titles == ["Idea number 1", "Idea number 2", "Idea number 3"] and "Accept" not in titles
+    bad = make(tmp_path, reply(JUNK), reply(JUNK + JUNK))
+    assert not (await bad.ideas.generate()).ok and bad.ideas.list() == []
 
 
 @pytest.mark.asyncio
