@@ -58,3 +58,45 @@ async def test_device_names_come_from_settings():
     assert (await a.lights(True)).route == ["Home Assistant", "Desk lamp"]
     assert "HomePod" in next(t for t in tools_for(s) if t["name"] == "music")["description"]
     assert "Music on the HomePod" in a.snapshot() and "Desk lamp:" in a.snapshot()
+
+
+def test_tools_only_for_connected_devices():
+    from sterling.brain import tools_for
+    from sterling.home import Room
+    s = settings()
+    names = [t["name"] for t in tools_for(s, Room(has_media=True))]
+    assert names == ["music", "add_reminder", "request_change"]
+    assert len(tools_for(s, Room(has_light=True, has_heating=True, has_media=True))) == 5
+
+
+@pytest.mark.asyncio
+async def test_request_change_goes_to_inbox_then_file(tmp_path):
+    s = settings(anthropic_key="x", data_dir=tmp_path)
+    home, mem = FakeHome(s), Memory(":memory:")
+    fake = FakeClaude([
+        resp("tool_use", Block(type="tool_use", id="t1", name="request_change",
+                               input={"title": "Remove heating tile", "details": "No heating connected yet"})),
+        resp("end_turn", Block(type="text", text="Logged it in your inbox.")),
+    ])
+    actions = Actions(home, mem, s)
+    b = Brain(actions, mem, s, client=fake)
+    mem.log("phone", "user", "remove the heating tile")
+    r = await b.respond("remove the heating tile")
+    assert "Claude Code" in r.route
+    item = mem.approvals()[0]
+    assert item["title"] == "Change: Remove heating tile"
+    approved = mem.resolve_approval(item["id"], True)
+    done = await actions.run_approved(approved["action"])
+    text = (tmp_path / "change-requests.md").read_text()
+    assert "- [ ] " in text and "Remove heating tile: No heating connected yet" in text
+    assert "change-requests.md" in done.reply
+
+
+def test_persona_and_snapshot_are_honest():
+    from sterling.brain import PERSONA
+    from sterling.home import Room
+    assert "George built you" in PERSONA and 'Never reply "Done"' in PERSONA
+    s = settings()
+    home = FakeHome(s); home.room = Room(has_media=True, music_playing=True, track="Song")
+    snap = Actions(home, Memory(":memory:"), s).snapshot()
+    assert "Light: NOT CONNECTED" in snap and "Heating: NOT CONNECTED" in snap and "playing Song" in snap

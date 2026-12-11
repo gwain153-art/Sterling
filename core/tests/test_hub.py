@@ -82,3 +82,13 @@ def test_night_window_crosses_midnight():
     assert is_night(dt.datetime(2026,1,1,23,0), "22:30", "07:00")
     assert is_night(dt.datetime(2026,1,1,3,0), "22:30", "07:00")
     assert not is_night(dt.datetime(2026,1,1,12,0), "22:30", "07:00")
+
+
+@pytest.mark.asyncio
+async def test_fast_lane_refuses_devices_that_are_not_connected():
+    hub = make()
+    hub.home.room.has_light = False
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    await hub.say(phone, "lights off")
+    assert "isn't connected yet" in phone.ws.of("msg")[-1]["text"]
+    assert hub.home.room.light_on is True  # untouched

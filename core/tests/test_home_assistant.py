@@ -52,3 +52,18 @@ async def test_offline_is_reported_not_raised():
     s = settings(ha_url="http://ha", ha_token="tok")
     ha = HomeAssistant(s, httpx.AsyncClient(base_url="http://ha", transport=httpx.MockTransport(down)))
     assert (await ha.refresh()).online is False
+
+
+@pytest.mark.asyncio
+async def test_connected_flags_follow_what_home_assistant_has():
+    import httpx as _h
+    def handler(req):
+        p = req.url.path
+        if p == "/api/": return _h.Response(200, json={"message": "API running."})
+        if p == "/api/states/media_player.spotify": return _h.Response(200, json={"state": "paused", "attributes": {}})
+        if p == "/api/states/climate.heating": return _h.Response(200, json={"state": "unavailable", "attributes": {}})
+        return _h.Response(404)
+    s = settings(ha_url="http://ha", ha_token="tok")
+    ha = HomeAssistant(s, _h.AsyncClient(base_url="http://ha", transport=_h.MockTransport(handler)))
+    r = await ha.refresh()
+    assert r.online and r.has_media and not r.has_light and not r.has_heating

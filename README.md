@@ -106,4 +106,6 @@ Your data (chat log, reminders, approvals, usage) lives in `data/sterling.db`. H
 - `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (fixed phrases), `brain.py` (Claude lane + tools), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
 - `web/`: `shared/orb.js` (the orb), `shared/link.js` (WebSocket with reconnect), `wall/`, `phone/`. Three.js 0.160 is vendored in `web/vendor/three`, so the wall works offline.
 - Tests: `cd core && pip install -r requirements-dev.txt && pytest`. Run locally in demo mode: `cd core && uvicorn sterling.main:get_app --factory --port 8000`.
+- **Change requests:** George asks Sterling for changes from his phone; Sterling logs them to its inbox, and approved ones are appended to `data/change-requests.md`. Check that file at the start of a session, build what's unticked, and tick items off when done.
+- Sterling only offers controls for devices Home Assistant actually has (`has_light` / `has_heating` / `has_media` on the room); missing ones show "Not set up".
 - Rules: replies go back to the device that asked; the room only speaks for the wall (voice); phone chats mirror to the wall silently unless private; anything that spends, sends or goes past a limit goes through approvals.

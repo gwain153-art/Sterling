@@ -21,6 +21,10 @@ class Room:
     next_event: str = ""
     next_event_when: str = ""
     online: bool = True
+    # Which devices Home Assistant actually has. Sterling only offers what's connected.
+    has_light: bool = False
+    has_heating: bool = False
+    has_media: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -61,16 +65,22 @@ class HomeAssistant:
         except (httpx.HTTPError, HomeError) as e:
             log.warning("Home Assistant unreachable: %s", e)
             room.online = False
+            room.has_light = room.has_heating = room.has_media = False
             return room
         room.online = True
 
-        async def part(entity: str, read) -> None:
+        async def part(entity: str, read) -> bool:
             if not entity:
-                return
+                return False
             try:
-                read(await self._get(f"/api/states/{entity}"))
+                state = await self._get(f"/api/states/{entity}")
             except (httpx.HTTPError, HomeError) as e:
                 log.warning("couldn't read %s: %s", entity, e)
+                return False
+            if state.get("state") == "unavailable":
+                return False
+            read(state)
+            return True
 
         def read_light(light):
             room.light_on = light.get("state") == "on"
@@ -88,9 +98,9 @@ class HomeAssistant:
             title, artist = ma.get("media_title"), ma.get("media_artist")
             room.track = " - ".join(x for x in (title, artist) if x) or ""
 
-        await part(self.s.light_entity, read_light)
-        await part(self.s.heating_entity, read_heat)
-        await part(self.s.media_entity, read_media)
+        room.has_light = await part(self.s.light_entity, read_light)
+        room.has_heating = await part(self.s.heating_entity, read_heat)
+        room.has_media = await part(self.s.media_entity, read_media)
         if self.s.calendar_entity:
             try:
                 await self._refresh_calendar(room)
@@ -148,7 +158,8 @@ class FakeHome:
         self.s = settings
         self.room = Room(light_on=True, brightness=60, music_playing=True, track="Lo-fi beats",
                          heating_current=19.5, heating_target=20.0,
-                         next_event="Work", next_event_when="", online=True)
+                         next_event="Work", next_event_when="", online=True,
+                         has_light=True, has_heating=True, has_media=True)
         tomorrow = dt.datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0) + dt.timedelta(days=1)
         self.room.next_event_when = tomorrow.isoformat()
         self.notifications: list[str] = []
