@@ -23,7 +23,7 @@ def part_of_day(now: dt.datetime) -> str:
 
 
 def suggestions(room, now: dt.datetime, reminders: list[dict], approvals: list[dict],
-                upgrades: list[dict] | None = None, claude: bool = True) -> list[dict]:
+                upgrades: list[dict] | None = None, claude: bool = True, ideas: int = 0) -> list[dict]:
     pod = part_of_day(now)
     late = pod in ("evening", "night")
     chips: list[dict] = []
@@ -66,6 +66,9 @@ def suggestions(room, now: dt.datetime, reminders: list[dict], approvals: list[d
     if room.calendar:
         chips.append({"label": "What's on tomorrow?", "say": "what's on tomorrow"} if late
                      else {"label": "What's next?", "say": "what's next"})
+
+    if ideas and not approvals:
+        extra.append({"label": f"{ideas} upgrade idea{'s' if ideas > 1 else ''}", "open": "inbox"})
 
     chips += extra
     chips.append({"label": "Remind me…", "fill": "Remind me to "})

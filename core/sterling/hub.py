@@ -18,6 +18,7 @@ from fastapi import WebSocket
 from . import fastlane
 from .actions import Actions, Result, fmt_time
 from .brain import Brain
+from .ideas import Ideas
 from .suggest import suggestions
 from .upgrades import FINISHED, Upgrades
 
@@ -56,6 +57,8 @@ class Hub:
         self.lock = asyncio.Lock()
         self.version = version
         self._upgrades_seen: list | None = None
+        self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
+        self._tasks: set = set()
 
     # ---------- sending ----------
     async def _send(self, c: Client, msg: dict) -> None:
@@ -90,8 +93,12 @@ class Hub:
             "claude": self.brain.available,
             "nodes": self.nodes(),
             "upgrades": self.upgrades.list(),
+            "ideas": self.ideas.list(),
+            "ideas_on": self.ideas.available,
+            "ideas_busy": self.ideas.busy,
             "suggestions": suggestions(self.home.room, dt.datetime.now(), self.mem.reminders(), self.mem.approvals(),
-                                       self.upgrades.list() if self.upgrades else [], self.brain.available),
+                                       self.upgrades.list() if self.upgrades else [], self.brain.available,
+                                       ideas=len(self.ideas.list())),
             "version": self.version,
         }
 
@@ -113,6 +120,8 @@ class Hub:
     # ---------- connections ----------
     async def join(self, c: Client) -> None:
         self.clients.append(c)
+        if c.kind == "phone" and self.ideas.stale():
+            self.think_up_ideas()
         await self._send(c, self.snapshot())
         if c.kind == "phone":
             await self._send(c, {"t": "history", "messages": [
@@ -134,6 +143,11 @@ class Hub:
         elif kind == "done":
             self.mem.finish_reminder(int(msg.get("id", 0)))
             await self.push_state()
+        elif kind == "ideas" and c.kind == "phone":  # ideas are George's, on his phone only
+            self.think_up_ideas(c)
+            await self.push_state()
+        elif kind == "idea" and c.kind == "phone":
+            await self.idea(c, int(msg.get("id", 0)), str(msg.get("action", "")))
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
@@ -226,6 +240,36 @@ class Hub:
             text = f"Cancelled: {item['title']}."
         self.mem.log("sterling", "sterling", text)
         await self._send(c, {"t": "msg", "role": "sterling", "text": text, "chips": ["Approvals"]})
+        await self.push_state()
+
+    # ---------- upgrade ideas ----------
+    def think_up_ideas(self, c: Client | None = None) -> None:
+        """Generate ideas in the background; the phone sees them when they're ready."""
+        if self.ideas.busy or not self.ideas.available:
+            return
+        async def go():
+            r = await self.ideas.generate()
+            if c is not None and not r.ok:
+                await self._send(c, {"t": "toast", "text": r.reply})
+            await self.push_state()
+        self.ideas.busy = True  # shown straight away; generate() keeps it until done
+        task = asyncio.get_running_loop().create_task(self._ideas_task(go))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _ideas_task(self, go) -> None:
+        self.ideas.busy = False  # generate() sets it again for the actual call
+        try:
+            await go()
+        finally:
+            self.ideas.busy = False
+
+    async def idea(self, c: Client, iid: int, action: str) -> None:
+        if action == "propose":
+            r = self.ideas.propose(iid)
+            await self._send(c, {"t": "toast", "text": "In your approvals" if r.ok else r.reply})
+        elif action == "dismiss":
+            self.ideas.dismiss(iid)
         await self.push_state()
 
     # ---------- background ----------

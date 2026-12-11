@@ -121,3 +121,9 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 
 .toast{position:fixed;left:50%;bottom:calc(96px + var(--sb));transform:translateX(-50%);background:var(--ink);color:#000;font-size:14px;padding:8px 14px;border-radius:18px;opacity:0;transition:opacity .3s;pointer-events:none;z-index:20;max-width:90vw;text-align:center}
 .toast.show{opacity:1}
+.hrow{display:flex;align-items:center;justify-content:space-between}
+.more{height:32px;border-radius:10px;background:#1d1d1d;font-size:13px;padding:0 12px;color:var(--ink)}
+.more:disabled{opacity:.5}
+.idea details{margin-top:6px}
+.idea summary{font-size:13px;color:var(--mute);cursor:pointer}
+.idea .sum{white-space:pre-wrap}

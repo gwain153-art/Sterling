@@ -14,6 +14,7 @@ create table if not exists reminders(id integer primary key, ts real, text text,
 create table if not exists approvals(id integer primary key, ts real, title text, detail text, action text, status text default 'waiting');
 create table if not exists usage(month text primary key, tokens integer);
 create table if not exists upgrade_notices(job text, status text, ts real, primary key(job, status));
+create table if not exists ideas(id integer primary key, batch real, title text, why text, details text, status text default 'new');
 """
 
 
@@ -84,6 +85,36 @@ class Memory:
 
     def mark_announced(self, job: str, status: str) -> None:
         self._q("insert or ignore into upgrade_notices(job,status,ts) values(?,?,?)", (job, status, time.time()))
+
+    # upgrade ideas (suggestions only; one becomes an approval when George asks for it)
+    def ideas(self) -> list[dict]:
+        rows = self._q("select id,title,why,details from ideas where status='new' order by id").fetchall()
+        return [dict(r) for r in rows]
+
+    def replace_ideas(self, ideas: list[dict]) -> None:
+        now = time.time()
+        self._q("update ideas set status='replaced' where status='new'")
+        for i in ideas:
+            self._q("insert into ideas(batch,title,why,details) values(?,?,?,?)", (now, i["title"], i.get("why", ""), i["details"]))
+
+    def last_ideas_batch(self) -> float | None:
+        row = self._q("select max(batch) as b from ideas").fetchone()
+        return row["b"] if row and row["b"] is not None else None
+
+    def take_idea(self, iid: int) -> dict | None:
+        row = self._q("select id,title,why,details from ideas where id=? and status='new'", (iid,)).fetchone()
+        if not row:
+            return None
+        self._q("update ideas set status='proposed' where id=?", (iid,))
+        return dict(row)
+
+    def drop_idea(self, iid: int) -> None:
+        self._q("update ideas set status='dismissed' where id=? and status='new'", (iid,))
+
+    def idea_titles(self, limit: int = 40) -> list[str]:
+        """Earlier ideas (proposed, dismissed or replaced), so they aren't suggested again."""
+        rows = self._q("select title, status from ideas where status!='new' order by id desc limit ?", (limit,)).fetchall()
+        return [r["title"] for r in rows]
 
     # API usage cap
     @staticmethod

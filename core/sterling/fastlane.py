@@ -40,6 +40,18 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"how(?:'s| is| are) (?:my |the )?upgrades? (?:going|doing|getting on)|upgrade status|(?:any )?news on (?:my |the )?upgrades?", "upgrades", {}),
     (r"what(?:'s| is) (?:on |next)(?: (?:today|tomorrow))?|what(?:'s| is) on (?:today|tomorrow)|what(?:'s| is) my next (?:event|thing)", "calendar", {}),
 ]
+# One example phrase per kind of fixed command (a test checks each one really parses to its kind).
+# Used to tell the upgrade-idea generator what already works without AI.
+EXAMPLES = {
+    "lights": ["lights off", "lights to 30%", "dim the lights"],
+    "heating": ["heating to 21", "I'm cold"],
+    "music": ["pause", "play", "next track", "previous track"],
+    "time": ["what's the time"],
+    "upgrades": ["how's my upgrade going"],
+    "calendar": ["what's next", "what's on tomorrow"],
+    "remind": ["remind me to stretch in 20 minutes"],
+}
+
 _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]
 
 _BRIGHT = re.compile(r"(?:set |turn )?(?:the )?lights? (?:to |at )?(\d{1,3}) ?(?:%|percent)?|(?:set |dim )?(?:the )?lights? to (\d{1,3})")

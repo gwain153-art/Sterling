@@ -157,18 +157,34 @@ function renderInbox() {
   const up = state.upgrades || [];
   $("upWrap").hidden = !up.length;
   $("upgrades").innerHTML = up.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? ` · ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join("");
+  renderIdeas();
   $("reminders").innerHTML = rem.length ? rem.map((x) => `<div class="item row"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("")
     : `<div class="none">No reminders.</div>`;
   const o = state.night_override;
   const choice = o === true ? "on" : o === false ? "off" : "auto";
   document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
 }
+// Ideas: Sterling's own suggestions for upgrades. "Ask for this" turns one into a normal approval.
+function renderIdeas() {
+  const ideas = state.ideas || [], busy = !!state.ideas_busy;
+  $("ideaWrap").hidden = !state.ideas_on;
+  $("moreIdeas").disabled = busy;
+  $("moreIdeas").textContent = busy ? "Thinking…" : "New ideas";
+  $("ideas").innerHTML = ideas.length ? ideas.map((i) => `<div class="item idea"><b>${esc(i.title)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ""}
+    <details><summary>Details</summary><p class="sum">${esc(i.details)}</p></details>
+    <div class="acts"><button data-idea="${i.id}" data-do="dismiss">Not now</button><button class="yes" data-idea="${i.id}" data-do="propose">Ask for this</button></div></div>`).join("")
+    : `<div class="none">${busy ? "Thinking up ideas…" : "No ideas right now."}</div>`;
+}
+$("moreIdeas").onclick = () => { link.send({t: "ideas"}); };
+
 $("inboxBtn").onclick = () => $("inbox").classList.add("open");
 $("closeInbox").onclick = () => $("inbox").classList.remove("open");
 $("inbox").addEventListener("click", (e) => {
   if (e.target.id === "inbox") { $("inbox").classList.remove("open"); return; }
   const a = e.target.closest("[data-a]");
   if (a) { link.send({t: "approve", id: +a.dataset.a, ok: a.dataset.ok === "1"}); toast(a.dataset.ok === "1" ? "Approved" : "Rejected"); return; }
+  const i = e.target.closest("[data-idea]");
+  if (i) { link.send({t: "idea", id: +i.dataset.idea, action: i.dataset.do}); return; }
   const r = e.target.closest("[data-r]");
   if (r) { link.send({t: "done", id: +r.dataset.r}); return; }
   const n = e.target.closest("#night button");
@@ -225,4 +241,5 @@ link.on("state", render)
     caption(m.text); toast(m.text);
     if (app.classList.contains("home")) $("unread").classList.add("on");
   })
+  .on("toast", (m) => toast(m.text))
   .on("reminder", (m) => { orb.lightRoute(["Reminders", "Phone"]); caption(`Reminder: ${m.text}`); toast(`Reminder: ${m.text}`); });
