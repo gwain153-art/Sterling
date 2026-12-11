@@ -63,6 +63,9 @@ def tools_for(room, upgrades: bool = True) -> list[dict]:
     return tools
 
 
+MAX_TOKENS = 4096
+
+
 class Brain:
     def __init__(self, actions: Actions, memory, settings, client=None):
         self.a, self.mem, self.s = actions, memory, settings
@@ -126,9 +129,15 @@ class Brain:
         done: list[str] = []
         try:
             for _ in range(4):
-                resp = await self.client.messages.create(model=self.s.model, max_tokens=400, system=system,
+                # Thinking is on by default; low effort keeps chat replies quick, and the larger cap leaves
+                # room to think and still answer (400 tokens could all go on thinking, leaving no reply).
+                resp = await self.client.messages.create(model=self.s.model, max_tokens=MAX_TOKENS, system=system,
+                                                         output_config={"effort": "low"},
                                                          messages=messages, tools=tools_for(self.a.room, upgrades=from_george and self.a.upgrades is not None))
                 self.mem.add_tokens(resp.usage.input_tokens + resp.usage.output_tokens)
+                if resp.stop_reason == "max_tokens" and not any(b.type in ("text", "tool_use") for b in resp.content):
+                    log.warning("Claude ran out of tokens before answering")
+                    return Result(" ".join(done) or "That one needed more thought than I'm allowed. Try asking more simply.", route, changed)
                 if resp.stop_reason != "tool_use":
                     reply = " ".join(b.text for b in resp.content if b.type == "text").strip()
                     # Never invent a "Done": with no words from Claude, report what the tools actually said.

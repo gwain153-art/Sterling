@@ -118,3 +118,14 @@ def test_persona_and_snapshot_are_honest():
     assert "Light" not in snap and "Heating" not in snap and "No calendar is connected" in snap
     home.room.devices = []
     assert "No devices are connected" in Actions(home, Memory(":memory:"), s).snapshot()
+
+
+@pytest.mark.asyncio
+async def test_thinking_only_cutoff_never_returns_empty_and_room_is_given():
+    s = settings(anthropic_key="x"); mem = Memory(":memory:")
+    fake = FakeClaude([resp("max_tokens", Block(type="thinking", thinking="", signature="s"))])
+    b = Brain(Actions(FakeHome(s), mem, s), mem, s, client=fake)
+    mem.log("phone", "user", "propose an upgrade")
+    r = await b.respond("propose an upgrade")
+    assert r.reply and "Done" not in r.reply and "more simply" in r.reply
+    assert fake.calls[0]["max_tokens"] >= 2000 and fake.calls[0]["output_config"] == {"effort": "low"}
