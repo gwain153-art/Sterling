@@ -18,12 +18,14 @@ Your replies are often spoken aloud and shown on a wall screen, so:
 - You cannot yet read email, browse the web or change your own code. Say so plainly if asked.
 - If unsure, say you don't know."""
 
-TOOLS = [
-    {"name": "set_lights", "description": "Turn the bedroom light on or off, optionally at a brightness percent.",
+def tools_for(s) -> list[dict]:
+    """Claude's tools, described with this room's device names from settings."""
+    return [
+    {"name": "set_lights", "description": f"Turn the {s.light_name} on or off, optionally at a brightness percent.",
      "input_schema": {"type": "object", "properties": {"on": {"type": "boolean"}, "brightness": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": ["on"]}},
-    {"name": "set_heating", "description": "Set the heating target temperature in Celsius.",
+    {"name": "set_heating", "description": f"Set the {s.heating_name} target temperature in Celsius.",
      "input_schema": {"type": "object", "properties": {"temperature": {"type": "number"}}, "required": ["temperature"]}},
-    {"name": "music", "description": "Control Spotify on the soundbar.",
+    {"name": "music", "description": f"Control music on the {s.media_name}.",
      "input_schema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["play", "pause", "next", "previous"]}}, "required": ["action"]}},
     {"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'.",
      "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}},
@@ -83,7 +85,7 @@ class Brain:
         try:
             for _ in range(4):
                 resp = await self.client.messages.create(model=self.s.model, max_tokens=400, system=system,
-                                                         messages=messages, tools=TOOLS)
+                                                         messages=messages, tools=tools_for(self.s))
                 self.mem.add_tokens(resp.usage.input_tokens + resp.usage.output_tokens)
                 if resp.stop_reason != "tool_use":
                     reply = " ".join(b.text for b in resp.content if b.type == "text").strip()

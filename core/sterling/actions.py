@@ -6,9 +6,6 @@ from dataclasses import dataclass, field
 
 from .home import HomeError
 
-LIGHTS = ["Home Assistant", "Bulb"]
-HEAT = ["Home Assistant", "Heating"]
-MUSIC = ["Spotify", "Soundbar"]
 REMIND = ["Reminders", "Phone"]
 CAL = ["Calendar"]
 
@@ -44,6 +41,10 @@ def fmt_event(room) -> str:
 class Actions:
     def __init__(self, home, memory, settings):
         self.home, self.mem, self.s = home, memory, settings
+        # Orb routes use the device names from settings, so they match what the screens show.
+        self.LIGHTS = ["Home Assistant", settings.light_name]
+        self.HEAT = ["Home Assistant", settings.heating_name]
+        self.MUSIC = ["Home Assistant", settings.media_name]
 
     @property
     def room(self):
@@ -58,9 +59,9 @@ class Actions:
 
     async def lights(self, on: bool, brightness: int | None = None) -> Result:
         if not on:
-            return await self._safe(self.home.set_light(False), LIGHTS, "Lights off.")
+            return await self._safe(self.home.set_light(False), self.LIGHTS, "Lights off.")
         msg = f"Lights at {max(1, min(100, int(brightness)))}%." if brightness is not None else "Lights on."
-        return await self._safe(self.home.set_light(True, brightness), LIGHTS, msg)
+        return await self._safe(self.home.set_light(True, brightness), self.LIGHTS, msg)
 
     async def heating(self, temp: float | None = None, delta: float | None = None) -> Result:
         if temp is None:
@@ -73,12 +74,12 @@ class Actions:
                                         {"kind": "heating", "temp": temp})
             return Result(f"{temp:g}° is above your limit. I've put it in approvals for you.", ["Phone"], changed=bool(aid))
         if temp < 5:
-            return Result("That's too cold to set.", HEAT)
-        return await self._safe(self.home.set_heating(temp), HEAT, f"Heating set to {temp:g}°.")
+            return Result("That's too cold to set.", self.HEAT)
+        return await self._safe(self.home.set_heating(temp), self.HEAT, f"Heating set to {temp:g}°.")
 
     async def music(self, action: str) -> Result:
         replies = {"play": "Playing.", "pause": "Paused.", "next": "Skipped.", "previous": "Going back."}
-        return await self._safe(self.home.music(action), MUSIC, replies[action])
+        return await self._safe(self.home.music(action), self.MUSIC, replies[action])
 
     async def remind(self, text: str, due: float | None) -> Result:
         text = text.strip().rstrip(".")
@@ -93,15 +94,15 @@ class Actions:
 
     async def run_approved(self, action: dict) -> Result:
         if action.get("kind") == "heating":
-            return await self._safe(self.home.set_heating(action["temp"]), HEAT, f"Heating set to {action['temp']:g}°.")
+            return await self._safe(self.home.set_heating(action["temp"]), self.HEAT, f"Heating set to {action['temp']:g}°.")
         return Result("Done.", [])
 
     def snapshot(self) -> str:
         r = self.room
         parts = [
-            f"Lights: {'on at ' + str(r.brightness) + '%' if r.light_on else 'off'}",
-            f"Music: {'playing ' + r.track if r.music_playing else 'paused'}",
-            f"Heating: currently {r.heating_current}°, set to {r.heating_target}°",
+            f"{self.s.light_name}: {'on at ' + str(r.brightness) + '%' if r.light_on else 'off'}",
+            f"Music on the {self.s.media_name}: {'playing ' + r.track if r.music_playing else 'paused'}",
+            f"{self.s.heating_name}: currently {r.heating_current}°, set to {r.heating_target}°",
             f"Next calendar event: {fmt_event(r)}",
         ]
         rems = self.mem.reminders()

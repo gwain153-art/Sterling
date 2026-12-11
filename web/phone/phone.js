@@ -111,6 +111,10 @@ $("t-next").onclick = () => { view("chat"); send("what's next"); };
 function render(s) {
   state = s;
   const r = s.room;
+  if (s.names) {
+    $("k-light").textContent = s.names.light; $("k-heat").textContent = s.names.heating; $("k-music").textContent = s.names.media;
+    orb.setNames(s.names);
+  }
   $("v-light").textContent = lightText(r);
   $("t-light").classList.toggle("on", r.light_on);
   $("v-music").textContent = musicText(r);

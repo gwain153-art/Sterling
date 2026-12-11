@@ -30,7 +30,7 @@ async def test_tool_loop_runs_tools_and_tracks_tokens():
     mem.log("phone", "user", "make it cosy and stop the music")
     r = await b.respond("make it cosy and stop the music")
     assert r.reply.startswith("Done") and home.room.brightness == 40 and not home.room.music_playing
-    assert r.route == ["Claude", "Home Assistant", "Bulb", "Spotify", "Soundbar"]
+    assert r.route == ["Claude", "Home Assistant", "Light", "Speaker"]
     assert mem.tokens_this_month() == 240
     second = fake.calls[1]["messages"]
     assert second[-1]["content"][0]["type"] == "tool_result"
@@ -48,3 +48,13 @@ async def test_api_error_is_graceful():
         async def create(self, **kw): raise RuntimeError("network down")
     b = Brain(Actions(FakeHome(s), mem, s), mem, s, client=Boom([]))
     assert (await b.respond("hi")).reply == "I couldn't reach Claude just now."
+
+@pytest.mark.asyncio
+async def test_device_names_come_from_settings():
+    from sterling.brain import tools_for
+    s = settings(light_name="Desk lamp", media_name="HomePod"); home = FakeHome(s); mem = Memory(":memory:")
+    a = Actions(home, mem, s)
+    assert (await a.music("pause")).route == ["Home Assistant", "HomePod"]
+    assert (await a.lights(True)).route == ["Home Assistant", "Desk lamp"]
+    assert "HomePod" in next(t for t in tools_for(s) if t["name"] == "music")["description"]
+    assert "Music on the HomePod" in a.snapshot() and "Desk lamp:" in a.snapshot()

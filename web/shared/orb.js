@@ -17,20 +17,21 @@ export function createOrb(o){
 const {canvas}=o;
 let width=o.width,height=o.height;
 const TOOLS=["Claude","Calendar","Gmail","Reminders","Spotify","Browser","Home Assistant","Claude Code"];
-const DEVS=["Bulb","Heating","Soundbar","Jabra","Phone","Wall screen"];
+// light/heating/media are renamed at runtime to the names in Sterling's settings (setNames).
+const DEVS=[["light","Light"],["heating","Heating"],["media","Speaker"],[null,"Jabra"],[null,"Phone"],[null,"Wall screen"]];
 let seed=11;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
 const nodes=[];const MEM=96;
 const fib=(i,n)=>{const y=1-(i+.5)/n*2,r=Math.sqrt(1-y*y),t=i*2.399963;return new THREE.Vector3(Math.cos(t)*r,y,Math.sin(t)*r)};
 for(let i=0;i<MEM;i++)nodes.push({p:fib(i,MEM).multiplyScalar(.42+Math.pow(rnd(),.6)*.6),kind:'mem',act:0});
 TOOLS.forEach((l,i)=>nodes.push({p:fib(i,TOOLS.length).applyAxisAngle(new THREE.Vector3(1,0,0),.5).multiplyScalar(1.32),kind:'tool',label:l,act:0}));
-DEVS.forEach((l,i)=>nodes.push({p:fib(i,DEVS.length).applyAxisAngle(new THREE.Vector3(0,0,1),.9).multiplyScalar(1.62),kind:'dev',label:l,act:0}));
+DEVS.forEach(([role,l],i)=>nodes.push({p:fib(i,DEVS.length).applyAxisAngle(new THREE.Vector3(0,0,1),.9).multiplyScalar(1.62),kind:'dev',role,label:l,act:0}));
 const N=nodes.length,idx=l=>nodes.findIndex(n=>n.label===l);
 const adj=nodes.map(()=>new Set()),edges=[];
 const link=(a,b)=>{if(a===b||adj[a].has(b))return;adj[a].add(b);adj[b].add(a);edges.push([a,b])};
 const nearest=(i,k,f)=>nodes.map((n,j)=>[j,n.p.distanceTo(nodes[i].p)]).filter(([j])=>j!==i&&f(nodes[j])).sort((a,b)=>a[1]-b[1]).slice(0,k).map(x=>x[0]);
 for(let i=0;i<MEM;i++)nearest(i,3,n=>n.kind==='mem').forEach(j=>link(i,j));
 nodes.forEach((n,i)=>{if(n.kind==='tool')nearest(i,4,m=>m.kind==='mem').forEach(j=>link(i,j))});
-[["Bulb","Home Assistant"],["Heating","Home Assistant"],["Soundbar","Spotify"],["Soundbar","Home Assistant"],["Jabra","Claude"],["Phone","Claude"],["Wall screen","Claude"],["Browser","Claude"],["Claude Code","Claude"],["Calendar","Reminders"]].forEach(([a,b])=>link(idx(a),idx(b)));
+[["Light","Home Assistant"],["Heating","Home Assistant"],["Speaker","Spotify"],["Speaker","Home Assistant"],["Jabra","Claude"],["Phone","Claude"],["Wall screen","Claude"],["Browser","Claude"],["Claude Code","Claude"],["Calendar","Reminders"]].forEach(([a,b])=>link(idx(a),idx(b)));
 function route(from,to){const prev=new Array(N).fill(-1),seen=new Set([from]),q=[from];
   while(q.length){const c=q.shift();if(c===to)break;for(const n of adj[c])if(!seen.has(n)){seen.add(n);prev[n]=c;q.push(n)}}
   const out=[];for(let c=to;c!==-1;c=prev[c])out.unshift(c);return out[0]===from?out:[from,to]}
@@ -65,7 +66,7 @@ let mode='idle',alertT=-1,alertD=null,alertNode=-1,tw=0,spin=0;const pulses=[];
 const pulse=(a,b,red,sp)=>{if(pulses.length<PUL)pulses.push({a,b,t:0,sp:sp||2.2,red})};
 const firePath=(p,red)=>p.forEach((n,k)=>{if(k<p.length-1)setTimeout(()=>pulse(n,p[k+1],red),k*170)});
 function lightRoute(labels,cb){const c=idx('Claude');const entry=nearest(c,8,n=>n.kind==='mem')[Math.floor(rnd()*8)];nodes[entry].act=1;
-  let d=0;labels.forEach(l=>{const p=route(entry,idx(l));setTimeout(()=>firePath(p),d);d+=p.length*170+120});if(cb)setTimeout(cb,d+250)}
+  let d=0;labels.filter(l=>idx(l)>=0).forEach(l=>{const p=route(entry,idx(l));setTimeout(()=>firePath(p),d);d+=p.length*170+120});if(cb)setTimeout(cb,d+250)}
 function alert(label){alertNode=idx(label);alertD=new Array(N).fill(99);alertD[alertNode]=0;const q=[alertNode];
   while(q.length){const c=q.shift();for(const n of adj[c])if(alertD[n]===99){alertD[n]=alertD[c]+1;q.push(n)}}alertT=0;
   for(const n of adj[alertNode])pulse(alertNode,n,true,1.4)}
@@ -95,5 +96,6 @@ function frame(now){if(!running)return;
     out.push({label:n.label,x:(wp.x+1)/2*width,y:(1-wp.y)/2*height,front:z>-.2,act:n.act,red:alertT>=0&&alertD[i]<1})});o.onFrame(out)}
   requestAnimationFrame(frame)}
 requestAnimationFrame(frame);
-return{setMode:m=>{mode=m},get mode(){return mode},lightRoute,alert,resize,firePathTo:l=>firePath(route(idx('Claude'),idx(l))),stop:()=>{running=false}}
+function setNames(names){nodes.forEach(n=>{if(n.role&&names&&names[n.role])n.label=names[n.role]})}
+return{setNames,setMode:m=>{mode=m},get mode(){return mode},lightRoute,alert,resize,firePathTo:l=>{if(idx(l)>=0)firePath(route(idx('Claude'),idx(l)))},stop:()=>{running=false}}
 }

@@ -22,7 +22,7 @@ async def test_phone_chat_mirrors_silently_to_wall():
     convo = wall.ws.of("convo")
     assert convo[-1] == {"t": "convo", "from": "phone", "q": "lights to 25%", "a": "Lights at 25%."}
     assert not wall.ws.of("msg")  # the wall never speaks a phone chat
-    assert wall.ws.of("route")[-1]["labels"] == ["Home Assistant", "Bulb"]
+    assert wall.ws.of("route")[-1]["labels"] == ["Home Assistant", "Light"]
 
 @pytest.mark.asyncio
 async def test_private_mode_keeps_wall_out():

@@ -74,6 +74,10 @@ let last = null, linkState = "connecting";
 function render(s) {
   last = s;
   const r = s.room;
+  if (s.names) {
+    $("k-light").textContent = s.names.light; $("k-heat").textContent = s.names.heating; $("k-music").textContent = s.names.media;
+    orb.setNames(s.names);
+  }
   $("light").textContent = lightText(r);
   $("music").textContent = musicText(r);
   $("heat").textContent = heatText(r);

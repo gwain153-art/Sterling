@@ -82,6 +82,7 @@ class Hub:
             "night_override": self.night_override,
             "demo": self.s.demo,
             "claude": self.brain.available,
+            "names": {"light": self.s.light_name, "heating": self.s.heating_name, "media": self.s.media_name},
         }
 
     async def push_state(self) -> None:

@@ -27,6 +27,9 @@ class Settings:
     light_entity: str
     heating_entity: str
     media_entity: str
+    light_name: str
+    heating_name: str
+    media_name: str
     calendar_entity: str
     notify_service: str
     anthropic_key: str
@@ -54,6 +57,9 @@ def load_settings() -> Settings:
         light_entity=os.getenv("LIGHT_ENTITY", "light.bedroom"),
         heating_entity=os.getenv("HEATING_ENTITY", "climate.heating"),
         media_entity=os.getenv("MEDIA_ENTITY", "media_player.spotify"),
+        light_name=os.getenv("LIGHT_NAME", "").strip() or "Light",
+        heating_name=os.getenv("HEATING_NAME", "").strip() or "Heating",
+        media_name=os.getenv("MEDIA_NAME", "").strip() or "Speaker",
         calendar_entity=os.getenv("CALENDAR_ENTITY", ""),
         notify_service=os.getenv("NOTIFY_SERVICE", ""),
         anthropic_key=os.getenv("ANTHROPIC_API_KEY", ""),
