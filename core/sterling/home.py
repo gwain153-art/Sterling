@@ -54,30 +54,48 @@ class HomeAssistant:
             raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
 
     async def refresh(self) -> Room:
+        """Read each device on its own, so one missing device doesn't hide the rest."""
         room = self.room
         try:
-            light = await self._get(f"/api/states/{self.s.light_entity}")
+            await self._get("/api/")
+        except (httpx.HTTPError, HomeError) as e:
+            log.warning("Home Assistant unreachable: %s", e)
+            room.online = False
+            return room
+        room.online = True
+
+        async def part(entity: str, read) -> None:
+            if not entity:
+                return
+            try:
+                read(await self._get(f"/api/states/{entity}"))
+            except (httpx.HTTPError, HomeError) as e:
+                log.warning("couldn't read %s: %s", entity, e)
+
+        def read_light(light):
             room.light_on = light.get("state") == "on"
             b = light.get("attributes", {}).get("brightness")
             room.brightness = round(b / 255 * 100) if (room.light_on and b) else (100 if room.light_on else 0)
 
-            heat = await self._get(f"/api/states/{self.s.heating_entity}")
+        def read_heat(heat):
             a = heat.get("attributes", {})
             room.heating_current = a.get("current_temperature")
             room.heating_target = a.get("temperature")
 
-            media = await self._get(f"/api/states/{self.s.media_entity}")
+        def read_media(media):
             room.music_playing = media.get("state") == "playing"
             ma = media.get("attributes", {})
             title, artist = ma.get("media_title"), ma.get("media_artist")
             room.track = " - ".join(x for x in (title, artist) if x) or ""
 
-            if self.s.calendar_entity:
+        await part(self.s.light_entity, read_light)
+        await part(self.s.heating_entity, read_heat)
+        await part(self.s.media_entity, read_media)
+        if self.s.calendar_entity:
+            try:
                 await self._refresh_calendar(room)
-            room.online = True
-        except (httpx.HTTPError, HomeError) as e:
-            log.warning("refresh failed: %s", e)
-            room.online = False
+            except (httpx.HTTPError, HomeError) as e:
+                log.warning("calendar refresh failed: %s", e)
         return room
 
     async def _refresh_calendar(self, room: Room) -> None:

@@ -11,6 +11,8 @@ def fake_ha(calls):
     def handler(req: httpx.Request):
         assert req.headers["authorization"] == "Bearer tok"
         p = req.url.path
+        if p == "/api/":
+            return httpx.Response(200, json={"message": "API running."})
         if p.startswith("/api/states/"):
             e = p.split("/")[-1]
             return httpx.Response(200, json=states[e]) if e in states else httpx.Response(404)
@@ -37,7 +39,16 @@ async def test_refresh_and_services():
                      ("/api/services/notify/mobile_app_phone", {"title": "Sterling", "message": "hi"})]
 
 @pytest.mark.asyncio
-async def test_offline_is_reported_not_raised():
+async def test_missing_device_doesnt_hide_the_rest():
     s = settings(ha_url="http://ha", ha_token="tok", light_entity="light.missing")
     ha = HomeAssistant(s, httpx.AsyncClient(base_url="http://ha", headers={"Authorization": "Bearer tok"}, transport=httpx.MockTransport(fake_ha([]))))
+    r = await ha.refresh()
+    assert r.online and r.heating_current == 18.5 and r.track == "Song - Band"
+
+@pytest.mark.asyncio
+async def test_offline_is_reported_not_raised():
+    def down(req):
+        raise httpx.ConnectError("refused")
+    s = settings(ha_url="http://ha", ha_token="tok")
+    ha = HomeAssistant(s, httpx.AsyncClient(base_url="http://ha", transport=httpx.MockTransport(down)))
     assert (await ha.refresh()).online is False
