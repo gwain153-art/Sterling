@@ -1,0 +1,19 @@
+# Starts Claude Code Remote Control in a tmux session called "claude" at boot.
+# Installed by deploy/remote-control-setup.sh as a systemd --user service (needs linger, which upgrader-setup.sh enables).
+# If a "claude" tmux session already exists it is left alone.
+[Unit]
+Description=Claude Code Remote Control in tmux (session "claude")
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=@REPO@
+# Wait for the network, then keep remote-control running inside tmux (restarts 10s after it exits).
+ExecStart=/bin/sh -c 'for i in $(seq 1 30); do getent hosts api.anthropic.com >/dev/null && break; sleep 2; done; tmux has-session -t claude 2>/dev/null || tmux new-session -d -s claude -c @REPO@ "while true; do claude remote-control; echo restarting in 10s; sleep 10; done"'
+ExecStop=/bin/sh -c 'tmux kill-session -t claude 2>/dev/null || true'
+
+[Install]
+WantedBy=default.target

@@ -88,7 +88,7 @@ tmux new -s claude                                # a session that survives clos
 claude remote-control                             # prints a session link
 ```
 Open the **Claude** app on your iPhone. The session shows up under Code (or open the link it printed). Everything runs on the Q558. Your phone is just the screen.
-If it ever stops (reboot), at the box or over Tailscale SSH run: `tmux new -s claude` then `cd ~/sterling && claude remote-control`.
+To start it on every boot (in tmux session `claude`, restarted if it exits), run once: `./deploy/remote-control-setup.sh`. See it with `tmux attach -t claude` (detach: Ctrl+B then D). Status: `systemctl --user status sterling-remote-control`.
 
 ### 9. Self-upgrades (Claude Code on your Pro plan)
 Sterling can propose changes to itself. Each one arrives in your phone inbox as **one approval** with the full details. Nothing runs until you tap Approve, and upgrades can only be started from your own chat, never from emails, web pages or calendar text.
