@@ -13,18 +13,14 @@
 <div id="fit"><div id="stage">
   <aside class="col left">
     <div><div class="time" id="time">--:--</div><div class="date" id="date"></div></div>
-    <div id="w-next"><div class="k">Next up</div><div class="v" id="next">–</div><div class="sub" id="nextWhen"></div></div>
+    <button class="tile" id="w-next" hidden><div class="k">Next up</div><div class="v" id="next">–</div><div class="sub" id="nextWhen"></div></button>
     <div id="w-rem"><div class="k">Reminders</div><div id="rems" class="rems"></div></div>
   </aside>
 
   <div class="pill" id="appr" hidden><b id="apprN">0</b> waiting on your phone</div>
   <div class="badge" id="badge" hidden></div>
 
-  <aside class="col right">
-    <div id="w-light"><div class="k" id="k-light">Light</div><div class="v" id="light">–</div></div>
-    <div><div class="k" id="k-music">Speaker</div><div class="v" id="music">–</div></div>
-    <div id="w-heat"><div class="k" id="k-heat">Heating</div><div class="v" id="heat">–</div><div class="sub" id="heatSub"></div></div>
-  </aside>
+  <aside class="col right" id="devs"></aside>
 
   <section id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div></section>
 
@@ -36,6 +32,8 @@
 
   <div class="phone" id="phone"><div class="k"><span>From your phone</span><span>silent</span></div><div class="q" id="pq"></div><div class="a" id="pa"></div></div>
   <div class="conn" id="conn" hidden>Reconnecting to Sterling…</div>
+  <form class="ask" id="ask" hidden autocomplete="off"><input id="askIn" aria-label="Ask Sterling" placeholder="Ask Sterling" spellcheck="false"><span>Enter to send · Esc to close</span></form>
+  <div class="ver" id="ver"></div>
 </div></div>
 <script type="module" src="/s/wall/wall.js"></script>
 </body>

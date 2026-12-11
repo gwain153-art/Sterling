@@ -34,7 +34,11 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .caption.show{opacity:1}
 
 /* tiles */
-.tiles{flex:none;display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:4px 16px 10px}
+/* One tile per discovered device (+ calendar). Two columns; an odd last tile spans the row, so any count from 1 up leaves no gap. */
+.tiles{flex:none;display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:4px 16px 10px;max-height:42vh;overflow-y:auto;scrollbar-width:none}
+.tiles::-webkit-scrollbar{display:none}
+.tiles.odd .tile:last-child{grid-column:1/-1}
+.tiles.n1 .tile{min-height:72px}
 .tile{background:var(--panel);border-radius:16px;padding:11px 14px;min-height:84px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;border:1px solid transparent;transition:border-color .3s}
 .tile small{font-size:12px;color:var(--mute)}
 .tile strong{font-weight:500;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -73,7 +77,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .unread.on{display:block}
 
 /* views */
-.app.home .chat,.app.home .sugg,.app.home .inp,.app.home .send{display:none}
+.app.home .chat,.app.home .inp,.app.home .send{display:none}
 .app.home .bar{justify-content:space-between;padding-left:24px;padding-right:24px}
 .app.chatv .tiles,.app.chatv .caption,.app.chatv .ask,.app.chatv #chatBtn,.app.chatv #labels{display:none}
 .app.chatv .orb{flex:0 0 auto;height:min(120px,16vh);min-height:80px}
@@ -95,6 +99,11 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .acts button{flex:1}
 .acts .yes{background:var(--ink);color:#000;font-weight:500}
 .none{color:var(--mute);font-size:14px;padding:2px 0 4px}
+.item .detail{display:block;white-space:pre-wrap;margin-top:4px;max-height:40vh;overflow-y:auto}
+.item .sum{font-size:13px;margin:6px 0 0;white-space:pre-wrap}
+.st-failed,.st-rolled_back,.st-blocked{color:var(--red)!important}
+.st-done{color:var(--ink)!important}
+.ver{font-size:11px;color:#4d4d4d;text-align:center;margin:12px 0 0}
 .seg{display:flex;background:var(--panel);border-radius:12px;padding:3px}
 .seg button{flex:1;height:40px;border-radius:10px;font-size:14px;color:var(--mute)}
 .seg button[aria-pressed=true]{background:#2a2a2a;color:var(--ink)}

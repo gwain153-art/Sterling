@@ -1,10 +1,13 @@
-// Sterling wall dashboard: shows the room, mirrors phone chats silently, speaks only for voice.
+// Sterling wall dashboard: shows the room, mirrors phone chats silently, speaks only for its own questions.
+// Input: device tiles are clickable, typing opens a box that asks Sterling as the wall,
+// the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc} from "/s/shared/link.js";
-import {when, lightText, musicText, heatText, heatSub} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, devAction} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
+const POINTER_IDLE_MS = 3000, ASK_IDLE_MS = 20000, WAKE_MS = 60000;
 
 // Fit the 1600x900 stage to the monitor.
 function fit() {
@@ -24,21 +27,10 @@ tick();
 setInterval(tick, 5000);
 
 // Orb + labels for whichever nodes are lit.
-const labels = new Map();
 let mode = "idle", alertOn = false;
 const orb = mountOrb($("cv"), $("orb"), {
-  zoom: 0.92,
-  maxPixelRatio: 1,
-  onAlertEnd: () => { alertOn = false; $("w-heat").classList.remove("red"); setState(mode); },
-  onFrame: (list) => list.forEach((n) => {
-    let d = labels.get(n.label);
-    if (!d) { d = document.createElement("div"); d.className = "lbl"; d.textContent = n.label; $("labels").appendChild(d); labels.set(n.label, d); }
-    const show = n.front && (n.act > 0.15 || n.red);
-    d.style.opacity = show ? Math.min(1, 0.45 + n.act) : 0;
-    d.style.left = n.x + "px";
-    d.style.top = n.y + "px";
-    d.classList.toggle("r", !!n.red);
-  }),
+  zoom: 0.92, maxPixelRatio: 1, labelsEl: $("labels"), labelBase: 0.45,
+  onAlertEnd: () => { alertOn = false; document.querySelectorAll("#devs .red").forEach((t) => t.classList.remove("red")); setState(mode); },
 });
 
 const STATE_TEXT = {idle: "Idle", thinking: "Thinking…", listening: "Listening…", speaking: "Speaking"};
@@ -57,7 +49,7 @@ function caption(said, reply) {
   $("reply").textContent = reply || "";
   $("said").classList.toggle("show", !!said);
   $("reply").classList.toggle("show", !!reply);
-  capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, 8000);
+  capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, 10000);
 }
 
 let phoneTimer;
@@ -69,19 +61,38 @@ function phoneCard(q, a) {
   if (a) phoneTimer = setTimeout(() => $("phone").classList.remove("show"), 9000);
 }
 
-// Live data.
-let last = null, linkState = "connecting";
+function speak(text) {
+  const synth = window.speechSynthesis;
+  if (!synth || !synth.getVoices().length) return false;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-GB";
+  u.onend = () => mode === "speaking" && setState("idle");
+  synth.cancel();
+  synth.speak(u);
+  return true;
+}
+
+// ---------- live data ----------
+// The right column holds one tile per discovered device. Nothing that isn't connected is shown.
+let last = null, loadedVersion = null;
+function renderDevices(r) {
+  const box = $("devs");
+  const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
+  box.className = `col right n${Math.min(r.devices.length, 9)}`;
+  box.innerHTML = r.devices.map((d) => {
+    const sub = devSub(d);
+    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div><div class="v">${esc(devText(d))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</button>`;
+  }).join("");
+}
+
 function render(s) {
+  if (loadedVersion && s.version && s.version !== loadedVersion) { location.reload(); return; }  // Sterling was updated
+  loadedVersion = loadedVersion || s.version;
   last = s;
   const r = s.room;
-  if (s.names) {
-    $("k-light").textContent = s.names.light; $("k-heat").textContent = s.names.heating; $("k-music").textContent = s.names.media;
-    orb.setNames(s.names);
-  }
-  $("light").textContent = lightText(r);
-  $("music").textContent = musicText(r);
-  $("heat").textContent = heatText(r);
-  $("heatSub").textContent = heatSub(r);
+  orb.setNodes(s.nodes);
+  renderDevices(r);
+  $("w-next").hidden = !r.calendar;
   $("next").textContent = r.next_event || "Nothing booked";
   $("nextWhen").textContent = r.next_event ? when(r.next_event_when) : "";
   $("rems").innerHTML = s.reminders.length
@@ -93,31 +104,89 @@ function render(s) {
   const badge = s.demo ? "Demo mode" : !r.online ? "Home Assistant offline" : "";
   $("badge").hidden = !badge;
   $("badge").textContent = badge;
+  $("ver").textContent = s.version || "";
 }
 
 const link = connect("wall", {
-  onStatus: (st) => { linkState = st; $("conn").hidden = st === "online"; },
+  onStatus: (st) => { $("conn").hidden = st === "online"; },
 });
 
 link.on("state", render)
   .on("mode", (m) => setState(m.mode))
   .on("route", (m) => orb.lightRoute(m.labels))
   .on("convo", (m) => phoneCard(m.q, m.a))
-  .on("msg", (m) => {  // only arrives when the wall itself asked (voice)
+  .on("msg", (m) => {  // only arrives when the wall itself asked
     if (m.role === "user") { caption(m.text, ""); return; }
     caption($("said").textContent.replace(/^"|"$/g, ""), m.text);
-    if (m.speak) { setState("speaking"); setTimeout(() => mode === "speaking" && setState("idle"), 2500); }
+    if (m.speak) {
+      setState("speaking");
+      if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500);
+    }
   })
   .on("alert", (m) => {
     alertOn = true;
     orb.alert(m.label);
-    if (m.label === "Heating") $("w-heat").classList.add("red");
+    if (m.device) document.querySelector(`#devs [data-id="${CSS.escape(m.device)}"]`)?.classList.add("red");
     setState(mode, `Alert: ${m.text}`, true);
     caption("", m.text);
   })
   .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); });
 
+// ---------- input ----------
+// Tiles: the same as a tap on the phone.
+$("devs").addEventListener("click", (e) => {
+  const t = e.target.closest(".tile");
+  const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
+  if (d) link.send({t: "device", ...devAction(d)});
+});
+$("w-next").addEventListener("click", () => link.send({t: "say", text: "what's next"}));
+
+// Pointer: hidden until the mouse moves, hidden again after a few idle seconds.
+let pointerTimer;
+function showPointer() {
+  document.body.classList.add("pointer");
+  clearTimeout(pointerTimer);
+  pointerTimer = setTimeout(() => document.body.classList.remove("pointer"), POINTER_IDLE_MS);
+}
+
+// Night: any input brightens the screen for a minute, then it dims again.
+let wakeTimer;
+function wake() {
+  stage.classList.add("awake");
+  clearTimeout(wakeTimer);
+  wakeTimer = setTimeout(() => stage.classList.remove("awake"), WAKE_MS);
+}
+
+// Typing: any printable key opens the box. Enter asks Sterling as the wall. Esc or idle closes it.
+const ask = $("ask"), askIn = $("askIn");
+let askTimer;
+function askIdle() { clearTimeout(askTimer); askTimer = setTimeout(closeAsk, ASK_IDLE_MS); }
+function openAsk() { ask.hidden = false; askIn.focus(); askIdle(); }
+function closeAsk() { ask.hidden = true; askIn.value = ""; askIn.blur(); clearTimeout(askTimer); }
+ask.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = askIn.value.trim();
+  if (text) link.send({t: "say", text});
+  closeAsk();
+});
+askIn.addEventListener("input", askIdle);
+
+addEventListener("keydown", (e) => {
+  wake();
+  if (e.key === "Escape") { closeAsk(); return; }
+  if (!ask.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key.length === 1 && e.key !== " ") {
+    e.preventDefault();
+    openAsk();
+    askIn.value = e.key;
+  }
+});
+addEventListener("mousemove", () => { showPointer(); wake(); });
+addEventListener("mousedown", () => { showPointer(); wake(); });
+addEventListener("wheel", wake, {passive: true});
+addEventListener("touchstart", wake, {passive: true});
+
 // Keep the screen awake where the browser allows it.
-async function wake() { try { await navigator.wakeLock?.request("screen"); } catch { /* not allowed */ } }
-wake();
-document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wake());
+async function wakeLock() { try { await navigator.wakeLock?.request("screen"); } catch { /* not allowed */ } }
+wakeLock();
+document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wakeLock());

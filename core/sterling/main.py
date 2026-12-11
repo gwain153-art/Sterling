@@ -19,6 +19,7 @@ from .hub import Client, Hub
 from .memory import Memory
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per HA request every 10 s is just noise
 LOCAL = {"127.0.0.1", "::1", "localhost"}
 PROXY_HEADERS = ("x-forwarded-for", "forwarded", "cf-connecting-ip", "x-real-ip", "tailscale-user-login")
 
@@ -44,7 +45,7 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
 
     @asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(hub.run_forever()) if background else None
+        task = asyncio.create_task(hub.run_forever(float(os.getenv("STERLING_TICK", "10")))) if background else None
         yield
         if task:
             task.cancel()

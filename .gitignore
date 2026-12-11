@@ -4,3 +4,4 @@ homeassistant/
 __pycache__/
 *.pyc
 .pytest_cache/
+core/tests/e2e/shots/

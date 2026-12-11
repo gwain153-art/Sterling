@@ -13,12 +13,18 @@ export function when(iso) {
   return dateOnly ? day : `${day} ${t.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})}`;
 }
 
-const NOT_SET_UP = "Not set up";
-export const lightText = (r) => (r.has_light === false ? NOT_SET_UP : r.light_on ? `On · ${r.brightness}%` : "Off");
-export const musicText = (r) => (r.has_media === false ? NOT_SET_UP : r.music_playing ? (r.track || "Playing") : "Paused");
-export const heatText = (r) => (r.has_heating === false ? NOT_SET_UP : r.heating_current == null ? "–" : `${fmtDeg(r.heating_current)}`);
-export const heatSub = (r) => (r.has_heating === false || r.heating_target == null ? "" : `set to ${fmtDeg(r.heating_target)}`);
+// Device tiles. Every device here was discovered from Home Assistant; nothing is assumed.
 export const fmtDeg = (n) => `${Math.round(n * 10) / 10}°`;
+export function devText(d) {
+  if (d.kind === "light") return d.on ? `On · ${d.brightness}%` : "Off";
+  if (d.kind === "media") return d.playing ? (d.track || "Playing") : "Paused";
+  if (d.kind === "heating") return d.current == null ? "–" : fmtDeg(d.current);
+  return "";
+}
+export const devSub = (d) => (d.kind === "heating" && d.target != null ? `set to ${fmtDeg(d.target)}` : "");
+export const devOn = (d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.playing : false);
+// What a tap on a tile does (the same on the phone and the wall).
+export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" : "toggle"});
 
 export function statusText(link, s) {
   if (link === "offline" || link === "connecting") return "Reconnecting…";

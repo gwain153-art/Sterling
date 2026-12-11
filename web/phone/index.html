@@ -26,17 +26,10 @@
   <section class="orb" id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div><div class="state" id="state">Idle</div></section>
   <div class="caption" id="caption"></div>
 
-  <div class="tiles" id="tiles">
-    <button class="tile" id="t-light"><small id="k-light">Light</small><strong id="v-light">–</strong></button>
-    <button class="tile" id="t-music"><small id="k-music">Speaker</small><strong id="v-music">–</strong></button>
-    <button class="tile" id="t-heat"><small id="k-heat">Heating</small><strong id="v-heat">–</strong><em id="v-heatsub"></em></button>
-    <button class="tile" id="t-next"><small id="k-next">Next up</small><strong id="v-next">–</strong></button>
-  </div>
+  <div class="tiles" id="tiles" hidden></div>
 
   <main class="chat" id="chat" aria-live="polite"></main>
-  <div class="sugg" id="sugg">
-    <button>Lights off</button><button>Lights to 30%</button><button>Pause</button><button>What's on tomorrow?</button><button>Remind me to charge the bike in 1 hour</button>
-  </div>
+  <div class="sugg" id="sugg" aria-label="Suggestions"></div>
 
   <form class="bar" id="bar" autocomplete="off">
     <button type="button" class="icon wall" id="wall" aria-label="Show chats on the wall: on"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
@@ -51,9 +44,11 @@
   <h2 id="inT">Inbox</h2>
   <h3>Waiting for you</h3><div id="approvals"></div>
   <h3>Reminders</h3><div id="reminders"></div>
+  <div id="upWrap" hidden><h3>Upgrades</h3><div id="upgrades"></div></div>
   <h3>Wall screen</h3>
   <div class="seg" id="night" role="group" aria-label="Night mode"><button data-v="auto">Auto</button><button data-v="on">Night</button><button data-v="off">Day</button></div>
   <button class="close" id="closeInbox">Close</button>
+  <p class="ver" id="ver"></p>
 </div></div>
 
 <div class="pair" id="pair" hidden><form class="pairbox" id="pairForm">

@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin} from "/s/shared/link.js";
-import {when, lightText, musicText, heatText, heatSub, statusText} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, devAction, statusText} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -12,21 +12,9 @@ let isPrivate = false;
 try { isPrivate = localStorage.getItem(PRIV_KEY) === "1"; } catch { /* ignore */ }
 
 // ---------- orb ----------
-const labels = new Map();
 const orb = mountOrb($("cv"), $("orb"), {
-  onAlertEnd: () => { alertOn = false; $("t-heat").classList.remove("red"); setState(mode); },
-  onFrame: (list) => {
-    const w = $("orb").clientWidth;
-    list.forEach((n) => {
-      let d = labels.get(n.label);
-      if (!d) { d = document.createElement("div"); d.className = "lbl"; d.textContent = n.label; $("labels").appendChild(d); labels.set(n.label, d); }
-      const show = n.front && (n.act > 0.15 || n.red);
-      d.style.opacity = show ? Math.min(1, 0.4 + n.act) : 0;
-      d.style.left = Math.max(44, Math.min(w - 44, n.x)) + "px";
-      d.style.top = n.y + "px";
-      d.classList.toggle("r", !!n.red);
-    });
-  },
+  labelsEl: $("labels"), labelPad: 44, labelBase: 0.4,
+  onAlertEnd: () => { alertOn = false; document.querySelectorAll(".tile.red").forEach((t) => t.classList.remove("red")); setState(mode); },
 });
 
 const STATE_TEXT = {idle: "Idle", thinking: "Thinking…", listening: "Listening…", speaking: "Speaking"};
@@ -86,7 +74,15 @@ function send(text) {
   link.send({t: "say", text, private: isPrivate});
 }
 $("bar").addEventListener("submit", (e) => { e.preventDefault(); send($("inp").value); $("inp").value = ""; });
-$("sugg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) send(b.textContent); });
+$("sugg").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-i]");
+  const c = b && state?.suggestions?.[+b.dataset.i];
+  if (!c) return;
+  if (c.say) send(c.say);
+  else if (c.device) link.send({t: "device", ...c.device});
+  else if (c.open === "inbox") $("inbox").classList.add("open");
+  else if ("fill" in c) { view("chat"); $("inp").value = c.fill; setTimeout(() => { $("inp").focus(); $("inp").setSelectionRange(c.fill.length, c.fill.length); }, 60); }
+});
 
 // ---------- private mode ----------
 function renderPrivate() {
@@ -103,26 +99,42 @@ $("wall").onclick = () => {
 renderPrivate();
 
 // ---------- tiles ----------
-$("t-light").onclick = () => state && send(state.room.light_on ? "lights off" : "lights on");
-$("t-music").onclick = () => state && send(state.room.music_playing ? "pause" : "play");
-$("t-heat").onclick = () => send("heating up");
-$("t-next").onclick = () => { view("chat"); send("what's next"); };
+// One tile per discovered device, plus the calendar if one is connected. Nothing else.
+$("tiles").addEventListener("click", (e) => {
+  const t = e.target.closest(".tile");
+  if (!t || !state) return;
+  if (t.dataset.id) {
+    const d = state.room.devices.find((x) => x.id === t.dataset.id);
+    if (d) link.send({t: "device", ...devAction(d)});
+  } else if (t.dataset.cal) { view("chat"); send("what's next"); }
+});
 
+function renderTiles(s) {
+  const r = s.room;
+  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d)}));
+  if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
+  const box = $("tiles");
+  box.hidden = !tiles.length;
+  box.className = `tiles n${Math.min(tiles.length, 9)}${tiles.length % 2 ? " odd" : ""}`;
+  const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
+  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : 'data-cal="1"'}><small>${esc(t.k)}</small><strong>${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}</button>`).join("");
+}
+
+function renderSugg(s) {
+  const list = s.suggestions || [];
+  $("sugg").innerHTML = list.map((c, i) => `<button data-i="${i}">${esc(c.label)}</button>`).join("");
+  $("sugg").hidden = !list.length;
+}
+
+let loadedVersion = null;
 function render(s) {
   state = s;
-  const r = s.room;
-  if (s.names) {
-    $("k-light").textContent = s.names.light; $("k-heat").textContent = s.names.heating; $("k-music").textContent = s.names.media;
-    orb.setNames(s.names);
-  }
-  $("v-light").textContent = lightText(r);
-  $("t-light").classList.toggle("on", r.light_on);
-  $("v-music").textContent = musicText(r);
-  $("t-music").classList.toggle("on", r.music_playing);
-  $("v-heat").textContent = heatText(r);
-  $("v-heatsub").textContent = heatSub(r);
-  $("v-next").textContent = r.next_event ? `${r.next_event}` : "Nothing booked";
-  $("k-next").textContent = r.next_event ? when(r.next_event_when) || "Next up" : "Next up";
+  if (loadedVersion && s.version && s.version !== loadedVersion) { location.reload(); return; }  // Sterling was updated
+  loadedVersion = loadedVersion || s.version;
+  orb.setNodes(s.nodes);
+  renderTiles(s);
+  renderSugg(s);
+  $("ver").textContent = s.version ? `Sterling ${s.version}` : "";
   renderStatus();
   renderInbox();
 }
@@ -132,14 +144,19 @@ function renderStatus() {
 }
 
 // ---------- inbox ----------
+const STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
+  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
 function renderInbox() {
   if (!state) return;
   const ap = state.approvals, rem = state.reminders;
   $("badge").hidden = !ap.length;
   $("badge").textContent = ap.length;
-  $("approvals").innerHTML = ap.length ? ap.map((a) => `<div class="item"><b>${esc(a.title)}</b><span>${esc(a.detail)}</span>
+  $("approvals").innerHTML = ap.length ? ap.map((a) => `<div class="item"><b>${esc(a.title)}</b><span class="detail">${esc(a.detail)}</span>
     <div class="acts"><button data-a="${a.id}" data-ok="0">Reject</button><button class="yes" data-a="${a.id}" data-ok="1">Approve</button></div></div>`).join("")
     : `<div class="none">Nothing waiting.</div>`;
+  const up = state.upgrades || [];
+  $("upWrap").hidden = !up.length;
+  $("upgrades").innerHTML = up.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? ` · ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join("");
   $("reminders").innerHTML = rem.length ? rem.map((x) => `<div class="item row"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("")
     : `<div class="none">No reminders.</div>`;
   const o = state.night_override;
@@ -199,7 +216,7 @@ link.on("state", render)
   .on("alert", (m) => {
     alertOn = true;
     orb.alert(m.label);
-    if (m.label === "Heating") $("t-heat").classList.add("red");
+    if (m.device) document.querySelector(`.tile[data-id="${CSS.escape(m.device)}"]`)?.classList.add("red");
     setState(mode, `Alert: ${m.text}`, true);
     caption(m.text);
   })

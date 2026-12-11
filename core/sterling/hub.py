@@ -18,6 +18,7 @@ from fastapi import WebSocket
 from . import fastlane
 from .actions import Actions, Result, fmt_time
 from .brain import Brain
+from .suggest import suggestions
 
 log = logging.getLogger("sterling.hub")
 _ids = itertools.count(1)
@@ -51,6 +52,7 @@ class Hub:
         self._alerted: set[str] = set()
         self.lock = asyncio.Lock()
         self.version = version
+        self.upgrades = None  # set when self-upgrades are available
 
     # ---------- sending ----------
     async def _send(self, c: Client, msg: dict) -> None:
@@ -84,6 +86,8 @@ class Hub:
             "demo": self.s.demo,
             "claude": self.brain.available,
             "nodes": self.nodes(),
+            "suggestions": suggestions(self.home.room, dt.datetime.now(), self.mem.reminders(), self.mem.approvals(),
+                                       self.upgrades.list() if self.upgrades else [], self.brain.available),
             "version": self.version,
         }
 
@@ -137,14 +141,20 @@ class Hub:
             await self._send(c, {"t": "msg", "role": "sterling", "text": "That device isn't connected any more.", "chips": []})
             await self.push_state()
             return
+        F = fastlane.Intent
         if d.kind == "light":
-            intent, text = fastlane.Intent("lights", {"on": not d.on}), f"{d.name} {'off' if d.on else 'on'}"
+            act = action if action in ("on", "off", "dim") else ("off" if d.on else "on")
+            intent = {"on": F("lights", {"on": True}), "off": F("lights", {"on": False}),
+                      "dim": F("lights", {"on": True, "brightness": 30})}[act]
+            text = f"Dim {d.name}" if act == "dim" else f"{d.name} {act}"
         elif d.kind == "media":
-            act = "pause" if d.playing else "play"
-            intent, text = fastlane.Intent("music", {"action": act}), f"{act.capitalize()} {d.name}"
+            act = action if action in ("play", "pause", "next", "previous") else ("pause" if d.playing else "play")
+            intent = F("music", {"action": act})
+            text = {"play": f"Play {d.name}", "pause": f"Pause {d.name}", "next": f"Skip track on {d.name}",
+                    "previous": f"Previous track on {d.name}"}[act]
         elif d.kind == "heating":
             delta = -1 if action == "down" else 1
-            intent, text = fastlane.Intent("heating", {"delta": delta}), f"{d.name} {'down' if delta < 0 else 'up'}"
+            intent, text = F("heating", {"delta": delta}), f"{d.name} {'down' if delta < 0 else 'up'}"
         else:
             return
         await self.say(c, text, False, intent=intent, target=d.id)
