@@ -25,6 +25,15 @@ export const devSub = (d) => (d.kind === "heating" && d.target != null ? `set to
 export const devOn = (d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.playing : false);
 // What a tap on a tile does (the same on the phone and the wall).
 export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" : "toggle"});
+// Speaker tiles get a small volume pair. Spans, because the tile itself is already a button.
+export const volButtons = (d) => (d.kind === "media"
+  ? `<span class="vol"><span role="button" data-vol="volume_down" aria-label="Volume down">−</span><span role="button" data-vol="volume_up" aria-label="Volume up">+</span></span>`
+  : "");
+// What a tap does, including a tap on the volume pair.
+export const tapAction = (d, target) => {
+  const v = target.closest("[data-vol]");
+  return v ? {id: d.id, action: v.dataset.vol} : devAction(d);
+};
 
 export function statusText(link, s) {
   if (link === "offline" || link === "connecting") return "Reconnecting…";

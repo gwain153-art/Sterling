@@ -140,7 +140,8 @@ class Actions:
         if err:
             return err
         n = names(devs)
-        replies = {"play": f"Playing on {n}.", "pause": f"Paused {n}.", "next": f"Skipped on {n}.", "previous": f"Going back on {n}."}
+        replies = {"play": f"Playing on {n}.", "pause": f"Paused {n}.", "next": f"Skipped on {n}.", "previous": f"Going back on {n}.",
+                   "volume_up": f"Volume up on {n}.", "volume_down": f"Volume down on {n}."}
         return await self._do([self.home.music(d.id, action) for d in devs], [HA] + [d.name for d in devs], replies[action])
 
     async def remind(self, text: str, due: float | None) -> Result:

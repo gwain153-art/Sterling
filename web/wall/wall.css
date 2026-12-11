@@ -31,6 +31,9 @@ body.pointer .tile{cursor:pointer}
 body.pointer .tile:hover,.tile:focus-visible{background:#111}
 .tile:active{background:#1a1a1a}
 .right .tile{text-align:right}
+.tile .vol{display:inline-flex;gap:6px;margin-right:12px;vertical-align:middle}
+.tile .vol span{width:30px;height:30px;line-height:30px;text-align:center;border-radius:50%;border:1px solid #262626;color:var(--ink);font-size:18px}
+body.pointer .tile .vol span:hover{background:#262626}
 .right.n4,.right.n5{gap:22px}
 .right.n6,.right.n7,.right.n8,.right.n9{gap:12px}
 .right.n6 .v,.right.n7 .v,.right.n8 .v,.right.n9 .v{font-size:24px}

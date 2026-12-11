@@ -28,10 +28,13 @@ async def test_area_discovery_uses_has_names_and_ignores_other_rooms():
     lamp, rad, pod = r.devices
     assert lamp.on and lamp.brightness == 50 and rad.current == 18.5 and rad.target == 20 and pod.track == "Song - Band"
     assert r.calendar and r.next_event == "Work"
-    await h.set_light("light.desk", True, 30); await h.set_heating("climate.rad", 21); await h.music("media_player.pod", "next"); await h.notify("hi")
+    await h.set_light("light.desk", True, 30); await h.set_heating("climate.rad", 21); await h.music("media_player.pod", "next")
+    await h.music("media_player.pod", "volume_up"); await h.music("media_player.pod", "volume_down"); await h.notify("hi")
     assert calls == [("/api/services/light/turn_on", {"entity_id": "light.desk", "brightness_pct": 30}),
                      ("/api/services/climate/set_temperature", {"entity_id": "climate.rad", "temperature": 21}),
                      ("/api/services/media_player/media_next_track", {"entity_id": "media_player.pod"}),
+                     ("/api/services/media_player/volume_up", {"entity_id": "media_player.pod"}),
+                     ("/api/services/media_player/volume_down", {"entity_id": "media_player.pod"}),
                      ("/api/services/notify/mobile_app_phone", {"title": "Sterling", "message": "hi"})]
 
 

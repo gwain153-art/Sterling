@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, devAction} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, volButtons} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -81,7 +81,7 @@ function renderDevices(r) {
   box.className = `col right n${Math.min(r.devices.length, 9)}`;
   box.innerHTML = r.devices.map((d) => {
     const sub = devSub(d);
-    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div><div class="v">${esc(devText(d))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</button>`;
+    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${volButtons(d)}${esc(d.name)}</div><div class="v">${esc(devText(d))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</button>`;
   }).join("");
 }
 
@@ -139,7 +139,7 @@ link.on("state", render)
 $("devs").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
-  if (d) link.send({t: "device", ...devAction(d)});
+  if (d) link.send({t: "device", ...tapAction(d, e.target)});
 });
 $("w-next").addEventListener("click", () => link.send({t: "say", text: "what's next"}));
 

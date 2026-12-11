@@ -15,6 +15,8 @@ NOW = dt.datetime(2026, 12, 10, 10, 50).astimezone()
     ("pause", "music", {"action": "pause"}),
     ("play some music", "music", {"action": "play"}),
     ("skip this song", "music", {"action": "next"}),
+    ("volume up", "music", {"action": "volume_up"}),
+    ("Turn the volume down.", "music", {"action": "volume_down"}),
     ("set the heating to 21", "heating", {"temp": 21.0}),
     ("heating to 20.5 degrees", "heating", {"temp": 20.5}),
     ("I'm cold", "heating", {"delta": 1}),

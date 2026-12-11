@@ -47,7 +47,8 @@ def music_caption(action: str, devices: list[str]) -> str:
     """The short wall caption after a music command worked, e.g. "Skipped track on Bedroom HomePod"."""
     n = devices[0] if len(devices) == 1 else ", ".join(devices[:-1]) + " and " + devices[-1]
     return {"play": f"Playing {n}", "pause": f"Paused {n}", "next": f"Skipped track on {n}",
-            "previous": f"Previous track on {n}"}[action]
+            "previous": f"Previous track on {n}", "volume_up": f"Volume up on {n}",
+            "volume_down": f"Volume down on {n}"}[action]
 
 
 class Hub:
@@ -174,10 +175,12 @@ class Hub:
                       "dim": F("lights", {"on": True, "brightness": 30})}[act]
             text = f"Dim {d.name}" if act == "dim" else f"{d.name} {act}"
         elif d.kind == "media":
-            act = action if action in ("play", "pause", "next", "previous") else ("pause" if d.playing else "play")
+            act = action if action in ("play", "pause", "next", "previous", "volume_up", "volume_down") \
+                else ("pause" if d.playing else "play")
             intent = F("music", {"action": act})
             text = {"play": f"Play {d.name}", "pause": f"Pause {d.name}", "next": f"Skip track on {d.name}",
-                    "previous": f"Previous track on {d.name}"}[act]
+                    "previous": f"Previous track on {d.name}", "volume_up": f"Volume up on {d.name}",
+                    "volume_down": f"Volume down on {d.name}"}[act]
         elif d.kind == "heating":
             delta = -1 if action == "down" else 1
             intent, text = F("heating", {"delta": delta}), f"{d.name} {'down' if delta < 0 else 'up'}"

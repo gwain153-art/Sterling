@@ -188,7 +188,8 @@ class HomeAssistant:
             d.target = temp
 
     async def music(self, entity: str, action: str) -> None:
-        services = {"play": "media_play", "pause": "media_pause", "next": "media_next_track", "previous": "media_previous_track"}
+        services = {"play": "media_play", "pause": "media_pause", "next": "media_next_track", "previous": "media_previous_track",
+                    "volume_up": "volume_up", "volume_down": "volume_down"}
         await self._call("media_player", services[action], {"entity_id": entity})
         if action in ("play", "pause") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"

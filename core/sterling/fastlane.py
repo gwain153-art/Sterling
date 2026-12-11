@@ -34,6 +34,8 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"(?:play|resume)(?: (?:the |some )?music)?", "music", {"action": "play"}),
     (r"(?:next|skip)(?: (?:this |the )?(?:song|track))?", "music", {"action": "next"}),
     (r"(?:previous|go back)(?: (?:song|track))?|last (?:song|track)", "music", {"action": "previous"}),
+    (r"(?:turn )?(?:the )?volume up", "music", {"action": "volume_up"}),
+    (r"(?:turn )?(?:the )?volume down", "music", {"action": "volume_down"}),
     (r"(?:turn (?:the )?)?heating up|(?:make it )?warmer|i'?m cold", "heating", {"delta": 1}),
     (r"(?:turn (?:the )?)?heating down|(?:make it )?cooler|i'?m (?:too )?hot", "heating", {"delta": -1}),
     (r"what(?:'s| is) the time|what time is it", "time", {}),
@@ -46,7 +48,7 @@ _RULES: list[tuple[str, str, dict]] = [
 EXAMPLES = {
     "lights": ["lights off", "lights to 30%", "dim the lights"],
     "heating": ["heating to 21", "I'm cold"],
-    "music": ["pause", "play", "next track", "previous track"],
+    "music": ["pause", "play", "next track", "previous track", "volume up", "volume down"],
     "time": ["what's the time"],
     "upgrades": ["how's my upgrade going"],
     "calendar": ["what's next", "what's on tomorrow"],

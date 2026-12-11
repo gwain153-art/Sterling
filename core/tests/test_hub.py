@@ -191,6 +191,28 @@ async def test_music_caption_on_wall_only_when_it_worked():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["phone", "wall"])
+async def test_volume_phrases_and_tile_buttons_reach_music_tool_with_caption(kind):
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("media.bedroom", "media", "Bedroom homepod", playing=True)]
+    c = Client(FakeWS(), kind); await hub.join(c)
+    wall = c if kind == "wall" else Client(FakeWS(), "wall")
+    if wall is not c:
+        await hub.join(wall)
+    await hub.say(c, "volume up")
+    assert c.ws.of("msg")[-1]["text"] == "Volume up on Bedroom homepod." and "Fast lane" in c.ws.of("msg")[-1]["chips"]
+    await hub.say(c, "Volume down, please")
+    await hub.handle(c, {"t": "device", "id": "media.bedroom", "action": "volume_up"})  # tile button
+    await hub.handle(c, {"t": "device", "id": "media.bedroom", "action": "volume_down"})
+    assert hub.home.calls == [("music", "media.bedroom", a) for a in ("volume_up", "volume_down", "volume_up", "volume_down")]
+    assert {"t": "mode", "mode": "thinking"} not in c.ws.sent  # no AI
+    assert [m["text"] for m in wall.ws.of("music")] == [
+        "Volume up on Bedroom homepod", "Volume down on Bedroom homepod"] * 2
+    assert hub.home.room.of("media")[0].playing is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["phone", "wall"])
 @pytest.mark.parametrize("phrase", ["what can you do", "What can you do in this room?", "what can you control"])
 async def test_what_can_you_do_names_only_connected_things(kind, phrase):
     from sterling.home import Device

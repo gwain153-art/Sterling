@@ -44,6 +44,11 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .tile strong{font-weight:500;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile em{font-style:normal;font-size:12px;color:var(--mute)}
 .tile.on{border-color:#3a3a3a}
+.tile{position:relative}
+.tile .vol{position:absolute;top:6px;right:6px;display:flex;gap:4px}
+.tile .vol span{width:30px;height:30px;border-radius:50%;background:#1f1f1f;display:grid;place-items:center;font-size:17px;color:var(--ink)}
+.tile .vol span:active{background:#333}
+.tile:has(.vol) small{padding-right:68px}
 .tile.red{border-color:var(--red)}
 .tile.red strong{color:var(--red)}
 @media (max-height:660px){.tile{min-height:62px;padding:8px 12px}.tile strong{font-size:15px}.tile em{display:none}}
