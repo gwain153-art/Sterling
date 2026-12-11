@@ -20,6 +20,9 @@ NOW = dt.datetime(2026, 12, 10, 10, 50).astimezone()
     ("I'm cold", "heating", {"delta": 1}),
     ("What's on tomorrow?", "calendar", {}),
     ("what time is it", "time", {}),
+    ("What can you do?", "abilities", {}),
+    ("Sterling, what can you do in this room", "abilities", {}),
+    ("what can you control", "abilities", {}),
 ])
 def test_fast_commands(text, name, args):
     i = parse(text, NOW)

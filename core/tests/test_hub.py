@@ -132,6 +132,36 @@ async def test_play_pause_named_speaker_uses_fast_lane(kind):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["phone", "wall"])
+@pytest.mark.parametrize("phrase", ["what can you do", "What can you do in this room?", "what can you control"])
+async def test_what_can_you_do_names_only_connected_things(kind, phrase):
+    from sterling.home import Device
+    hub = make()
+    absent = [d.name for d in hub.home.room.devices if d.kind != "media"] + ["Living room"]
+    hub.home.room.devices = [Device("media.bedroom", "media", "Bedroom HomePod")]
+    hub.home.room.calendar = False
+    c = Client(FakeWS(), kind); await hub.join(c)
+    await hub.say(c, phrase)
+    reply = c.ws.of("msg")[-1]
+    assert reply["text"] == ("In this room I can play music on Bedroom HomePod and save reminders. "
+                             "Lights, heating and calendar are not connected yet.")
+    assert "Fast lane" in reply["chips"] and reply["speak"] is (kind == "wall")
+    assert not any(name in reply["text"] for name in absent)
+    assert {"t": "mode", "mode": "thinking"} not in c.ws.sent and hub.home.calls == []
+
+
+@pytest.mark.asyncio
+async def test_what_can_you_do_follows_the_live_devices():
+    hub = make()
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    await hub.say(phone, "what can you do")
+    text = phone.ws.of("msg")[-1]["text"]
+    for d in hub.home.room.devices:
+        assert d.name in text
+    assert "not connected" not in text
+
+
+@pytest.mark.asyncio
 async def test_snapshot_lists_only_connected_things():
     hub = make()
     hub.home.room.devices = []; hub.home.room.calendar = False

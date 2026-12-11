@@ -54,6 +54,10 @@ def names(devs) -> str:
     return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " and " + n[-1]
 
 
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def fail(text: str, route=None) -> Result:
     return Result(text, route or [], ok=False)
 
@@ -143,6 +147,31 @@ class Actions:
 
     def calendar(self) -> Result:
         return Result(fmt_event(self.room), CAL if self.room.calendar else [])
+
+    def abilities(self, tools: list[dict]) -> Result:
+        """"What can you do": built from Claude's live tool list, so it only names connected devices."""
+        have = {t["name"] for t in tools}
+        r = self.room
+        can, missing = [], []
+        for tool, kind, label, verb in (("set_lights", "light", "lights", "control"),
+                                        ("set_heating", "heating", "heating", "set"),
+                                        ("music", "media", "speakers", "play music on")):
+            devs = r.of(kind)
+            if tool in have and devs:
+                can.append(f"{verb} {names(devs)}")
+            else:
+                missing.append(label)
+        if "add_reminder" in have:
+            can.append("save reminders")
+        if r.calendar:
+            can.append("tell you what's next in your calendar")
+        else:
+            missing.append("calendar")
+        reply = f"In this room I can {_and(can)}." if can else "There's nothing I can control in this room yet."
+        if missing:
+            gap = _and(missing)
+            reply += f" {gap[0].upper()}{gap[1:]} {'are' if len(missing) > 1 else 'is'} not connected yet."
+        return Result(reply, [])
 
     def request_change(self, title: str, details: str) -> Result:
         """One upgrade = one approval. Nothing runs until George taps Approve on that item."""

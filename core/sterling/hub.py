@@ -17,7 +17,7 @@ from fastapi import WebSocket
 
 from . import fastlane
 from .actions import Actions, Result, fmt_time
-from .brain import Brain
+from .brain import Brain, tools_for
 from .ideas import Ideas
 from .suggest import suggestions
 from .upgrades import FINISHED, Upgrades
@@ -224,6 +224,8 @@ class Hub:
             return self.actions.calendar()
         if n == "upgrades":
             return Result(self.upgrades.status_text(), ["Claude Code"])
+        if n == "abilities":
+            return self.actions.abilities(tools_for(self.home.room, upgrades=False))
         if n == "time":
             return Result(dt.datetime.now().strftime("It's %H:%M."), [])
         return Result("Not sure what you meant.", [])

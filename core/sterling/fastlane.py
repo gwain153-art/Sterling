@@ -38,6 +38,7 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"(?:turn (?:the )?)?heating down|(?:make it )?cooler|i'?m (?:too )?hot", "heating", {"delta": -1}),
     (r"what(?:'s| is) the time|what time is it", "time", {}),
     (r"how(?:'s| is| are) (?:my |the )?upgrades? (?:going|doing|getting on)|upgrade status|(?:any )?news on (?:my |the )?upgrades?", "upgrades", {}),
+    (r"what (?:else )?can you (?:do|control)(?: (?:in|for) (?:this|the|my) room| here| for me)?", "abilities", {}),
     (r"what(?:'s| is) (?:on |next)(?: (?:today|tomorrow))?|what(?:'s| is) on (?:today|tomorrow)|what(?:'s| is) my next (?:event|thing)", "calendar", {}),
 ]
 # One example phrase per kind of fixed command (a test checks each one really parses to its kind).
@@ -50,6 +51,7 @@ EXAMPLES = {
     "upgrades": ["how's my upgrade going"],
     "calendar": ["what's next", "what's on tomorrow"],
     "remind": ["remind me to stretch in 20 minutes"],
+    "abilities": ["what can you do"],
 }
 
 _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]
