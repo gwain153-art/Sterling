@@ -130,6 +130,7 @@ link.on("state", render)
     setState(mode, `Alert: ${m.text}`, true);
     caption("", m.text);
   })
+  .on("upgrade", (m) => { orb.lightRoute(["Claude Code"]); caption("", m.text); })
   .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); });
 
 // ---------- input ----------

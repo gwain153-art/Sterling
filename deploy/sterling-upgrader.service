@@ -1,0 +1,22 @@
+# Sterling's upgrade runner, as a systemd --user service. Installed by deploy/upgrader-setup.sh
+# (which fills in @REPO@). Upgrades can never change this file.
+[Unit]
+Description=Sterling upgrade runner (Claude Code, one approved upgrade at a time)
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO@
+ExecStart=/usr/bin/python3 @REPO@/deploy/upgrader.py
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+# Claude Code must use George's subscription, never an API key.
+UnsetEnvironment=ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
+Restart=on-failure
+RestartSec=30
+# A job may take 30 min for Claude Code plus build, tests and deploy; let it finish on stop.
+TimeoutStopSec=60
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

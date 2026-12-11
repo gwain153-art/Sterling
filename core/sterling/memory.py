@@ -13,6 +13,7 @@ create table if not exists messages(id integer primary key, ts real, device text
 create table if not exists reminders(id integer primary key, ts real, text text, due real, notified integer default 0, done integer default 0);
 create table if not exists approvals(id integer primary key, ts real, title text, detail text, action text, status text default 'waiting');
 create table if not exists usage(month text primary key, tokens integer);
+create table if not exists upgrade_notices(job text, status text, ts real, primary key(job, status));
 """
 
 
@@ -76,6 +77,13 @@ class Memory:
             return None
         self._q("update approvals set status=? where id=?", ("approved" if ok else "rejected", aid))
         return {"id": aid, "title": row["title"], "action": json.loads(row["action"])}
+
+    # upgrade outcomes already announced (so a restart doesn't repeat them)
+    def announced(self, job: str, status: str) -> bool:
+        return self._q("select 1 from upgrade_notices where job=? and status=?", (job, status)).fetchone() is not None
+
+    def mark_announced(self, job: str, status: str) -> None:
+        self._q("insert or ignore into upgrade_notices(job,status,ts) values(?,?,?)", (job, status, time.time()))
 
     # API usage cap
     @staticmethod

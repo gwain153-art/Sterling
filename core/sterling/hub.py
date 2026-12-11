@@ -19,6 +19,7 @@ from . import fastlane
 from .actions import Actions, Result, fmt_time
 from .brain import Brain
 from .suggest import suggestions
+from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
 _ids = itertools.count(1)
@@ -42,9 +43,11 @@ def is_night(now: dt.datetime, start: str, end: str) -> bool:
 
 
 class Hub:
-    def __init__(self, settings, home, memory, brain: Brain | None = None, version: str = "dev"):
+    def __init__(self, settings, home, memory, brain: Brain | None = None, version: str = "dev",
+                 upgrades: Upgrades | None = None):
         self.s, self.home, self.mem = settings, home, memory
-        self.actions = Actions(home, memory, settings)
+        self.upgrades = upgrades if upgrades is not None else Upgrades(settings.data_dir / "upgrades")
+        self.actions = Actions(home, memory, settings, self.upgrades)
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
         self.night_override: bool | None = None
@@ -52,7 +55,7 @@ class Hub:
         self._alerted: set[str] = set()
         self.lock = asyncio.Lock()
         self.version = version
-        self.upgrades = None  # set when self-upgrades are available
+        self._upgrades_seen: list | None = None
 
     # ---------- sending ----------
     async def _send(self, c: Client, msg: dict) -> None:
@@ -86,6 +89,7 @@ class Hub:
             "demo": self.s.demo,
             "claude": self.brain.available,
             "nodes": self.nodes(),
+            "upgrades": self.upgrades.list(),
             "suggestions": suggestions(self.home.room, dt.datetime.now(), self.mem.reminders(), self.mem.approvals(),
                                        self.upgrades.list() if self.upgrades else [], self.brain.available),
             "version": self.version,
@@ -204,6 +208,8 @@ class Hub:
             return await self.actions.remind(a["text"], a["due"])
         if n == "calendar":
             return self.actions.calendar()
+        if n == "upgrades":
+            return Result(self.upgrades.status_text(), ["Claude Code"])
         if n == "time":
             return Result(dt.datetime.now().strftime("It's %H:%M."), [])
         return Result("Not sure what you meant.", [])
@@ -245,6 +251,9 @@ class Hub:
             await self._notify(f"Reminder: {r['text']}")
             changed = True
 
+        if await self.check_upgrades():
+            changed = True
+
         auto = is_night(dt.datetime.now(), self.s.night_start, self.s.night_end)
         if self._night_last is not None and auto != self._night_last:
             self.night_override = None  # a manual toggle lasts until the next switchover
@@ -253,6 +262,23 @@ class Hub:
 
         if changed:
             await self.push_state()
+
+    async def check_upgrades(self) -> bool:
+        """Announce each upgrade that finished (done, failed, rolled back, blocked), once.
+        Same routing as reminders: phones and a phone notification; the wall too, except at night."""
+        jobs = self.upgrades.jobs()
+        for j in reversed(jobs):  # oldest first
+            if j["status"] in FINISHED and not self.mem.announced(j["id"], j["status"]):
+                self.mem.mark_announced(j["id"], j["status"])
+                text = self.upgrades.describe(j)
+                self.mem.log("sterling", "sterling", text)
+                msg = {"t": "upgrade", "status": j["status"], "title": j.get("title", ""), "text": text}
+                await (self.to("phone", msg) if self.night() else self.everyone(msg))
+                await self._notify(text)
+        seen = [(j["id"], j["status"], j.get("updated")) for j in jobs]
+        moved = self._upgrades_seen is not None and seen != self._upgrades_seen
+        self._upgrades_seen = seen
+        return moved
 
     async def _notify(self, text: str) -> None:
         try:

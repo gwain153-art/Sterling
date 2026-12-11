@@ -37,6 +37,7 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"(?:turn (?:the )?)?heating up|(?:make it )?warmer|i'?m cold", "heating", {"delta": 1}),
     (r"(?:turn (?:the )?)?heating down|(?:make it )?cooler|i'?m (?:too )?hot", "heating", {"delta": -1}),
     (r"what(?:'s| is) the time|what time is it", "time", {}),
+    (r"how(?:'s| is| are) (?:my |the )?upgrades? (?:going|doing|getting on)|upgrade status|(?:any )?news on (?:my |the )?upgrades?", "upgrades", {}),
     (r"what(?:'s| is) (?:on |next)(?: (?:today|tomorrow))?|what(?:'s| is) on (?:today|tomorrow)|what(?:'s| is) my next (?:event|thing)", "calendar", {}),
 ]
 _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]

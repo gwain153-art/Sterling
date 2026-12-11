@@ -220,4 +220,9 @@ link.on("state", render)
     setState(mode, `Alert: ${m.text}`, true);
     caption(m.text);
   })
+  .on("upgrade", (m) => {
+    addMsg("sterling", m.text, ["Claude Code"]);
+    caption(m.text); toast(m.text);
+    if (app.classList.contains("home")) $("unread").classList.add("on");
+  })
   .on("reminder", (m) => { orb.lightRoute(["Reminders", "Phone"]); caption(`Reminder: ${m.text}`); toast(`Reminder: ${m.text}`); });

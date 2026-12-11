@@ -18,6 +18,7 @@ services:
     env_file: .env
     environment:
       - TZ=Europe/London
+      - STERLING_VERSION=${STERLING_VERSION:-}   # git commit, set by deploy/update.sh and the upgrader
     volumes:
       - ./data:/app/data        # chat log, reminders, approvals, usage
     restart: unless-stopped
