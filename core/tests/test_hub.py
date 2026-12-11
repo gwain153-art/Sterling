@@ -211,6 +211,28 @@ async def test_music_caption_on_wall_only_when_it_worked():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["phone", "wall"])
+async def test_stop_phrases_pause_with_same_reply_and_caption(kind):
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("media.bedroom", "media", "Bedroom homepod", playing=True)]
+    c = Client(FakeWS(), kind); await hub.join(c)
+    wall = c if kind == "wall" else Client(FakeWS(), "wall")
+    if wall is not c:
+        await hub.join(wall)
+    replies = []
+    for say in ("pause", "stop", "stop music", "play"):
+        await hub.say(c, say)
+        replies.append(c.ws.of("msg")[-1])
+        assert "Fast lane" in replies[-1]["chips"]
+    assert replies[0]["text"] == replies[1]["text"] == replies[2]["text"] == "Paused Bedroom homepod."
+    assert replies[3]["text"] == "Playing on Bedroom homepod."
+    assert [a for _, _, a in hub.home.calls] == ["pause", "pause", "pause", "play"]
+    assert [m["text"] for m in wall.ws.of("music")] == ["Paused Bedroom homepod"] * 3 + ["Playing Bedroom homepod"]
+    assert {"t": "mode", "mode": "thinking"} not in c.ws.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["phone", "wall"])
 async def test_volume_phrases_and_tile_buttons_reach_music_tool_with_caption(kind):
     from sterling.home import Device
     hub = make()
