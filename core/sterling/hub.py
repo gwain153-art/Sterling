@@ -65,6 +65,7 @@ class Hub:
         self.lock = asyncio.Lock()
         self.version = version
         self._upgrades_seen: list | None = None
+        self._labels_seen: dict = {}
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self._tasks: set = set()
 
@@ -88,10 +89,18 @@ class Hub:
             return self.night_override
         return is_night(dt.datetime.now(), self.s.night_start, self.s.night_end)
 
+    def room_state(self) -> dict:
+        """The room, with each speaker's "Last sent" label (the last command sent, not its live state)."""
+        room, labels = self.home.room.to_dict(), self.actions.music_labels()
+        for d in room["devices"]:
+            if d["kind"] == "media":
+                d["last_sent"] = labels.get(d["id"], "")
+        return room
+
     def snapshot(self) -> dict:
         return {
             "t": "state",
-            "room": self.home.room.to_dict(),
+            "room": self.room_state(),
             "reminders": [{"id": r["id"], "text": r["text"], "due": r["due"], "when": fmt_time(r["due"]) if r["due"] else ""}
                           for r in self.mem.reminders()],
             "approvals": self.mem.approvals(),
@@ -297,6 +306,10 @@ class Hub:
         before = self.home.room.to_dict()
         await self.home.refresh()
         changed = self.home.room.to_dict() != before
+        labels = self.actions.music_labels()
+        if labels != self._labels_seen:  # a speaker's "Last sent" label aged a minute or cleared
+            self._labels_seen = labels
+            changed = True
 
         for d in self.home.room.of("heating"):
             cur = d.current

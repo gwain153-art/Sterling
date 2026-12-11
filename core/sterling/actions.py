@@ -6,6 +6,7 @@ if the room has none of a kind, the action says so and changes nothing.
 from __future__ import annotations
 
 import datetime as dt
+import time
 from dataclasses import dataclass, field
 
 from .home import HomeError
@@ -22,6 +23,11 @@ NOT_YET = {"light": "Sorry, I can't do that yet. There's no light connected.",
            "heating": "Sorry, I can't do that yet. There's no heating connected.",
            "media": "Sorry, I can't do that yet. There's no speaker connected.",
            "calendar": "Sorry, I can't do that yet. There's no calendar connected."}
+# The "last command" label on a speaker tile. It's what Sterling sent, not what the speaker is doing
+# (HomePod status isn't read back), and it goes once the speaker has had no commands for an hour.
+MUSIC_IDLE = 3600
+MUSIC_WORDS = {"play": "play", "pause": "pause", "next": "next", "previous": "previous",
+               "volume_up": "volume up", "volume_down": "volume down"}
 
 
 @dataclass
@@ -55,6 +61,12 @@ def fmt_event(room) -> str:
     return f"{room.next_event}, {label}." if label else f"{room.next_event}."
 
 
+def last_sent(action: str, ts: float, now: float) -> str:
+    """E.g. "Last sent: pause, 5 min ago"."""
+    mins = int((now - ts) // 60)
+    return f"Last sent: {MUSIC_WORDS.get(action, action)}, {'just now' if mins < 1 else f'{mins} min ago'}"
+
+
 def names(devs) -> str:
     n = [d.name for d in devs]
     return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " and " + n[-1]
@@ -72,6 +84,7 @@ class Actions:
     def __init__(self, home, memory, settings, upgrades=None):
         self.home, self.mem, self.s = home, memory, settings
         self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
+        self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
 
     @property
     def room(self):
@@ -142,7 +155,17 @@ class Actions:
         n = names(devs)
         replies = {"play": f"Playing on {n}.", "pause": f"Paused {n}.", "next": f"Skipped on {n}.", "previous": f"Going back on {n}.",
                    "volume_up": f"Volume up on {n}.", "volume_down": f"Volume down on {n}."}
-        return await self._do([self.home.music(d.id, action) for d in devs], [HA] + [d.name for d in devs], replies[action])
+        r = await self._do([self.home.music(d.id, action) for d in devs], [HA] + [d.name for d in devs], replies[action])
+        if r.ok:
+            for d in devs:
+                self.last_music[d.id] = (action, time.time())
+        return r
+
+    def music_labels(self, now: float | None = None) -> dict[str, str]:
+        """The "Last sent" label for each speaker, dropping any idle for an hour."""
+        now = time.time() if now is None else now
+        self.last_music = {k: v for k, v in self.last_music.items() if now - v[1] < MUSIC_IDLE}
+        return {k: last_sent(a, ts, now) for k, (a, ts) in self.last_music.items()}
 
     async def remind(self, text: str, due: float | None) -> Result:
         text = text.strip().rstrip(".")

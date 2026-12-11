@@ -250,3 +250,43 @@ async def test_snapshot_lists_only_connected_things():
     assert snap["nodes"]["tools"] == ["Claude", "Reminders", "Claude Code"]
     assert [d["name"] for d in snap["nodes"]["devices"]] == ["Phone", "Wall screen"]
     assert "names" not in snap
+
+
+def test_last_sent_label_wording():
+    from sterling.actions import last_sent
+    assert last_sent("pause", 1000.0, 1000.0 + 5 * 60 + 20) == "Last sent: pause, 5 min ago"
+    assert last_sent("volume_up", 1000.0, 1030.0) == "Last sent: volume up, just now"
+
+
+@pytest.mark.asyncio
+async def test_speaker_tile_shows_last_command_sent_and_clears_after_idle_hour():
+    from sterling.home import Device, HomeError
+    hub = make()
+    hub.home.room.devices = [Device("media.bedroom", "media", "Bedroom homepod", playing=True),
+                             Device("light.desk", "light", "Desk lamp")]
+    phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
+    await hub.join(phone); await hub.join(wall)
+    tile = lambda c: next(d for d in c.ws.of("state")[-1]["room"]["devices"] if d["id"] == "media.bedroom")
+    assert tile(phone)["last_sent"] == ""
+    for say, word in (("pause", "pause"), ("play", "play"), ("skip track", "next"), ("volume up", "volume up")):
+        await hub.say(phone, say)  # from chat
+        assert tile(phone)["last_sent"] == tile(wall)["last_sent"] == f"Last sent: {word}, just now"
+    await hub.handle(wall, {"t": "device", "id": "media.bedroom", "action": "previous"})  # tile tap
+    assert tile(phone)["last_sent"] == tile(wall)["last_sent"] == "Last sent: previous, just now"
+    assert all("last_sent" not in d for d in phone.ws.of("state")[-1]["room"]["devices"] if d["kind"] != "media")
+    # a failed command doesn't change the label
+    async def broken(entity, action):
+        raise HomeError("down")
+    real, hub.home.music = hub.home.music, broken
+    await hub.say(phone, "pause")
+    assert tile(phone)["last_sent"] == "Last sent: previous, just now"
+    hub.home.music = real
+    # the label ages, and the tick pushes it
+    hub.actions.last_music["media.bedroom"] = ("previous", hub.actions.last_music["media.bedroom"][1] - 5 * 60)
+    await hub.tick()
+    assert tile(wall)["last_sent"] == "Last sent: previous, 5 min ago"
+    # after an hour with no commands it clears, on both screens
+    hub.actions.last_music["media.bedroom"] = ("previous", hub.actions.last_music["media.bedroom"][1] - 3600)
+    await hub.tick()
+    assert tile(phone)["last_sent"] == tile(wall)["last_sent"] == ""
+    assert hub.actions.last_music == {}

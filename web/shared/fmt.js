@@ -21,7 +21,9 @@ export function devText(d) {
   if (d.kind === "heating") return d.current == null ? "–" : fmtDeg(d.current);
   return "";
 }
-export const devSub = (d) => (d.kind === "heating" && d.target != null ? `set to ${fmtDeg(d.target)}` : "");
+// Speakers show the last command Sterling sent (e.g. "Last sent: pause, 5 min ago"), not live speaker state.
+export const devSub = (d) => (d.kind === "heating" && d.target != null ? `set to ${fmtDeg(d.target)}`
+  : d.kind === "media" ? (d.last_sent || "") : "");
 export const devOn = (d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.playing : false);
 // What a tap on a tile does (the same on the phone and the wall).
 export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" : "toggle"});
