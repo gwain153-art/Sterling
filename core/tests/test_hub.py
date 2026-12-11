@@ -113,6 +113,25 @@ async def test_tile_tap_acts_on_that_device_only():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["phone", "wall"])
+async def test_play_pause_named_speaker_uses_fast_lane(kind):
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("media.living", "media", "Living room", playing=True),
+                             Device("media.bedroom", "media", "Bedroom HomePod", playing=False)]
+    c = Client(FakeWS(), kind); await hub.join(c)
+    await hub.say(c, "play  Bedroom homepod")
+    reply = c.ws.of("msg")[-1]
+    assert reply["text"] == "Playing on Bedroom HomePod." and "Fast lane" in reply["chips"]
+    await hub.say(c, "pause bedroom HomePod")
+    assert c.ws.of("msg")[-1]["text"] == "Paused Bedroom HomePod."
+    assert hub.home.calls == [("music", "media.bedroom", "play"), ("music", "media.bedroom", "pause")]
+    assert {"t": "mode", "mode": "thinking"} not in c.ws.sent
+    await hub.say(c, "play kitchen speaker")
+    assert "no Claude key" in c.ws.of("msg")[-1]["text"] and len(hub.home.calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_snapshot_lists_only_connected_things():
     hub = make()
     hub.home.room.devices = []; hub.home.room.calendar = False

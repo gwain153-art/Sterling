@@ -189,7 +189,7 @@ class Hub:
             if mirror:
                 await self.to("wall", {"t": "convo", "from": "phone", "q": text})
 
-            intent = intent or fastlane.parse(text)
+            intent = intent or fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
             audience = [c] + ([w for w in self.clients if w.kind == "wall"] if mirror else [])
             if intent is None:
                 for x in audience:
@@ -217,7 +217,7 @@ class Hub:
         if n == "heating":
             return await self.actions.heating(a.get("temp"), a.get("delta"), target=target)
         if n == "music":
-            return await self.actions.music(a["action"], target=target)
+            return await self.actions.music(a["action"], target=target or a.get("target"))
         if n == "remind":
             return await self.actions.remind(a["text"], a["due"])
         if n == "calendar":

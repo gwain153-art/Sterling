@@ -56,6 +56,7 @@ _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]
 
 _BRIGHT = re.compile(r"(?:set |turn )?(?:the )?lights? (?:to |at )?(\d{1,3}) ?(?:%|percent)?|(?:set |dim )?(?:the )?lights? to (\d{1,3})")
 _HEAT = re.compile(r"(?:set |turn )?(?:the )?heating (?:to |at |up to |down to )?(\d{1,2}(?:\.5)?)(?: ?degrees|°)?")
+_SPEAKER = re.compile(r"(play|pause) (.+)")
 _REMIND = re.compile(r"remind me (?:to |about )?(.+)")
 _IN = re.compile(r"\bin (\d+|an?|half an) ?(minutes?|mins?|hours?|hrs?)\b")
 _AT = re.compile(r"\b(?:(tomorrow|tonight) )?at (\d{1,2})(?::(\d{2}))? ?(am|pm)?\b(?: (tomorrow|tonight))?")
@@ -104,7 +105,8 @@ def _strip(body: str, m: re.Match) -> str:
     return re.sub(r"\s+", " ", out).strip(" ,")
 
 
-def parse(text: str, now: dt.datetime | None = None) -> Intent | None:
+def parse(text: str, now: dt.datetime | None = None, speakers: dict[str, str] | None = None) -> Intent | None:
+    """speakers maps each connected speaker's name to its id, for "play <speaker>" and "pause <speaker>"."""
     now = now or dt.datetime.now().astimezone()
     t = clean(text)
     if not t:
@@ -122,4 +124,9 @@ def parse(text: str, now: dt.datetime | None = None) -> Intent | None:
     for rx, name, args in _RULES_C:
         if rx.fullmatch(t):
             return Intent(name, dict(args))
+    m = _SPEAKER.fullmatch(t)
+    if m and speakers:
+        by_name = {re.sub(r"\s+", " ", n.lower().strip()): eid for n, eid in speakers.items()}
+        if m.group(2) in by_name:
+            return Intent("music", {"action": m.group(1), "target": by_name[m.group(2)]})
     return None

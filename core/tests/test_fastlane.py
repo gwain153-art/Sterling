@@ -30,6 +30,23 @@ def test_fast_commands(text, name, args):
 def test_everything_else_goes_to_claude(text):
     assert parse(text, NOW) is None
 
+SPEAKERS = {"Bedroom HomePod": "media.bedroom"}
+
+@pytest.mark.parametrize("text,action", [("play bedroom homepod", "play"), ("Pause  Bedroom   HOMEPOD", "pause"),
+                                          ("Hey Sterling, play bedroom homepod please", "play")])
+def test_play_pause_named_speaker(text, action):
+    i = parse(text, NOW, speakers=SPEAKERS)
+    assert i.name == "music" and i.args == {"action": action, "target": "media.bedroom"}
+
+def test_bare_play_pause_unchanged_with_speakers():
+    assert parse("play", NOW, speakers=SPEAKERS).args == {"action": "play"}
+    assert parse("pause", NOW, speakers=SPEAKERS).args == {"action": "pause"}
+
+@pytest.mark.parametrize("speakers", [SPEAKERS, None, {}])
+def test_unknown_speaker_goes_to_claude(speakers):
+    assert parse("play kitchen speaker", NOW, speakers=speakers) is None
+    assert parse("play bedroom homepod", NOW) is None
+
 def test_remind_in():
     i = parse("remind me to charge the bike in 20 minutes", NOW)
     assert i.args["text"] == "charge the bike"
