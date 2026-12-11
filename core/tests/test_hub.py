@@ -147,6 +147,26 @@ async def test_tile_tap_acts_on_that_device_only():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["phone", "wall"])
+@pytest.mark.parametrize("phrase", ["what's the date", "what day is it"])
+async def test_date_answers_instantly_from_server_clock(kind, phrase, monkeypatch):
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 11, 6, 48)
+    monkeypatch.setattr("sterling.hub.dt.datetime", Clock)
+    hub = make()
+    c = Client(FakeWS(), kind); await hub.join(c)
+    await hub.say(c, phrase)
+    reply = c.ws.of("msg")[-1]
+    assert reply["text"] == "It's Friday 11 December." and "Fast lane" in reply["chips"]
+    assert reply["speak"] is (kind == "wall")
+    assert {"t": "mode", "mode": "thinking"} not in c.ws.sent
+    await hub.say(c, "what's the time")
+    assert c.ws.of("msg")[-1]["text"] == "It's 06:48."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["phone", "wall"])
 async def test_play_pause_named_speaker_uses_fast_lane(kind):
     from sterling.home import Device
     hub = make()

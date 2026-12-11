@@ -254,6 +254,9 @@ class Hub:
             return self.actions.abilities(tools_for(self.home.room, upgrades=False))
         if n == "time":
             return Result(dt.datetime.now().strftime("It's %H:%M."), [])
+        if n == "date":
+            now = dt.datetime.now()
+            return Result(f"It's {now:%A} {now.day} {now:%B}.", [])
         return Result("Not sure what you meant.", [])
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:
