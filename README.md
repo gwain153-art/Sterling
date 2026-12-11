@@ -15,7 +15,7 @@ wall ──┘   (this repo)        └─ Claude API ── anything the fast l
 
 **Safety rules built in:** phones need the PIN; heating above `HEATING_MAX` waits for your tap; Claude stops at `MONTHLY_TOKEN_CAP` tokens a month.
 
-**Not in this version yet:** voice (Jabra, "Hey Sterling", Kokoro), Spotify playing *from* the box, Gmail, browser control, self-upgrades.
+**Not in this version yet:** voice (Jabra, "Hey Sterling", Kokoro), Spotify playing *from* the box, Gmail, browser control.
 
 **Self-upgrades work:** ask Sterling for a change from your phone, approve it in the inbox, and Claude Code builds, tests and deploys it.
 
@@ -62,11 +62,16 @@ On the same Wi-Fi, open Safari at the address it printed (like `http://192.168.1
 4. Make a token: click your name (bottom left) > **Security** > **Long-lived access tokens** > Create. Copy it.
 5. Edit the settings: `nano .env`
    - `HA_TOKEN=` paste the token
-   - `LIGHT_ENTITY`, `HEATING_ENTITY`, `MEDIA_ENTITY`, `CALENDAR_ENTITY`: copy the IDs from **Settings > Entities**
+   - `STERLING_AREA=bedroom`: the Home Assistant **area** Sterling looks after (its ID, shown in **Settings > Areas** in the address bar).
+     Sterling finds every light, climate and media player in that area by itself and uses Home Assistant's own names for them.
+     It checks again on every refresh, so a device you add to the area appears within a minute, and one that goes unavailable disappears. No restart needed.
+     To add the bulb or the heating later, open the device in Home Assistant and set its **Area** to Bedroom. That's all.
+   - Only if `STERLING_AREA` is empty: `LIGHT_ENTITY`, `HEATING_ENTITY`, `MEDIA_ENTITY` (IDs from **Settings > Entities**) are used instead.
+   - `CALENDAR_ENTITY` (optional): otherwise a `calendar.*` entity in the area is used.
    - `NOTIFY_SERVICE=mobile_app_<name>` (without `notify.`)
 6. Save (Ctrl+O, Enter, Ctrl+X) and run `./deploy/update.sh`.
 
-The "Demo mode" badge disappears and the tiles show your real room.
+The "Demo mode" badge disappears and the tiles show your real room. Anything not connected is simply not shown, on the phone, the wall, and in what Sterling says.
 
 ### 7. Claude
 1. At console.anthropic.com, make an API key in your Sterling workspace, and set a **monthly spend limit** there.
@@ -85,6 +90,30 @@ claude remote-control                             # prints a session link
 Open the **Claude** app on your iPhone. The session shows up under Code (or open the link it printed). Everything runs on the Q558. Your phone is just the screen.
 If it ever stops (reboot), at the box or over Tailscale SSH run: `tmux new -s claude` then `cd ~/sterling && claude remote-control`.
 
+### 9. Self-upgrades (Claude Code on your Pro plan)
+Sterling can propose changes to itself. Each one arrives in your phone inbox as **one approval** with the full details. Nothing runs until you tap Approve, and upgrades can only be started from your own chat, never from emails, web pages or calendar text.
+
+Once, at the box (needs `claude` logged in with your Pro account, step 8):
+```bash
+cd ~/sterling && ./deploy/upgrader-setup.sh
+```
+This installs a user service, `sterling-upgrader`, that takes approved jobs from `data/upgrades/` one at a time. For each job it:
+1. checks `~/sterling` is clean and on `main` (otherwise the job is **blocked**),
+2. makes a separate worktree on branch `upgrade/<id>`,
+3. runs Claude Code headless **on your subscription** (it removes `ANTHROPIC_API_KEY` and refuses to run unless `claude auth status` says claude.ai). Claude can only read and edit files and run the tests (inside Docker, with no network). No shell, git, installs or network. 60 turns, 30 minutes max,
+4. rejects any change to `.env`, `data/`, `deploy/` (the upgrader guards itself), `docker-compose.yml` or `homeassistant/`,
+5. runs the full test suite. If tests fail, the test count drops, or nothing changed, the job is **failed** and live is untouched,
+6. fast-forwards `main`, rebuilds, and waits for `/api/health` to report the new version. Healthy: pushes and marks it **done**. Not healthy: resets to the old commit, rebuilds, and marks it **rolled_back**.
+
+If you hit the Pro usage limit, the job waits (**waiting**) and retries later. Sterling tells you when a job is done, failed or rolled back (on the wall only outside night hours), and the inbox lists every upgrade with its status and a plain-English summary. Ask "how's my upgrade going?" anytime.
+
+| Upgrader task | Command |
+|---|---|
+| Is it running? | `systemctl --user status sterling-upgrader` |
+| Live log | `journalctl --user -u sterling-upgrader -f` |
+| Job list | `python3 deploy/upgrader.py status` |
+| One job's details | `cat data/upgrades/<id>.json` and `data/upgrades/<id>.log` |
+
 ---
 
 ## Everyday
@@ -97,6 +126,8 @@ If it ever stops (reboot), at the box or over Tailscale SSH run: `tmux new -s cl
 | Is it up? | `curl localhost:8000/api/health` |
 | Change PIN, limits, night hours | edit `.env`, then `./deploy/update.sh` |
 
+**The wall:** the pointer appears when you move the mouse and hides after a few idle seconds. Tiles can be clicked, just like on the phone. Start typing to open a text box: Enter sends it to Sterling (the reply is spoken and shown on the wall), Esc closes it. At night, any click, key or mouse move brightens the screen for 60 seconds.
+
 Your data (chat log, reminders, approvals, usage) lives in `data/sterling.db`. Home Assistant's lives in `homeassistant/`. Neither is in git.
 
 **Away from home:** install Tailscale on the Q558 and your iPhone (`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`), then use the Q558's Tailscale address in place of the Wi-Fi one. Nothing is opened to the internet.
@@ -108,6 +139,7 @@ Your data (chat log, reminders, approvals, usage) lives in `data/sterling.db`. H
 - `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (fixed phrases), `brain.py` (Claude lane + tools), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
 - `web/`: `shared/orb.js` (the orb), `shared/link.js` (WebSocket with reconnect), `wall/`, `phone/`. Three.js 0.160 is vendored in `web/vendor/three`, so the wall works offline.
 - Tests: `cd core && pip install -r requirements-dev.txt && pytest`. Run locally in demo mode: `cd core && uvicorn sterling.main:get_app --factory --port 8000`.
-- **Change requests:** George asks Sterling for changes from his phone; Sterling logs them to its inbox, and approved ones are appended to `data/change-requests.md`. Check that file at the start of a session, build what's unticked, and tick items off when done.
-- Sterling only offers controls for devices Home Assistant actually has (`has_light` / `has_heating` / `has_media` on the room); missing ones show "Not set up".
+- **No fixed text about the room.** Devices come from the `STERLING_AREA` area (`home.py`, `Room.devices`), and tiles, chips (`suggest.py`), Claude's tools (`brain.tools_for`) and the orb are all built from them. If a device isn't connected, it doesn't exist anywhere.
+- **Upgrades:** approved changes become jobs in `data/upgrades/<id>.json`, run by `deploy/upgrader.py` (see step 9). `data/change-requests.md` is only a log.
+- Tests: `docker build --target test -t sterling-test . && docker run --rm sterling-test`. Browser tests (phone and wall, fake HA): `core/tests/e2e/run.sh`. Upgrader end to end with a fake claude: `core/tests/e2e/upgrader_e2e.sh`.
 - Rules: replies go back to the device that asked; the room only speaks for the wall (voice); phone chats mirror to the wall silently unless private; anything that spends, sends or goes past a limit goes through approvals.
