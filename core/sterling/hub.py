@@ -43,6 +43,13 @@ def is_night(now: dt.datetime, start: str, end: str) -> bool:
     return (t >= a or t < b) if a > b else (a <= t < b)
 
 
+def music_caption(action: str, devices: list[str]) -> str:
+    """The short wall caption after a music command worked, e.g. "Skipped track on Bedroom HomePod"."""
+    n = devices[0] if len(devices) == 1 else ", ".join(devices[:-1]) + " and " + devices[-1]
+    return {"play": f"Playing {n}", "pause": f"Paused {n}", "next": f"Skipped track on {n}",
+            "previous": f"Previous track on {n}"}[action]
+
+
 class Hub:
     def __init__(self, settings, home, memory, brain: Brain | None = None, version: str = "dev",
                  upgrades: Upgrades | None = None):
@@ -211,6 +218,8 @@ class Hub:
                                  "speak": c.kind == "wall"})
             if mirror:
                 await self.to("wall", {"t": "convo", "from": "phone", "q": text, "a": result.reply})
+            if intent and intent.name == "music" and result.ok and not private:
+                await self.to("wall", {"t": "music", "text": music_caption(intent.args["action"], result.route[1:])})
             for x in audience:
                 await self._send(x, {"t": "mode", "mode": "idle"})
         await self.push_state()

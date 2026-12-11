@@ -165,6 +165,31 @@ async def test_play_pause_named_speaker_uses_fast_lane(kind):
 
 
 @pytest.mark.asyncio
+async def test_music_caption_on_wall_only_when_it_worked():
+    from sterling.home import Device, HomeError
+    hub = make()
+    hub.home.room.devices = [Device("media.bedroom", "media", "Bedroom homepod", playing=True)]
+    phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
+    await hub.join(phone); await hub.join(wall)
+    await hub.handle(wall, {"t": "device", "id": "media.bedroom", "action": "next"})  # tile tap
+    await hub.say(wall, "pause bedroom homepod")  # fixed phrase
+    await hub.say(phone, "play")  # from the phone, still captioned on the wall
+    assert [m["text"] for m in wall.ws.of("music")] == [
+        "Skipped track on Bedroom homepod", "Paused Bedroom homepod", "Playing Bedroom homepod"]
+    assert not phone.ws.of("music")
+    await hub.say(phone, "pause", private=True)  # private chats stay off the wall
+    async def broken(entity, action):
+        raise HomeError("down")
+    hub.home.music = broken
+    await hub.say(wall, "skip track")  # failed action: just the usual error reply
+    assert "couldn't reach" in wall.ws.of("msg")[-1]["text"]
+    hub.home.room.devices = []
+    await hub.say(wall, "skip track")  # nothing connected
+    await hub.handle(wall, {"t": "device", "id": "media.bedroom", "action": "next"})
+    assert len(wall.ws.of("music")) == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["phone", "wall"])
 @pytest.mark.parametrize("phrase", ["what can you do", "What can you do in this room?", "what can you control"])
 async def test_what_can_you_do_names_only_connected_things(kind, phrase):

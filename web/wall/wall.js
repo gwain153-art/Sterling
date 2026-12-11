@@ -7,7 +7,7 @@ import {when, devText, devSub, devOn, devAction} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
-const POINTER_IDLE_MS = 3000, ASK_IDLE_MS = 20000, WAKE_MS = 60000;
+const POINTER_IDLE_MS = 3000, ASK_IDLE_MS = 20000, WAKE_MS = 60000, MUSIC_CAPTION_MS = 5000;
 
 // Fit the 1600x900 stage to the monitor.
 function fit() {
@@ -43,13 +43,13 @@ function setState(m, text, red = false) {
 }
 
 let capTimer;
-function caption(said, reply) {
+function caption(said, reply, ms = 10000) {
   clearTimeout(capTimer);
   $("said").textContent = said ? `"${said}"` : "";
   $("reply").textContent = reply || "";
   $("said").classList.toggle("show", !!said);
   $("reply").classList.toggle("show", !!reply);
-  capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, 10000);
+  capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, ms);
 }
 
 let phoneTimer;
@@ -131,7 +131,8 @@ link.on("state", render)
     caption("", m.text);
   })
   .on("upgrade", (m) => { orb.lightRoute(["Claude Code"]); caption("", m.text); })
-  .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); });
+  .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); })
+  .on("music", (m) => { wake(); caption("", m.text, MUSIC_CAPTION_MS); });  // only sent when the action worked
 
 // ---------- input ----------
 // Tiles: the same as a tap on the phone.
