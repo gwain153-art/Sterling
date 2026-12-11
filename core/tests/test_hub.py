@@ -69,6 +69,45 @@ async def test_reminder_fires_once_and_notifies():
     assert hub.home.notifications == ["Reminder: charge the bike"]
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("said,what,expect", [
+    ("remind me to stretch in 20 minutes", "stretch", lambda now: now + dt.timedelta(minutes=20)),
+    ("remind me to call Sam at 6pm", "call sam", lambda now: (lambda t: t if t > now else t + dt.timedelta(days=1))(
+        now.replace(hour=18, minute=0, second=0, microsecond=0))),
+])
+async def test_saved_reminder_reads_back_stored_time_everywhere(said, what, expect):
+    from sterling.actions import fmt_due
+    hub = make()
+    phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
+    await hub.join(phone); await hub.join(wall)
+    now = dt.datetime.now().astimezone()
+    await hub.say(phone, said)
+    rem = hub.mem.reminders()[-1]
+    assert rem["text"] == what and abs(rem["due"] - expect(now).timestamp()) < 5  # stored what was asked
+    when = fmt_due(rem["due"])
+    assert when.startswith(dt.datetime.fromtimestamp(rem["due"]).strftime("%H:%M "))
+    reply = [m for m in phone.ws.of("msg") if m["role"] == "sterling"][-1]["text"]
+    assert reply == f"Saved: {what} at {when}."
+    for c in (phone, wall):  # the same time text on the wall list and the phone inbox
+        assert c.ws.of("state")[-1]["reminders"][-1]["when"] == when
+
+@pytest.mark.asyncio
+async def test_claude_add_reminder_tool_reads_back_parsed_time():
+    from sterling.actions import fmt_due
+    hub = make()
+    r = await hub.brain._tool("add_reminder", {"text": "call Sam", "when": "at 6pm"})
+    due = hub.mem.reminders()[-1]["due"]
+    assert dt.datetime.fromtimestamp(due).strftime("%H:%M") == "18:00"
+    assert r.reply == f"Saved: call Sam at {fmt_due(due)}." and r.reply.startswith("Saved: call Sam at 18:00 ")
+
+def test_fmt_due_says_today_tomorrow_or_date():
+    from sterling.actions import fmt_due
+    now = dt.datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+    assert fmt_due(now.replace(hour=18).timestamp()) == "18:00 today"
+    assert fmt_due((now + dt.timedelta(days=1)).replace(hour=9).timestamp()) == "09:00 tomorrow"
+    later = now + dt.timedelta(days=3)
+    assert fmt_due(later.timestamp()) == f"12:00 {later:%a %d %b}"
+
+@pytest.mark.asyncio
 async def test_cold_alert_once_until_recovered():
     hub = make(alert_min_temp=15.0)
     wall = Client(FakeWS(), "wall"); await hub.join(wall)

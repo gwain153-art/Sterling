@@ -45,6 +45,14 @@ def fmt_time(ts: float) -> str:
     return f"{day}{t:%H:%M}".strip()
 
 
+def fmt_due(ts: float) -> str:
+    """A reminder's stored time, e.g. "18:00 tomorrow". Used for the reply and the reminder captions."""
+    t = dt.datetime.fromtimestamp(ts).astimezone()
+    now = dt.datetime.now().astimezone()
+    day = "today" if t.date() == now.date() else ("tomorrow" if t.date() == (now + dt.timedelta(days=1)).date() else t.strftime("%a %d %b"))
+    return f"{t:%H:%M} {day}"
+
+
 def fmt_event(room) -> str:
     if not room.calendar:
         return "No calendar is connected."
@@ -172,8 +180,8 @@ class Actions:
         if not text:
             return fail("What should I remind you about?", REMIND)
         self.mem.add_reminder(text, due)
-        when = f" at {fmt_time(due)}" if due else ""
-        return Result(f"I'll remind you to {text}{when}.", REMIND, changed=True)
+        when = f" at {fmt_due(due)}" if due else ""
+        return Result(f"Saved: {text}{when}.", REMIND, changed=True)
 
     def not_connected(self, intent_name: str) -> str | None:
         """The fixed "can't do that yet" reply if this command needs something that isn't connected, else None."""

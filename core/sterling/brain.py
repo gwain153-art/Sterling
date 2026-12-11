@@ -51,7 +51,7 @@ def tools_for(room, upgrades: bool = True) -> list[dict]:
         tools.append({"name": "music", "description": "Control music on a speaker. Speakers: " + ", ".join(d.name for d in media) + ".",
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(media),
                                        "action": {"type": "string", "enum": ["play", "pause", "next", "previous", "volume_up", "volume_down"]}}, "required": ["action"]}})
-    tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'.",
+    tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'. Tell George the result's saved time exactly as given, so he can spot a wrong one.",
                   "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}})
     if upgrades:
         tools.append({"name": "request_change", "description": "Propose ONE upgrade to yourself (a feature, a setting, a fix) because George asked for it in this chat. It goes to his inbox as one approval; only if he approves it does Claude Code build, test and deploy it. One call per upgrade, never several changes in one.",

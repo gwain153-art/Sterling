@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 
 from . import fastlane
-from .actions import Actions, Result, fmt_time
+from .actions import Actions, Result, fmt_due, fmt_time
 from .brain import Brain, tools_for
 from .ideas import Ideas
 from .suggest import suggestions
@@ -101,7 +101,7 @@ class Hub:
         return {
             "t": "state",
             "room": self.room_state(),
-            "reminders": [{"id": r["id"], "text": r["text"], "due": r["due"], "when": fmt_time(r["due"]) if r["due"] else ""}
+            "reminders": [{"id": r["id"], "text": r["text"], "due": r["due"], "when": fmt_due(r["due"]) if r["due"] else ""}
                           for r in self.mem.reminders()],
             "approvals": self.mem.approvals(),
             "missed": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.missed()],
