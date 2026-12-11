@@ -99,6 +99,39 @@ async def test_fast_lane_refuses_devices_that_are_not_connected():
 
 
 @pytest.mark.asyncio
+async def test_requests_for_unconnected_things_get_fixed_reply_and_go_in_inbox():
+    hub = make()
+    hub.home.room.devices = [d for d in hub.home.room.devices if d.kind != "light"]
+    hub.home.room.calendar = False
+    phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
+    await hub.join(phone); await hub.join(wall)
+    await hub.say(phone, "lights on")
+    await hub.say(phone, "what's next")
+    replies = [m["text"] for m in phone.ws.of("msg") if m["role"] == "sterling"]
+    assert replies == ["Sorry, I can't do that yet. There's no light connected.",
+                       "Sorry, I can't do that yet. There's no calendar connected."]
+    assert [c["a"] for c in wall.ws.of("convo") if "a" in c] == replies
+    missed = phone.ws.of("state")[-1]["missed"]
+    assert [m["text"] for m in missed] == ["what's next", "lights on"]  # newest first
+    assert all(m["when"] for m in missed)
+    assert hub.home.calls == [] and hub.home.notifications == []
+    # connected things still work, and aren't logged
+    await hub.say(phone, "pause")
+    assert len(hub.mem.missed()) == 2
+    # private chats stay out of the list
+    await hub.say(phone, "lights off", private=True)
+    assert len(hub.mem.missed()) == 2
+
+
+def test_missed_list_keeps_only_newest_20():
+    mem = Memory(":memory:")
+    for i in range(25):
+        mem.add_missed(f"request {i}")
+    texts = [m["text"] for m in mem.missed()]
+    assert len(texts) == 20 and texts[0] == "request 24" and texts[-1] == "request 5"
+
+
+@pytest.mark.asyncio
 async def test_tile_tap_acts_on_that_device_only():
     from sterling.home import Device
     hub = make()

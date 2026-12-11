@@ -16,6 +16,12 @@ HA = "Home Assistant"
 NONE_OF = {"light": "There's no light connected, so I can't do that.",
            "heating": "There's no heating connected, so I can't do that.",
            "media": "There's no speaker connected, so I can't do that."}
+# Fixed-phrase commands and what each needs connected, with the fixed reply when it isn't.
+NEEDS = {"lights": "light", "heating": "heating", "music": "media", "calendar": "calendar"}
+NOT_YET = {"light": "Sorry, I can't do that yet. There's no light connected.",
+           "heating": "Sorry, I can't do that yet. There's no heating connected.",
+           "media": "Sorry, I can't do that yet. There's no speaker connected.",
+           "calendar": "Sorry, I can't do that yet. There's no calendar connected."}
 
 
 @dataclass
@@ -144,6 +150,14 @@ class Actions:
         self.mem.add_reminder(text, due)
         when = f" at {fmt_time(due)}" if due else ""
         return Result(f"I'll remind you to {text}{when}.", REMIND, changed=True)
+
+    def not_connected(self, intent_name: str) -> str | None:
+        """The fixed "can't do that yet" reply if this command needs something that isn't connected, else None."""
+        kind = NEEDS.get(intent_name)
+        if kind is None:
+            return None
+        there = self.room.calendar if kind == "calendar" else self.room.of(kind)
+        return None if there else NOT_YET[kind]
 
     def calendar(self) -> Result:
         return Result(fmt_event(self.room), CAL if self.room.calendar else [])

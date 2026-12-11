@@ -87,6 +87,7 @@ class Hub:
             "reminders": [{"id": r["id"], "text": r["text"], "due": r["due"], "when": fmt_time(r["due"]) if r["due"] else ""}
                           for r in self.mem.reminders()],
             "approvals": self.mem.approvals(),
+            "missed": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.missed()],
             "night": self.night(),
             "night_override": self.night_override,
             "demo": self.s.demo,
@@ -195,6 +196,10 @@ class Hub:
                 for x in audience:
                     await self._send(x, {"t": "mode", "mode": "thinking"})
                 result = await self.brain.respond(text)
+            elif missing := self.actions.not_connected(intent.name):
+                result = Result(missing, [], ok=False)
+                if not private:  # private chats stay out of the inbox list too
+                    self.mem.add_missed(text)
             else:
                 result = await self.run(intent, target)
             chips = (["Fast lane"] if intent else []) + [r for r in result.route if r != "Claude" or not intent]

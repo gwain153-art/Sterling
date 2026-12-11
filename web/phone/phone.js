@@ -157,6 +157,9 @@ function renderInbox() {
   const up = state.upgrades || [];
   $("upWrap").hidden = !up.length;
   $("upgrades").innerHTML = up.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? ` · ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join("");
+  const miss = state.missed || [];  // newest first, at most 20, kept on the box only
+  $("missWrap").hidden = !miss.length;
+  $("missed").innerHTML = miss.map((m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`).join("");
   renderIdeas();
   $("reminders").innerHTML = rem.length ? rem.map((x) => `<div class="item row"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("")
     : `<div class="none">No reminders.</div>`;

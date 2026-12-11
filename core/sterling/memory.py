@@ -15,7 +15,9 @@ create table if not exists approvals(id integer primary key, ts real, title text
 create table if not exists usage(month text primary key, tokens integer);
 create table if not exists upgrade_notices(job text, status text, ts real, primary key(job, status));
 create table if not exists ideas(id integer primary key, batch real, title text, why text, details text, status text default 'new');
+create table if not exists missed(id integer primary key, ts real, text text);
 """
+MISSED_KEEP = 20
 
 
 class Memory:
@@ -115,6 +117,15 @@ class Memory:
         """Earlier ideas (proposed, dismissed or replaced), so they aren't suggested again."""
         rows = self._q("select title, status from ideas where status!='new' order by id desc limit ?", (limit,)).fetchall()
         return [r["title"] for r in rows]
+
+    # requests Sterling couldn't do because the device or service isn't connected (kept local, newest 20 only)
+    def add_missed(self, text: str) -> None:
+        self._q("insert into missed(ts,text) values(?,?)", (time.time(), text))
+        self._q("delete from missed where id not in (select id from missed order by id desc limit ?)", (MISSED_KEEP,))
+
+    def missed(self) -> list[dict]:
+        rows = self._q("select id,ts,text from missed order by id desc").fetchall()
+        return [dict(r) for r in rows]
 
     # API usage cap
     @staticmethod
