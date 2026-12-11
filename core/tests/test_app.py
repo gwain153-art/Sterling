@@ -6,7 +6,9 @@ from helpers import settings
 def test_pin_required_off_box_and_pages_served():
     app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
     c = TestClient(app)  # TestClient's host is "testclient", i.e. not local
-    assert c.get("/api/health").json()["demo"] is True
+    h = c.get("/api/health").json()
+    assert h["demo"] is True and h["version"] and h["devices"] == ["Demo lamp", "Demo radiator", "Demo speaker"]
+    assert c.get("/s/wall/wall.js").headers["cache-control"] == "no-cache"
     assert c.get("/wall").status_code == 200 and c.get("/phone").status_code == 200
     with c.websocket_connect("/ws?device=phone&token=nope") as ws:
         assert ws.receive_json() == {"t": "auth", "ok": False}
@@ -16,7 +18,7 @@ def test_pin_required_off_box_and_pages_served():
         assert ws.receive_json()["t"] == "history"
         ws.send_json({"t": "say", "text": "lights off"})
         seen = [ws.receive_json() for _ in range(4)]
-        assert any(m.get("text") == "Lights off." for m in seen)
+        assert any(m.get("text") == "Demo lamp off." for m in seen)
 
 def test_wall_needs_pin_when_not_on_the_box():
     app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)

@@ -1,33 +1,87 @@
-"""The room: a live snapshot plus the Home Assistant client (or a fake one in demo mode)."""
+"""The room: a live snapshot plus the Home Assistant client (or a fake one in demo mode).
+
+Devices are discovered, never assumed. With STERLING_AREA set, every light, climate and media
+player Home Assistant has in that area becomes a device, under Home Assistant's own name. With no
+area set, the older LIGHT_ENTITY / HEATING_ENTITY / MEDIA_ENTITY settings are used instead.
+A device that HA doesn't have, or reports as unavailable, is simply not in the room.
+"""
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import httpx
 
 log = logging.getLogger("sterling.home")
 
+# Home Assistant domain -> what Sterling calls that kind of device. Anything else is ignored.
+KINDS = {"light": "light", "climate": "heating", "media_player": "media"}
+KIND_ORDER = {"light": 0, "heating": 1, "media": 2}
+GONE = {"unavailable", "unknown"}
+
+
+@dataclass
+class Device:
+    id: str            # Home Assistant entity_id
+    kind: str          # "light", "heating" or "media"
+    name: str          # Home Assistant's name for it
+    on: bool = False           # light
+    brightness: int = 0        # light, percent
+    playing: bool = False      # media
+    track: str = ""            # media
+    current: float | None = None   # heating, °C now
+    target: float | None = None    # heating, °C set
+
 
 @dataclass
 class Room:
-    light_on: bool = False
-    brightness: int = 0  # percent
-    music_playing: bool = False
-    track: str = ""
-    heating_current: float | None = None
-    heating_target: float | None = None
+    online: bool = True
+    devices: list[Device] = field(default_factory=list)
+    calendar: bool = False     # a calendar is connected and readable
     next_event: str = ""
     next_event_when: str = ""
-    online: bool = True
-    # Which devices Home Assistant actually has. Sterling only offers what's connected.
-    has_light: bool = False
-    has_heating: bool = False
-    has_media: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def of(self, kind: str) -> list[Device]:
+        return [d for d in self.devices if d.kind == kind]
+
+    def find(self, ref: str | None, kind: str | None = None) -> Device | None:
+        """A device by entity id or by name (case-insensitive)."""
+        if not ref:
+            return None
+        ref_l = ref.strip().lower()
+        for d in self.devices:
+            if (kind is None or d.kind == kind) and (d.id.lower() == ref_l or d.name.lower() == ref_l):
+                return d
+        return None
+
+
+def device_from_state(state: dict, name_override: str = "") -> Device | None:
+    """Turn one Home Assistant state into a Device, or None if it isn't a device Sterling handles."""
+    eid = state.get("entity_id", "")
+    kind = KINDS.get(eid.split(".", 1)[0])
+    if not kind or state.get("state") in GONE:
+        return None
+    a = state.get("attributes", {}) or {}
+    d = Device(id=eid, kind=kind, name=name_override or a.get("friendly_name") or eid.split(".", 1)[1].replace("_", " ").capitalize())
+    if kind == "light":
+        d.on = state.get("state") == "on"
+        b = a.get("brightness")
+        d.brightness = (round(b / 255 * 100) if b else 100) if d.on else 0
+    elif kind == "heating":
+        d.current, d.target = a.get("current_temperature"), a.get("temperature")
+    elif kind == "media":
+        d.playing = state.get("state") == "playing"
+        d.track = " - ".join(x for x in (a.get("media_title"), a.get("media_artist")) if x)
+    return d
+
+
+def sort_devices(devs: list[Device]) -> list[Device]:
+    return sorted(devs, key=lambda d: (KIND_ORDER[d.kind], d.name.lower(), d.id))
 
 
 class HomeError(Exception):
@@ -57,64 +111,55 @@ class HomeAssistant:
         if r.status_code >= 400:
             raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
 
+    async def _area_entities(self) -> list[str]:
+        """Every entity Home Assistant has in STERLING_AREA (by area id or name)."""
+        tpl = "{{ area_entities(%s) | tojson }}" % json.dumps(self.s.area)
+        r = await self.client.post("/api/template", json={"template": tpl})
+        if r.status_code >= 400:
+            raise HomeError(f"template -> {r.status_code}")
+        try:
+            ids = json.loads(r.text)
+        except ValueError as e:
+            raise HomeError(f"template gave {r.text[:80]!r}") from e
+        return [x for x in ids if isinstance(x, str)]
+
+    def _fallback_entities(self) -> list[str]:
+        return [e for e in (self.s.light_entity, self.s.heating_entity, self.s.media_entity) if e]
+
     async def refresh(self) -> Room:
-        """Read each device on its own, so one missing device doesn't hide the rest."""
-        room = self.room
+        """Re-discover the room from scratch, so new devices appear and vanished ones go."""
+        room = Room()
         try:
             await self._get("/api/")
         except (httpx.HTTPError, HomeError) as e:
             log.warning("Home Assistant unreachable: %s", e)
             room.online = False
-            room.has_light = room.has_heating = room.has_media = False
+            self.room = room
             return room
-        room.online = True
+        try:
+            wanted = await self._area_entities() if self.s.area else self._fallback_entities()
+            states = {st.get("entity_id"): st for st in await self._get("/api/states")}
+        except (httpx.HTTPError, HomeError) as e:
+            log.warning("couldn't read devices: %s", e)
+            wanted, states = [], {}
+        devs = [d for e in wanted if e in states and (d := device_from_state(states[e]))]
+        room.devices = sort_devices(devs)
 
-        async def part(entity: str, read) -> bool:
-            if not entity:
-                return False
+        cal = self.s.calendar_entity or next((e for e in wanted if e.startswith("calendar.")
+                                              and states.get(e, {}).get("state") not in GONE), "")
+        if cal:
             try:
-                state = await self._get(f"/api/states/{entity}")
-            except (httpx.HTTPError, HomeError) as e:
-                log.warning("couldn't read %s: %s", entity, e)
-                return False
-            if state.get("state") == "unavailable":
-                return False
-            read(state)
-            return True
-
-        def read_light(light):
-            room.light_on = light.get("state") == "on"
-            b = light.get("attributes", {}).get("brightness")
-            room.brightness = round(b / 255 * 100) if (room.light_on and b) else (100 if room.light_on else 0)
-
-        def read_heat(heat):
-            a = heat.get("attributes", {})
-            room.heating_current = a.get("current_temperature")
-            room.heating_target = a.get("temperature")
-
-        def read_media(media):
-            room.music_playing = media.get("state") == "playing"
-            ma = media.get("attributes", {})
-            title, artist = ma.get("media_title"), ma.get("media_artist")
-            room.track = " - ".join(x for x in (title, artist) if x) or ""
-
-        room.has_light = await part(self.s.light_entity, read_light)
-        room.has_heating = await part(self.s.heating_entity, read_heat)
-        room.has_media = await part(self.s.media_entity, read_media)
-        if self.s.calendar_entity:
-            try:
-                await self._refresh_calendar(room)
+                await self._refresh_calendar(room, cal)
+                room.calendar = True
             except (httpx.HTTPError, HomeError) as e:
                 log.warning("calendar refresh failed: %s", e)
+        self.room = room
         return room
 
-    async def _refresh_calendar(self, room: Room) -> None:
+    async def _refresh_calendar(self, room: Room, entity: str) -> None:
         now = dt.datetime.now().astimezone()
         end = now + dt.timedelta(days=2)
-        events = await self._get(
-            f"/api/calendars/{self.s.calendar_entity}",
-            start=now.isoformat(), end=end.isoformat(),
-        )
+        events = await self._get(f"/api/calendars/{entity}", start=now.isoformat(), end=end.isoformat())
         room.next_event, room.next_event_when = "", ""
         if events:
             ev = events[0]
@@ -122,28 +167,31 @@ class HomeAssistant:
             start = ev.get("start", {})
             room.next_event_when = start.get("dateTime") or start.get("date") or ""
 
-    async def set_light(self, on: bool, brightness: int | None = None) -> None:
+    async def set_light(self, entity: str, on: bool, brightness: int | None = None) -> None:
+        d = self.room.find(entity, "light")
         if not on:
-            await self._call("light", "turn_off", {"entity_id": self.s.light_entity})
-            self.room.light_on, self.room.brightness = False, 0
+            await self._call("light", "turn_off", {"entity_id": entity})
+            if d:
+                d.on, d.brightness = False, 0
             return
-        data = {"entity_id": self.s.light_entity}
+        data = {"entity_id": entity}
         if brightness is not None:
             data["brightness_pct"] = max(1, min(100, int(brightness)))
         await self._call("light", "turn_on", data)
-        self.room.light_on = True
-        if brightness is not None:
-            self.room.brightness = data["brightness_pct"]
+        if d:
+            d.on = True
+            d.brightness = data.get("brightness_pct", d.brightness or 100)
 
-    async def set_heating(self, temp: float) -> None:
-        await self._call("climate", "set_temperature", {"entity_id": self.s.heating_entity, "temperature": temp})
-        self.room.heating_target = temp
+    async def set_heating(self, entity: str, temp: float) -> None:
+        await self._call("climate", "set_temperature", {"entity_id": entity, "temperature": temp})
+        if d := self.room.find(entity, "heating"):
+            d.target = temp
 
-    async def music(self, action: str) -> None:
+    async def music(self, entity: str, action: str) -> None:
         services = {"play": "media_play", "pause": "media_pause", "next": "media_next_track", "previous": "media_previous_track"}
-        await self._call("media_player", services[action], {"entity_id": self.s.media_entity})
-        if action in ("play", "pause"):
-            self.room.music_playing = action == "play"
+        await self._call("media_player", services[action], {"entity_id": entity})
+        if action in ("play", "pause") and (d := self.room.find(entity, "media")):
+            d.playing = action == "play"
 
     async def notify(self, message: str) -> None:
         if not self.s.notify_service:
@@ -152,33 +200,46 @@ class HomeAssistant:
 
 
 class FakeHome:
-    """Demo mode: a pretend room so everything works before Home Assistant is set up."""
+    """Demo mode: a pretend room so everything works before Home Assistant is set up.
+    Tests can swap `room.devices` to simulate devices coming and going."""
 
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, devices: list[Device] | None = None):
         self.s = settings
-        self.room = Room(light_on=True, brightness=60, music_playing=True, track="Lo-fi beats",
-                         heating_current=19.5, heating_target=20.0,
-                         next_event="Work", next_event_when="", online=True,
-                         has_light=True, has_heating=True, has_media=True)
+        if devices is None:
+            devices = [Device("light.demo_lamp", "light", "Demo lamp", on=True, brightness=60),
+                       Device("climate.demo_radiator", "heating", "Demo radiator", current=19.5, target=20.0),
+                       Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats")]
         tomorrow = dt.datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0) + dt.timedelta(days=1)
-        self.room.next_event_when = tomorrow.isoformat()
+        self.room = Room(online=True, devices=devices, calendar=True, next_event="Work", next_event_when=tomorrow.isoformat())
         self.notifications: list[str] = []
+        self.calls: list[tuple] = []
 
     async def refresh(self) -> Room:
         return self.room
 
-    async def set_light(self, on: bool, brightness: int | None = None) -> None:
-        self.room.light_on = on
-        self.room.brightness = (max(1, min(100, int(brightness))) if brightness is not None else (self.room.brightness or 60)) if on else 0
+    def _dev(self, entity: str, kind: str) -> Device:
+        d = self.room.find(entity, kind)
+        if d is None:
+            raise HomeError(f"{entity} not found")
+        return d
 
-    async def set_heating(self, temp: float) -> None:
-        self.room.heating_target = temp
+    async def set_light(self, entity: str, on: bool, brightness: int | None = None) -> None:
+        d = self._dev(entity, "light")
+        self.calls.append(("light", entity, on, brightness))
+        d.on = on
+        d.brightness = (max(1, min(100, int(brightness))) if brightness is not None else (d.brightness or 60)) if on else 0
 
-    async def music(self, action: str) -> None:
+    async def set_heating(self, entity: str, temp: float) -> None:
+        self._dev(entity, "heating").target = temp
+        self.calls.append(("heating", entity, temp))
+
+    async def music(self, entity: str, action: str) -> None:
+        d = self._dev(entity, "media")
+        self.calls.append(("music", entity, action))
         if action in ("play", "pause"):
-            self.room.music_playing = action == "play"
+            d.playing = action == "play"
         elif action == "next":
-            self.room.track = "Next track"
+            d.track = "Next track"
 
     async def notify(self, message: str) -> None:
         self.notifications.append(message)

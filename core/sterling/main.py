@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import logging
+import os
+from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -20,11 +23,24 @@ LOCAL = {"127.0.0.1", "::1", "localhost"}
 PROXY_HEADERS = ("x-forwarded-for", "forwarded", "cf-connecting-ip", "x-real-ip", "tailscale-user-login")
 
 
+def code_version(web_dir: Path) -> str:
+    """STERLING_VERSION (the git commit, set at build) plus a hash of the code actually being served,
+    so the screens can tell when Sterling has been updated."""
+    h = hashlib.sha1()
+    for root in (Path(__file__).resolve().parent, Path(web_dir)):
+        for f in sorted(root.rglob("*")):
+            if f.is_file() and f.suffix in (".py", ".js", ".css", ".html"):
+                h.update(f.name.encode()); h.update(f.read_bytes())
+    tag = os.getenv("STERLING_VERSION", "").strip()
+    return f"{tag}-{h.hexdigest()[:6]}" if tag else h.hexdigest()[:8]
+
+
 def create_app(settings=None, home=None, memory=None, brain=None, background: bool = True) -> FastAPI:
     s = settings or load_settings()
     home = home or (FakeHome(s) if s.demo else HomeAssistant(s))
     memory = memory or Memory(s.data_dir / "sterling.db")
-    hub = Hub(s, home, memory, brain)
+    version = code_version(s.web_dir)
+    hub = Hub(s, home, memory, brain, version=version)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -35,6 +51,13 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
 
     app = FastAPI(title="Sterling", lifespan=lifespan)
     app.state.hub = hub
+
+    @app.middleware("http")
+    async def no_stale_pages(request, call_next):
+        """Always revalidate pages and scripts, so a refresh after an update gets the new version."""
+        resp = await call_next(request)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     def allowed(socket: WebSocket, device: str, token: str) -> bool:
         """Phones always need the PIN. Only the wall screen on the box itself gets in without it,
@@ -59,8 +82,9 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "demo": s.demo, "claude": hub.brain.available, "clients": len(hub.clients),
-                "home_online": home.room.online}
+        return {"ok": True, "version": version, "demo": s.demo, "claude": hub.brain.available,
+                "clients": len(hub.clients), "home_online": home.room.online,
+                "area": s.area, "devices": [d.name for d in home.room.devices]}
 
     @app.websocket("/ws")
     async def ws(socket: WebSocket, device: str = "phone", token: str = ""):

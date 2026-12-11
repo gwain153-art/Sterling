@@ -1,69 +1,82 @@
 import json, httpx, pytest
-from sterling.home import HomeAssistant, HomeError
-from helpers import settings
+from sterling.home import HomeAssistant
+from helpers import settings, fake_ha_handler
 
-def fake_ha(calls):
-    states = {
-        "light.bedroom": {"state": "on", "attributes": {"brightness": 128}},
-        "climate.heating": {"state": "heat", "attributes": {"current_temperature": 18.5, "temperature": 20}},
-        "media_player.spotify": {"state": "playing", "attributes": {"media_title": "Song", "media_artist": "Band"}},
-    }
-    def handler(req: httpx.Request):
-        assert req.headers["authorization"] == "Bearer tok"
-        p = req.url.path
-        if p == "/api/":
-            return httpx.Response(200, json={"message": "API running."})
-        if p.startswith("/api/states/"):
-            e = p.split("/")[-1]
-            return httpx.Response(200, json=states[e]) if e in states else httpx.Response(404)
-        if p.startswith("/api/calendars/"):
-            return httpx.Response(200, json=[{"summary": "Work", "start": {"dateTime": "2026-12-11T07:30:00+00:00"}}])
-        if p.startswith("/api/services/"):
-            calls.append((p, json.loads(req.content)))
-            return httpx.Response(200, json=[])
-        return httpx.Response(404)
-    return handler
+
+def ha(s, handler):
+    return HomeAssistant(s, httpx.AsyncClient(base_url="http://ha", headers={"Authorization": "Bearer tok"},
+                                              transport=httpx.MockTransport(handler)))
+
+
+STATES = {
+    "light.desk": {"state": "on", "attributes": {"brightness": 128, "friendly_name": "Desk lamp"}},
+    "climate.rad": {"state": "heat", "attributes": {"current_temperature": 18.5, "temperature": 20, "friendly_name": "Radiator"}},
+    "media_player.pod": {"state": "playing", "attributes": {"media_title": "Song", "media_artist": "Band", "friendly_name": "Bedroom homepod"}},
+    "remote.pod": {"state": "on", "attributes": {"friendly_name": "Bedroom homepod"}},
+    "light.kitchen": {"state": "on", "attributes": {"friendly_name": "Kitchen light"}},
+}
+AREAS = {"bedroom": ["light.desk", "climate.rad", "media_player.pod", "remote.pod"], "kitchen": ["light.kitchen"]}
+
 
 @pytest.mark.asyncio
-async def test_refresh_and_services():
+async def test_area_discovery_uses_has_names_and_ignores_other_rooms():
     calls = []
-    s = settings(ha_url="http://ha", ha_token="tok", calendar_entity="calendar.me", notify_service="mobile_app_phone")
-    ha = HomeAssistant(s, httpx.AsyncClient(base_url="http://ha", headers={"Authorization": "Bearer tok"}, transport=httpx.MockTransport(fake_ha(calls))))
-    r = await ha.refresh()
-    assert r.online and r.light_on and r.brightness == 50 and r.heating_current == 18.5
-    assert r.track == "Song - Band" and r.next_event == "Work"
-    await ha.set_light(True, 30); await ha.set_heating(21); await ha.music("next"); await ha.notify("hi")
-    assert calls == [("/api/services/light/turn_on", {"entity_id": "light.bedroom", "brightness_pct": 30}),
-                     ("/api/services/climate/set_temperature", {"entity_id": "climate.heating", "temperature": 21}),
-                     ("/api/services/media_player/media_next_track", {"entity_id": "media_player.spotify"}),
+    s = settings(ha_url="http://ha", ha_token="tok", area="bedroom", calendar_entity="calendar.me", notify_service="mobile_app_phone")
+    h = ha(s, fake_ha_handler(STATES, AREAS, calls))
+    r = await h.refresh()
+    assert r.online and [(d.kind, d.name) for d in r.devices] == [("light", "Desk lamp"), ("heating", "Radiator"), ("media", "Bedroom homepod")]
+    lamp, rad, pod = r.devices
+    assert lamp.on and lamp.brightness == 50 and rad.current == 18.5 and rad.target == 20 and pod.track == "Song - Band"
+    assert r.calendar and r.next_event == "Work"
+    await h.set_light("light.desk", True, 30); await h.set_heating("climate.rad", 21); await h.music("media_player.pod", "next"); await h.notify("hi")
+    assert calls == [("/api/services/light/turn_on", {"entity_id": "light.desk", "brightness_pct": 30}),
+                     ("/api/services/climate/set_temperature", {"entity_id": "climate.rad", "temperature": 21}),
+                     ("/api/services/media_player/media_next_track", {"entity_id": "media_player.pod"}),
                      ("/api/services/notify/mobile_app_phone", {"title": "Sterling", "message": "hi"})]
 
-@pytest.mark.asyncio
-async def test_missing_device_doesnt_hide_the_rest():
-    s = settings(ha_url="http://ha", ha_token="tok", light_entity="light.missing")
-    ha = HomeAssistant(s, httpx.AsyncClient(base_url="http://ha", headers={"Authorization": "Bearer tok"}, transport=httpx.MockTransport(fake_ha([]))))
-    r = await ha.refresh()
-    assert r.online and r.heating_current == 18.5 and r.track == "Song - Band"
 
 @pytest.mark.asyncio
-async def test_offline_is_reported_not_raised():
-    def down(req):
-        raise httpx.ConnectError("refused")
-    s = settings(ha_url="http://ha", ha_token="tok")
-    ha = HomeAssistant(s, httpx.AsyncClient(base_url="http://ha", transport=httpx.MockTransport(down)))
-    assert (await ha.refresh()).online is False
+async def test_devices_appear_and_disappear_on_refresh_without_restart():
+    states = {k: dict(v) for k, v in STATES.items()}
+    areas = {"bedroom": ["media_player.pod"]}
+    s = settings(ha_url="http://ha", ha_token="tok", area="bedroom")
+    h = ha(s, fake_ha_handler(states, areas, []))
+    assert [d.name for d in (await h.refresh()).devices] == ["Bedroom homepod"]
+    areas["bedroom"].append("light.desk")                       # bulb added to the area in HA
+    assert [d.name for d in (await h.refresh()).devices] == ["Desk lamp", "Bedroom homepod"]
+    states["light.desk"] = {"state": "unavailable", "attributes": {"friendly_name": "Desk lamp"}}
+    assert [d.name for d in (await h.refresh()).devices] == ["Bedroom homepod"]   # unplugged
+    del states["media_player.pod"]
+    r = await h.refresh()
+    assert r.devices == [] and r.online and not r.calendar
 
 
 @pytest.mark.asyncio
-async def test_connected_flags_follow_what_home_assistant_has():
-    import httpx as _h
+async def test_no_area_falls_back_to_entity_settings():
+    s = settings(ha_url="http://ha", ha_token="tok", area="", light_entity="light.missing",
+                 heating_entity="climate.rad", media_entity="media_player.pod")
+    r = await ha(s, fake_ha_handler(STATES, AREAS, [])).refresh()
+    assert [d.name for d in r.devices] == ["Radiator", "Bedroom homepod"]  # the missing light just isn't there
+
+
+@pytest.mark.asyncio
+async def test_unknown_area_means_no_devices():
+    s = settings(ha_url="http://ha", ha_token="tok", area="attic")
+    r = await ha(s, fake_ha_handler(STATES, AREAS, [])).refresh()
+    assert r.online and r.devices == []
+
+
+@pytest.mark.asyncio
+async def test_offline_is_reported_not_raised_and_clears_devices():
+    up = {"on": True}
+    base = fake_ha_handler(STATES, AREAS, [])
     def handler(req):
-        p = req.url.path
-        if p == "/api/": return _h.Response(200, json={"message": "API running."})
-        if p == "/api/states/media_player.spotify": return _h.Response(200, json={"state": "paused", "attributes": {}})
-        if p == "/api/states/climate.heating": return _h.Response(200, json={"state": "unavailable", "attributes": {}})
-        return _h.Response(404)
-    s = settings(ha_url="http://ha", ha_token="tok")
-    ha = HomeAssistant(s, _h.AsyncClient(base_url="http://ha", transport=_h.MockTransport(handler)))
-    r = await ha.refresh()
-    assert r.online and r.has_media and not r.has_light and not r.has_heating
+        if not up["on"]:
+            raise httpx.ConnectError("refused")
+        return base(req)
+    s = settings(ha_url="http://ha", ha_token="tok", area="bedroom")
+    h = ha(s, handler)
+    assert len((await h.refresh()).devices) == 3
+    up["on"] = False
+    r = await h.refresh()
+    assert r.online is False and r.devices == []

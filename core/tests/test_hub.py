@@ -16,13 +16,13 @@ async def test_phone_chat_mirrors_silently_to_wall():
     phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
     await hub.join(phone); await hub.join(wall)
     await hub.say(phone, "lights to 25%")
-    assert hub.home.room.brightness == 25
+    assert hub.home.room.of("light")[0].brightness == 25
     reply = [m for m in phone.ws.of("msg") if m["role"] == "sterling"][-1]
-    assert reply["text"] == "Lights at 25%." and reply["speak"] is False and "Fast lane" in reply["chips"]
+    assert reply["text"] == "Demo lamp at 25%." and reply["speak"] is False and "Fast lane" in reply["chips"]
     convo = wall.ws.of("convo")
-    assert convo[-1] == {"t": "convo", "from": "phone", "q": "lights to 25%", "a": "Lights at 25%."}
+    assert convo[-1] == {"t": "convo", "from": "phone", "q": "lights to 25%", "a": "Demo lamp at 25%."}
     assert not wall.ws.of("msg")  # the wall never speaks a phone chat
-    assert wall.ws.of("route")[-1]["labels"] == ["Home Assistant", "Light"]
+    assert wall.ws.of("route")[-1]["labels"] == ["Home Assistant", "Demo lamp"]
 
 @pytest.mark.asyncio
 async def test_private_mode_keeps_wall_out():
@@ -31,7 +31,7 @@ async def test_private_mode_keeps_wall_out():
     await hub.join(phone); await hub.join(wall)
     await hub.say(phone, "pause", private=True)
     assert not wall.ws.of("convo") and not wall.ws.of("route")
-    assert hub.home.room.music_playing is False
+    assert hub.home.room.of("media")[0].playing is False
 
 @pytest.mark.asyncio
 async def test_wall_voice_replies_are_spoken():
@@ -45,7 +45,7 @@ async def test_claude_lane_in_demo_says_so():
     hub = make()
     phone = Client(FakeWS(), "phone"); await hub.join(phone)
     await hub.say(phone, "what should I cook tonight")
-    assert "demo mode" in phone.ws.of("msg")[-1]["text"]
+    assert "no Claude key" in phone.ws.of("msg")[-1]["text"]
     assert {"t": "mode", "mode": "thinking"} in phone.ws.sent
 
 @pytest.mark.asyncio
@@ -53,10 +53,11 @@ async def test_heating_above_limit_needs_approval_then_runs():
     hub = make(heating_max=23.0)
     phone = Client(FakeWS(), "phone"); await hub.join(phone)
     await hub.say(phone, "set the heating to 26")
-    assert hub.home.room.heating_target == 20.0
-    appr = hub.mem.approvals(); assert len(appr) == 1
+    rad = hub.home.room.of("heating")[0]
+    assert rad.target == 20.0
+    appr = hub.mem.approvals(); assert len(appr) == 1 and appr[0]["title"] == "Demo radiator to 26°"
     await hub.approve(phone, appr[0]["id"], True)
-    assert hub.home.room.heating_target == 26.0 and hub.mem.approvals() == []
+    assert rad.target == 26.0 and hub.mem.approvals() == []
 
 @pytest.mark.asyncio
 async def test_reminder_fires_once_and_notifies():
@@ -71,11 +72,12 @@ async def test_reminder_fires_once_and_notifies():
 async def test_cold_alert_once_until_recovered():
     hub = make(alert_min_temp=15.0)
     wall = Client(FakeWS(), "wall"); await hub.join(wall)
-    hub.home.room.heating_current = 14.0
+    rad = hub.home.room.of("heating")[0]
+    rad.current = 14.0
     await hub.tick(); await hub.tick()
-    assert len(wall.ws.of("alert")) == 1
-    hub.home.room.heating_current = 16.0; await hub.tick()
-    hub.home.room.heating_current = 14.0; await hub.tick()
+    assert len(wall.ws.of("alert")) == 1 and wall.ws.of("alert")[0]["label"] == "Demo radiator"
+    rad.current = 16.0; await hub.tick()
+    rad.current = 14.0; await hub.tick()
     assert len(wall.ws.of("alert")) == 2
 
 def test_night_window_crosses_midnight():
@@ -87,8 +89,35 @@ def test_night_window_crosses_midnight():
 @pytest.mark.asyncio
 async def test_fast_lane_refuses_devices_that_are_not_connected():
     hub = make()
-    hub.home.room.has_light = False
+    lamp = hub.home.room.of("light")[0]
+    hub.home.room.devices = [d for d in hub.home.room.devices if d.kind != "light"]
     phone = Client(FakeWS(), "phone"); await hub.join(phone)
     await hub.say(phone, "lights off")
-    assert "isn't connected yet" in phone.ws.of("msg")[-1]["text"]
-    assert hub.home.room.light_on is True  # untouched
+    text = phone.ws.of("msg")[-1]["text"]
+    assert "no light connected" in text and "Done" not in text
+    assert lamp.on is True and hub.home.calls == []
+
+
+@pytest.mark.asyncio
+async def test_tile_tap_acts_on_that_device_only():
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("light.a", "light", "Desk lamp", on=True, brightness=50),
+                             Device("light.b", "light", "Ceiling", on=True, brightness=80)]
+    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    await hub.handle(wall, {"t": "device", "id": "light.b", "action": "toggle"})
+    assert hub.home.calls == [("light", "light.b", False, None)]
+    assert wall.ws.of("msg")[-1]["text"] == "Ceiling off." and wall.ws.of("msg")[-1]["speak"] is True
+    await hub.handle(wall, {"t": "device", "id": "light.gone", "action": "toggle"})
+    assert "isn't connected" in wall.ws.of("msg")[-1]["text"] and len(hub.home.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_snapshot_lists_only_connected_things():
+    hub = make()
+    hub.home.room.devices = []; hub.home.room.calendar = False
+    snap = hub.snapshot()
+    assert snap["room"]["devices"] == []
+    assert snap["nodes"]["tools"] == ["Claude", "Reminders", "Claude Code"]
+    assert [d["name"] for d in snap["nodes"]["devices"]] == ["Phone", "Wall screen"]
+    assert "names" not in snap

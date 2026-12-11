@@ -41,15 +41,16 @@ def is_night(now: dt.datetime, start: str, end: str) -> bool:
 
 
 class Hub:
-    def __init__(self, settings, home, memory, brain: Brain | None = None):
+    def __init__(self, settings, home, memory, brain: Brain | None = None, version: str = "dev"):
         self.s, self.home, self.mem = settings, home, memory
         self.actions = Actions(home, memory, settings)
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
         self.night_override: bool | None = None
         self._night_last: bool | None = None
-        self._alerted = False
+        self._alerted: set[str] = set()
         self.lock = asyncio.Lock()
+        self.version = version
 
     # ---------- sending ----------
     async def _send(self, c: Client, msg: dict) -> None:
@@ -82,8 +83,21 @@ class Hub:
             "night_override": self.night_override,
             "demo": self.s.demo,
             "claude": self.brain.available,
-            "names": {"light": self.s.light_name, "heating": self.s.heating_name, "media": self.s.media_name},
+            "nodes": self.nodes(),
+            "version": self.version,
         }
+
+    def nodes(self) -> dict:
+        """What the orb draws: only things that are really there."""
+        room = self.home.room
+        tools = ["Claude", "Reminders", "Claude Code"]
+        if room.online and room.devices:
+            tools.append("Home Assistant")
+        if room.calendar:
+            tools.append("Calendar")
+        devices = [{"name": d.name, "kind": d.kind} for d in room.devices]
+        devices += [{"name": "Phone", "kind": "client"}, {"name": "Wall screen", "kind": "client"}]
+        return {"tools": tools, "devices": devices}
 
     async def push_state(self) -> None:
         await self.everyone(self.snapshot())
@@ -107,6 +121,8 @@ class Hub:
             await self.say(c, str(msg.get("text", ""))[:2000], bool(msg.get("private")))
         elif kind == "approve":
             await self.approve(c, int(msg.get("id", 0)), bool(msg.get("ok")))
+        elif kind == "device":
+            await self.device(c, str(msg.get("id", "")), str(msg.get("action", "")))
         elif kind == "done":
             self.mem.finish_reminder(int(msg.get("id", 0)))
             await self.push_state()
@@ -114,7 +130,27 @@ class Hub:
             self.night_override = msg.get("on")
             await self.push_state()
 
-    async def say(self, c: Client, text: str, private: bool = False) -> None:
+    async def device(self, c: Client, eid: str, action: str) -> None:
+        """A tile tap on the phone or the wall. Acts on exactly that device, if it is still connected."""
+        d = self.home.room.find(eid)
+        if d is None:
+            await self._send(c, {"t": "msg", "role": "sterling", "text": "That device isn't connected any more.", "chips": []})
+            await self.push_state()
+            return
+        if d.kind == "light":
+            intent, text = fastlane.Intent("lights", {"on": not d.on}), f"{d.name} {'off' if d.on else 'on'}"
+        elif d.kind == "media":
+            act = "pause" if d.playing else "play"
+            intent, text = fastlane.Intent("music", {"action": act}), f"{act.capitalize()} {d.name}"
+        elif d.kind == "heating":
+            delta = -1 if action == "down" else 1
+            intent, text = fastlane.Intent("heating", {"delta": delta}), f"{d.name} {'down' if delta < 0 else 'up'}"
+        else:
+            return
+        await self.say(c, text, False, intent=intent, target=d.id)
+
+    async def say(self, c: Client, text: str, private: bool = False, intent: fastlane.Intent | None = None,
+                  target: str | None = None) -> None:
         text = text.strip()
         if not text:
             return
@@ -125,14 +161,14 @@ class Hub:
             if mirror:
                 await self.to("wall", {"t": "convo", "from": "phone", "q": text})
 
-            intent = fastlane.parse(text)
+            intent = intent or fastlane.parse(text)
             audience = [c] + ([w for w in self.clients if w.kind == "wall"] if mirror else [])
             if intent is None:
                 for x in audience:
                     await self._send(x, {"t": "mode", "mode": "thinking"})
                 result = await self.brain.respond(text)
             else:
-                result = await self.run(intent)
+                result = await self.run(intent, target)
             chips = (["Fast lane"] if intent else []) + [r for r in result.route if r != "Claude" or not intent]
 
             for x in audience:
@@ -146,14 +182,14 @@ class Hub:
                 await self._send(x, {"t": "mode", "mode": "idle"})
         await self.push_state()
 
-    async def run(self, intent: fastlane.Intent) -> Result:
+    async def run(self, intent: fastlane.Intent, target: str | None = None) -> Result:
         a, n = intent.args, intent.name
         if n == "lights":
-            return await self.actions.lights(a["on"], a.get("brightness"))
+            return await self.actions.lights(a["on"], a.get("brightness"), target=target)
         if n == "heating":
-            return await self.actions.heating(a.get("temp"), a.get("delta"))
+            return await self.actions.heating(a.get("temp"), a.get("delta"), target=target)
         if n == "music":
-            return await self.actions.music(a["action"])
+            return await self.actions.music(a["action"], target=target)
         if n == "remind":
             return await self.actions.remind(a["text"], a["due"])
         if n == "calendar":
@@ -167,7 +203,7 @@ class Hub:
         if not item:
             return
         if ok:
-            result = await self.actions.run_approved(item["action"])
+            result = await self.actions.run_approved(item["action"], aid)
             await self.everyone({"t": "route", "labels": ["Claude"] + result.route})
             text = result.reply
         else:
@@ -183,14 +219,15 @@ class Hub:
         await self.home.refresh()
         changed = self.home.room.to_dict() != before
 
-        cur = self.home.room.heating_current
-        if cur is not None and cur < self.s.alert_min_temp and not self._alerted:
-            self._alerted = True
-            text = f"The heating has dropped to {cur:g}°."
-            await self.everyone({"t": "alert", "label": "Heating", "text": text})
-            await self._notify(text)
-        elif cur is not None and cur >= self.s.alert_min_temp + 0.5:
-            self._alerted = False
+        for d in self.home.room.of("heating"):
+            cur = d.current
+            if cur is not None and cur < self.s.alert_min_temp and d.id not in self._alerted:
+                self._alerted.add(d.id)
+                text = f"{d.name} has dropped to {cur:g}°."
+                await self.everyone({"t": "alert", "label": d.name, "device": d.id, "text": text})
+                await self._notify(text)
+            elif cur is not None and cur >= self.s.alert_min_temp + 0.5:
+                self._alerted.discard(d.id)
 
         for r in self.mem.due_reminders():
             self.mem.mark_notified(r["id"])

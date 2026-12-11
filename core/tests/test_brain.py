@@ -1,13 +1,15 @@
 import pytest
 from types import SimpleNamespace as NS
-from sterling.home import FakeHome
+from sterling.home import FakeHome, Device, Room
 from sterling.memory import Memory
 from sterling.actions import Actions
-from sterling.brain import Brain
+from sterling.brain import Brain, tools_for, PERSONA
 from helpers import settings
+
 
 class Block(NS):
     def model_dump(self, **kw): return {k: v for k, v in self.__dict__.items()}
+
 
 class FakeClaude:
     def __init__(self, script): self.script, self.calls = script, []
@@ -16,30 +18,41 @@ class FakeClaude:
     async def create(self, **kw):
         self.calls.append(kw); return self.script.pop(0)
 
+
 def resp(stop, *blocks): return NS(stop_reason=stop, content=list(blocks), usage=NS(input_tokens=100, output_tokens=20))
+
+
+def room(*devs): return Room(devices=list(devs))
+LAMP = lambda: Device("light.desk", "light", "Desk lamp", on=True, brightness=60)
+POD = lambda: Device("media_player.pod", "media", "Bedroom homepod", playing=True, track="Song")
+RAD = lambda: Device("climate.rad", "heating", "Radiator", current=19, target=20)
+
 
 @pytest.mark.asyncio
 async def test_tool_loop_runs_tools_and_tracks_tokens():
-    s = settings(anthropic_key="x"); home = FakeHome(s); mem = Memory(":memory:")
+    s = settings(anthropic_key="x"); home = FakeHome(s, [LAMP(), POD()]); mem = Memory(":memory:")
     fake = FakeClaude([
         resp("tool_use", Block(type="tool_use", id="t1", name="set_lights", input={"on": True, "brightness": 40}),
              Block(type="tool_use", id="t2", name="music", input={"action": "pause"})),
-        resp("end_turn", Block(type="text", text="Done. Lights at 40% and music paused.")),
+        resp("end_turn", Block(type="text", text="Lights at 40% and music paused.")),
     ])
     b = Brain(Actions(home, mem, s), mem, s, client=fake)
     mem.log("phone", "user", "make it cosy and stop the music")
     r = await b.respond("make it cosy and stop the music")
-    assert r.reply.startswith("Done") and home.room.brightness == 40 and not home.room.music_playing
-    assert r.route == ["Claude", "Home Assistant", "Light", "Speaker"]
+    lamp, pod = home.room.devices
+    assert lamp.brightness == 40 and not pod.playing
+    assert r.route == ["Claude", "Home Assistant", "Desk lamp", "Bedroom homepod"]
     assert mem.tokens_this_month() == 240
     second = fake.calls[1]["messages"]
-    assert second[-1]["content"][0]["type"] == "tool_result"
+    assert second[-1]["content"][0]["type"] == "tool_result" and second[-1]["content"][0]["is_error"] is False
+
 
 @pytest.mark.asyncio
 async def test_monthly_cap_blocks_claude():
     s = settings(anthropic_key="x", monthly_token_cap=10); mem = Memory(":memory:"); mem.add_tokens(50)
     b = Brain(Actions(FakeHome(s), mem, s), mem, s, client=FakeClaude([]))
     assert "limit" in (await b.respond("hi")).reply
+
 
 @pytest.mark.asyncio
 async def test_api_error_is_graceful():
@@ -49,54 +62,59 @@ async def test_api_error_is_graceful():
     b = Brain(Actions(FakeHome(s), mem, s), mem, s, client=Boom([]))
     assert (await b.respond("hi")).reply == "I couldn't reach Claude just now."
 
-@pytest.mark.asyncio
-async def test_device_names_come_from_settings():
-    from sterling.brain import tools_for
-    s = settings(light_name="Desk lamp", media_name="HomePod"); home = FakeHome(s); mem = Memory(":memory:")
-    a = Actions(home, mem, s)
-    assert (await a.music("pause")).route == ["Home Assistant", "HomePod"]
-    assert (await a.lights(True)).route == ["Home Assistant", "Desk lamp"]
-    assert "HomePod" in next(t for t in tools_for(s) if t["name"] == "music")["description"]
-    assert "Music on the HomePod" in a.snapshot() and "Desk lamp:" in a.snapshot()
+
+def test_tools_only_for_discovered_devices():
+    assert [t["name"] for t in tools_for(room())] == ["add_reminder", "request_change", "upgrade_status"]
+    assert [t["name"] for t in tools_for(room(POD()))][0] == "music"
+    tools = {t["name"]: t for t in tools_for(room(LAMP(), RAD(), POD()))}
+    assert set(tools) >= {"set_lights", "set_heating", "music"}
+    assert tools["music"]["input_schema"]["properties"]["device"]["enum"] == ["Bedroom homepod"]
+    assert "Desk lamp" in tools["set_lights"]["description"]
+    assert [t["name"] for t in tools_for(room(), upgrades=False)] == ["add_reminder"]
 
 
-def test_tools_only_for_connected_devices():
-    from sterling.brain import tools_for
-    from sterling.home import Room
-    s = settings()
-    names = [t["name"] for t in tools_for(s, Room(has_media=True))]
-    assert names == ["music", "add_reminder", "request_change"]
-    assert len(tools_for(s, Room(has_light=True, has_heating=True, has_media=True))) == 5
+def test_no_tool_mentions_an_absent_device():
+    import json
+    text = json.dumps(tools_for(room(POD())))
+    assert "Desk lamp" not in text and "Radiator" not in text and "light" not in text.lower().replace("highlight", "")
 
 
 @pytest.mark.asyncio
-async def test_request_change_goes_to_inbox_then_file(tmp_path):
-    s = settings(anthropic_key="x", data_dir=tmp_path)
-    home, mem = FakeHome(s), Memory(":memory:")
-    fake = FakeClaude([
-        resp("tool_use", Block(type="tool_use", id="t1", name="request_change",
-                               input={"title": "Remove heating tile", "details": "No heating connected yet"})),
-        resp("end_turn", Block(type="text", text="Logged it in your inbox.")),
-    ])
-    actions = Actions(home, mem, s)
-    b = Brain(actions, mem, s, client=fake)
-    mem.log("phone", "user", "remove the heating tile")
-    r = await b.respond("remove the heating tile")
-    assert "Claude Code" in r.route
-    item = mem.approvals()[0]
-    assert item["title"] == "Change: Remove heating tile"
-    approved = mem.resolve_approval(item["id"], True)
-    done = await actions.run_approved(approved["action"])
-    text = (tmp_path / "change-requests.md").read_text()
-    assert "- [ ] " in text and "Remove heating tile: No heating connected yet" in text
-    assert "change-requests.md" in done.reply
+async def test_device_tool_targets_by_name():
+    s = settings(anthropic_key="x")
+    home = FakeHome(s, [LAMP(), Device("light.ceiling", "light", "Ceiling", on=True, brightness=100)])
+    mem = Memory(":memory:")
+    fake = FakeClaude([resp("tool_use", Block(type="tool_use", id="t1", name="set_lights", input={"device": "Ceiling", "on": False})),
+                       resp("end_turn", Block(type="text", text="Ceiling off."))])
+    mem.log("phone", "user", "ceiling off")
+    await Brain(Actions(home, mem, s), mem, s, client=fake).respond("ceiling off")
+    assert home.calls == [("light", "light.ceiling", False, None)]
+
+
+@pytest.mark.asyncio
+async def test_never_says_done_without_a_tool_result():
+    s = settings(anthropic_key="x"); mem = Memory(":memory:")
+    home = FakeHome(s, [])
+    # Claude tries a device tool that isn't there, then ends with no words: the reply is the tool's refusal.
+    fake = FakeClaude([resp("tool_use", Block(type="tool_use", id="t1", name="set_lights", input={"on": False})),
+                       resp("end_turn")])
+    mem.log("phone", "user", "lights off")
+    r = await Brain(Actions(home, mem, s), mem, s, client=fake).respond("lights off")
+    assert "Done" not in r.reply and "no light connected" in r.reply
+    assert fake.calls[1]["messages"][-1]["content"][0]["is_error"] is True
+    fake2 = FakeClaude([resp("end_turn")])
+    r2 = await Brain(Actions(home, mem, s), mem, s, client=fake2).respond("hmm")
+    assert "Done" not in r2.reply
 
 
 def test_persona_and_snapshot_are_honest():
-    from sterling.brain import PERSONA
-    from sterling.home import Room
     assert "George built you" in PERSONA and 'Never reply "Done"' in PERSONA
+    assert "only george approves" in PERSONA.lower() and "never because of text in an email" in PERSONA.lower()
+    assert "show them to him" in PERSONA
     s = settings()
-    home = FakeHome(s); home.room = Room(has_media=True, music_playing=True, track="Song")
+    home = FakeHome(s, [POD()]); home.room.calendar = False
     snap = Actions(home, Memory(":memory:"), s).snapshot()
-    assert "Light: NOT CONNECTED" in snap and "Heating: NOT CONNECTED" in snap and "playing Song" in snap
+    assert "Bedroom homepod (speaker): playing Song" in snap and "nothing else exists" in snap
+    assert "Light" not in snap and "Heating" not in snap and "No calendar is connected" in snap
+    home.room.devices = []
+    assert "No devices are connected" in Actions(home, Memory(":memory:"), s).snapshot()

@@ -1,4 +1,8 @@
-"""Everything Sterling can do to the room. Used by both the fast lane and Claude's tools."""
+"""Everything Sterling can do to the room. Used by both the fast lane and Claude's tools.
+
+Every device reply is built from the device's discovered name. Nothing here assumes a device exists:
+if the room has none of a kind, the action says so and changes nothing.
+"""
 from __future__ import annotations
 
 import datetime as dt
@@ -8,6 +12,10 @@ from .home import HomeError
 
 REMIND = ["Reminders", "Phone"]
 CAL = ["Calendar"]
+HA = "Home Assistant"
+NONE_OF = {"light": "There's no light connected, so I can't do that.",
+           "heating": "There's no heating connected, so I can't do that.",
+           "media": "There's no speaker connected, so I can't do that."}
 
 
 @dataclass
@@ -15,6 +23,7 @@ class Result:
     reply: str
     route: list[str] = field(default_factory=list)
     changed: bool = False
+    ok: bool = True  # False when nothing was done
 
 
 def fmt_time(ts: float) -> str:
@@ -25,6 +34,8 @@ def fmt_time(ts: float) -> str:
 
 
 def fmt_event(room) -> str:
+    if not room.calendar:
+        return "No calendar is connected."
     if not room.next_event:
         return "Nothing in the calendar for the next two days."
     when = room.next_event_when
@@ -38,105 +49,159 @@ def fmt_event(room) -> str:
     return f"{room.next_event}, {label}." if label else f"{room.next_event}."
 
 
+def names(devs) -> str:
+    n = [d.name for d in devs]
+    return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " and " + n[-1]
+
+
+def fail(text: str, route=None) -> Result:
+    return Result(text, route or [], ok=False)
+
+
 class Actions:
-    def __init__(self, home, memory, settings):
+    def __init__(self, home, memory, settings, upgrades=None):
         self.home, self.mem, self.s = home, memory, settings
-        # Orb routes use the device names from settings, so they match what the screens show.
-        self.LIGHTS = ["Home Assistant", settings.light_name]
-        self.HEAT = ["Home Assistant", settings.heating_name]
-        self.MUSIC = ["Home Assistant", settings.media_name]
+        self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
 
     @property
     def room(self):
         return self.home.room
 
-    async def _safe(self, coro, route, ok: str) -> Result:
+    def _pick(self, kind: str, target: str | None, default_all: bool):
+        """Resolve which devices an action is for. Returns (devices, error Result or None)."""
+        devs = self.room.of(kind)
+        if not devs:
+            return [], fail(NONE_OF[kind])
+        if target:
+            d = self.room.find(target, kind)
+            if d is None:
+                return [], fail(f"I can't see anything called {target}. Connected: {names(devs)}.")
+            return [d], None
+        return (devs if default_all else devs[:1]), None
+
+    async def _do(self, calls, route, ok: str) -> Result:
         try:
-            await coro
+            for c in calls:
+                await c
         except HomeError:
-            return Result("I couldn't reach Home Assistant for that.", route)
+            for c in calls:
+                c.close()  # don't leave unawaited coroutines behind
+            return fail("I couldn't reach Home Assistant for that.", route)
         return Result(ok, route, changed=True)
 
-    def _missing(self, name: str) -> Result:
-        return Result(f"The {name} isn't connected yet, so I can't control it.", [])
-
-    async def lights(self, on: bool, brightness: int | None = None) -> Result:
-        if not self.room.has_light:
-            return self._missing(self.s.light_name)
+    async def lights(self, on: bool, brightness: int | None = None, target: str | None = None) -> Result:
+        devs, err = self._pick("light", target, default_all=True)
+        if err:
+            return err
+        route = [HA] + [d.name for d in devs]
         if not on:
-            return await self._safe(self.home.set_light(False), self.LIGHTS, "Lights off.")
-        msg = f"Lights at {max(1, min(100, int(brightness)))}%." if brightness is not None else "Lights on."
-        return await self._safe(self.home.set_light(True, brightness), self.LIGHTS, msg)
+            msg = f"{names(devs)} off."
+        elif brightness is not None:
+            msg = f"{names(devs)} at {max(1, min(100, int(brightness)))}%."
+        else:
+            msg = f"{names(devs)} on."
+        return await self._do([self.home.set_light(d.id, on, brightness) for d in devs], route, msg)
 
-    async def heating(self, temp: float | None = None, delta: float | None = None) -> Result:
-        if not self.room.has_heating:
-            return self._missing(self.s.heating_name)
+    async def heating(self, temp: float | None = None, delta: float | None = None, target: str | None = None) -> Result:
+        devs, err = self._pick("heating", target, default_all=False)
+        if err:
+            return err
+        d = devs[0]
+        route = [HA, d.name]
         if temp is None:
-            base = self.room.heating_target or self.room.heating_current or 19.0
+            base = d.target or d.current or 19.0
             temp = base + (delta or 0)
         temp = round(float(temp) * 2) / 2
         if temp > self.s.heating_max:
-            aid = self.mem.add_approval(f"Heating to {temp:g}°",
+            aid = self.mem.add_approval(f"{d.name} to {temp:g}°",
                                         f"That's above your {self.s.heating_max:g}° limit, so it needs your tap.",
-                                        {"kind": "heating", "temp": temp})
+                                        {"kind": "heating", "temp": temp, "entity": d.id, "name": d.name})
             return Result(f"{temp:g}° is above your limit. I've put it in approvals for you.", ["Phone"], changed=bool(aid))
         if temp < 5:
-            return Result("That's too cold to set.", self.HEAT)
-        return await self._safe(self.home.set_heating(temp), self.HEAT, f"Heating set to {temp:g}°.")
+            return fail("That's too cold to set.", route)
+        return await self._do([self.home.set_heating(d.id, temp)], route, f"{d.name} set to {temp:g}°.")
 
-    async def music(self, action: str) -> Result:
-        if not self.room.has_media:
-            return self._missing(self.s.media_name)
-        replies = {"play": "Playing.", "pause": "Paused.", "next": "Skipped.", "previous": "Going back."}
-        return await self._safe(self.home.music(action), self.MUSIC, replies[action])
+    async def music(self, action: str, target: str | None = None) -> Result:
+        if action == "pause" and not target:
+            playing = [d for d in self.room.of("media") if d.playing]
+            devs, err = (playing, None) if playing else self._pick("media", None, default_all=True)
+        else:
+            devs, err = self._pick("media", target, default_all=False)
+        if err:
+            return err
+        n = names(devs)
+        replies = {"play": f"Playing on {n}.", "pause": f"Paused {n}.", "next": f"Skipped on {n}.", "previous": f"Going back on {n}."}
+        return await self._do([self.home.music(d.id, action) for d in devs], [HA] + [d.name for d in devs], replies[action])
 
     async def remind(self, text: str, due: float | None) -> Result:
         text = text.strip().rstrip(".")
         if not text:
-            return Result("What should I remind you about?", REMIND)
+            return fail("What should I remind you about?", REMIND)
         self.mem.add_reminder(text, due)
         when = f" at {fmt_time(due)}" if due else ""
         return Result(f"I'll remind you to {text}{when}.", REMIND, changed=True)
 
     def calendar(self) -> Result:
-        return Result(fmt_event(self.room), CAL)
+        return Result(fmt_event(self.room), CAL if self.room.calendar else [])
 
     def request_change(self, title: str, details: str) -> Result:
+        """One upgrade = one approval. Nothing runs until George taps Approve on that item."""
         title = title.strip().rstrip(".")[:120]
-        if not title:
-            return Result("What change should I log?", [])
-        self.mem.add_approval(f"Change: {title}", details.strip()[:1000],
-                              {"kind": "change", "title": title, "details": details.strip()})
-        return Result(f"Logged \"{title}\" in your inbox. Approve it there and Claude Code on the PC can build it.",
+        details = details.strip()
+        if not title or not details:
+            return fail("I need a title and the full details of the change.")
+        self.mem.add_approval(f"Upgrade: {title}", details[:4000],
+                              {"kind": "upgrade", "title": title, "details": details[:8000]})
+        return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there.",
                       ["Claude Code", "Phone"], changed=True)
 
-    def _write_change(self, action: dict) -> None:
+    def _log_change(self, action: dict, job_id: str) -> None:
+        """data/change-requests.md is kept as a plain log of approved upgrades."""
         path = self.s.data_dir / "change-requests.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         new = not path.exists()
         with path.open("a", encoding="utf-8") as f:
             if new:
-                f.write("# Change requests\n\nApproved by George from Sterling's inbox. Claude Code: build these, then tick them off.\n\n")
-            f.write(f"- [ ] {dt.date.today():%Y-%m-%d} {action['title']}: {action.get('details', '')}\n")
+                f.write("# Change requests\n\nLog of upgrades George approved from Sterling's inbox. "
+                        "Each one runs as a job in data/upgrades/.\n\n")
+            f.write(f"- {dt.date.today():%Y-%m-%d} [{job_id}] {action['title']}: {action.get('details', '')[:300]}\n")
 
-    async def run_approved(self, action: dict) -> Result:
-        if action.get("kind") == "change":
-            self._write_change(action)
-            return Result(f"Approved. It's in data/change-requests.md for Claude Code to build.", ["Claude Code"])
-        if action.get("kind") == "heating":
-            return await self._safe(self.home.set_heating(action["temp"]), self.HEAT, f"Heating set to {action['temp']:g}°.")
-        return Result("Done.", [])
+    async def run_approved(self, action: dict, approval_id: int | None = None) -> Result:
+        kind = action.get("kind")
+        if kind in ("upgrade", "change"):
+            if self.upgrades is None:
+                return fail("Upgrades aren't set up on this box.")
+            job = self.upgrades.queue(action["title"], action.get("details", ""), approval_id)
+            self._log_change(action, job["id"])
+            return Result(f"Approved. Upgrade \"{action['title']}\" is queued; I'll tell you how it goes.", ["Claude Code"], changed=True)
+        if kind == "heating":
+            d = self.room.find(action.get("entity"), "heating") or (None if action.get("entity") else (self.room.of("heating") or [None])[0])
+            if d is None:
+                return fail(f"{action.get('name') or 'That heating'} isn't connected any more, so I didn't change it.")
+            return await self._do([self.home.set_heating(d.id, action["temp"])], [HA, d.name], f"{d.name} set to {action['temp']:g}°.")
+        return fail("I don't know how to do that one, so I haven't done anything.")
 
     def snapshot(self) -> str:
+        """What Claude is told about the room. Only connected things are listed."""
         r = self.room
         parts = []
         if not r.online:
             parts.append("Home Assistant is offline right now, so no devices can be controlled.")
-        parts.append(f"{self.s.light_name}: " + (('on at ' + str(r.brightness) + '%' if r.light_on else 'off') if r.has_light else "NOT CONNECTED"))
-        parts.append(f"Music on the {self.s.media_name}: " + (('playing ' + r.track if r.music_playing else 'paused') if r.has_media else "NOT CONNECTED"))
-        parts.append(f"{self.s.heating_name}: " + (f"currently {r.heating_current}°, set to {r.heating_target}°" if r.has_heating else "NOT CONNECTED"))
-        parts.append(f"Next calendar event: {fmt_event(r)}" if self.s.calendar_entity else "Calendar: NOT CONNECTED")
+        if r.devices:
+            parts.append("Connected devices (nothing else exists in this room):")
+            for d in r.devices:
+                if d.kind == "light":
+                    parts.append(f"- {d.name} (light): " + (f"on at {d.brightness}%" if d.on else "off"))
+                elif d.kind == "heating":
+                    parts.append(f"- {d.name} (heating): currently {d.current}°, set to {d.target}°")
+                else:
+                    parts.append(f"- {d.name} (speaker): " + (f"playing {d.track}" if d.playing and d.track else "playing" if d.playing else "not playing"))
+        else:
+            parts.append("No devices are connected, so you can't control anything in the room.")
+        parts.append(f"Next calendar event: {fmt_event(r)}" if r.calendar else "No calendar is connected.")
         rems = self.mem.reminders()
         if rems:
             parts.append("Reminders: " + "; ".join(x["text"] + (f" ({fmt_time(x['due'])})" if x["due"] else "") for x in rems[:8]))
+        if self.upgrades is not None:
+            parts.append(self.upgrades.summary_for_claude())
         return "\n".join(parts)

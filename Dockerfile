@@ -1,5 +1,7 @@
 # Sterling core: the brain service that serves the wall and phone apps.
-FROM python:3.12-slim
+# Stages: base (deps + code), test (base + pytest + tests), runtime (the default, used by docker compose).
+#   Run the tests with no Python on the host:  docker build --target test -t sterling-test . && docker run --rm sterling-test
+FROM python:3.12-slim AS base
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/app/data WEB_DIR=/app/web
 COPY core/requirements.txt core/requirements.txt
@@ -7,6 +9,17 @@ RUN pip install --no-cache-dir -r core/requirements.txt
 COPY core/sterling core/sterling
 COPY web web
 WORKDIR /app/core
+
+FROM base AS test
+COPY core/requirements-dev.txt requirements-dev.txt
+RUN pip install --no-cache-dir -r requirements-dev.txt
+COPY core/pytest.ini pytest.ini
+COPY core/tests tests
+COPY deploy /app/deploy
+ENV DATA_DIR=/tmp/sterling-test-data
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+
+FROM base AS runtime
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
 CMD ["uvicorn", "sterling.main:get_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
