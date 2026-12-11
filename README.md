@@ -17,6 +17,8 @@ wall ──┘   (this repo)        └─ Claude API ── anything the fast l
 
 **Not in this version yet:** voice (Jabra, "Hey Sterling", Kokoro), Spotify playing *from* the box, Gmail, browser control, self-upgrades.
 
+**Self-upgrades work:** ask Sterling for a change from your phone, approve it in the inbox, and Claude Code builds, tests and deploys it.
+
 ---
 
 ## Set it up on the Q558 (tonight)
