@@ -120,18 +120,56 @@ class Actions:
             return fail("I couldn't reach Home Assistant for that.", route)
         return Result(ok, route, changed=True)
 
-    async def lights(self, on: bool, brightness: int | None = None, target: str | None = None) -> Result:
+    async def lights(self, on: bool, brightness: int | None = None, target: str | None = None,
+                     rgb: list[int] | None = None, kelvin: int | None = None, effect: str | None = None,
+                     transition: float | None = None) -> Result:
+        """Any change a light can make. Claude picks the values; this only checks the bulb can do them."""
         devs, err = self._pick("light", target, default_all=True)
         if err:
             return err
+        if transition is not None:
+            transition = max(0.0, min(3600.0, float(transition)))
+        if on and rgb is not None:
+            if not (isinstance(rgb, list) and len(rgb) == 3 and all(isinstance(x, (int, float)) for x in rgb)):
+                return fail("A colour needs three numbers: red, green and blue, each 0 to 255.")
+            rgb = [max(0, min(255, int(x))) for x in rgb]
+            devs = [d for d in devs if d.colour] or devs
+            if not devs[0].colour:
+                return fail(f"{names(devs)} can't do colours, so I haven't changed {'it' if len(devs) == 1 else 'them'}.")
+        if on and kelvin is not None and rgb is None:
+            devs = [d for d in devs if d.whites] or devs
+            if not devs[0].whites:
+                return fail(f"{names(devs)} can't change white tone, so I haven't changed {'it' if len(devs) == 1 else 'them'}.")
+            kelvin = int(kelvin)
+        elif rgb is not None:
+            kelvin = None
+        if on and effect is not None and effect != "off":
+            devs = [d for d in devs if effect in d.effects] or devs
+            if effect not in devs[0].effects:
+                have = sorted({e for d in devs for e in d.effects})
+                return fail(f"{names(devs)} {'has' if len(devs) == 1 else 'have'} no effect called {effect}."
+                            + (f" Effects: {_and(have)}." if have else ""))
+        if not on:
+            rgb = kelvin = effect = None
         route = [HA] + [d.name for d in devs]
         if not on:
             msg = f"{names(devs)} off."
-        elif brightness is not None:
-            msg = f"{names(devs)} at {max(1, min(100, int(brightness)))}%."
         else:
-            msg = f"{names(devs)} on."
-        return await self._do([self.home.set_light(d.id, on, brightness) for d in devs], route, msg)
+            bits = []
+            if brightness is not None:
+                bits.append(f"at {max(1, min(100, int(brightness)))}%")
+            if rgb is not None:
+                bits.append("colour changed")
+            if kelvin is not None:
+                bits.append(f"white at {kelvin}K")
+            if effect:
+                bits.append("effect off" if effect == "off" else f"{effect} effect")
+            msg = f"{names(devs)} {', '.join(bits) if bits else 'on'}."
+        calls = []
+        for d in devs:
+            k = kelvin if kelvin is None or not d.kelvin_range else max(d.kelvin_range[0], min(d.kelvin_range[1], kelvin))
+            calls.append(self.home.set_light(d.id, on, brightness, rgb, k, effect, transition))
+        return await self._do(calls, route, msg)
 
     async def heating(self, temp: float | None = None, delta: float | None = None, target: str | None = None) -> Result:
         devs, err = self._pick("heating", target, default_all=False)
@@ -266,7 +304,13 @@ class Actions:
             parts.append("Connected devices (nothing else exists in this room):")
             for d in r.devices:
                 if d.kind == "light":
-                    parts.append(f"- {d.name} (light): " + (f"on at {d.brightness}%" if d.on else "off"))
+                    can = [w for w, ok in (("any RGB colour", d.colour),
+                                           (f"white {d.kelvin_range[0]}-{d.kelvin_range[1]}K" if d.kelvin_range else "warm/cool white", d.whites),
+                                           ("effects: " + ", ".join(d.effects), d.effects)) if ok]
+                    now = [f"{d.brightness}%"] + ([f"rgb {d.rgb}"] if d.rgb else []) + ([f"{d.kelvin}K"] if d.kelvin else []) \
+                        + ([f"effect {d.effect}"] if d.effect else [])
+                    parts.append(f"- {d.name} (light{'; can do ' + ', '.join(can) if can else ''}): "
+                                 + ("on, " + ", ".join(now) if d.on else "off"))
                 elif d.kind == "heating":
                     parts.append(f"- {d.name} (heating): currently {d.current}°, set to {d.target}°")
                 else:

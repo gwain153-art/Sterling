@@ -129,3 +129,41 @@ async def test_thinking_only_cutoff_never_returns_empty_and_room_is_given():
     r = await b.respond("propose an upgrade")
     assert r.reply and "Done" not in r.reply and "more simply" in r.reply
     assert fake.calls[0]["max_tokens"] >= 2000 and fake.calls[0]["output_config"] == {"effort": "low"}
+
+
+COLOUR_LAMP = lambda: Device("light.bulb", "light", "Bulb", on=True, brightness=60, colour=True, whites=True,
+                             kelvin_range=(2500, 6500), effects=["Candlelight"])
+
+
+def test_light_tool_offers_only_what_the_bulbs_can_do():
+    plain = {t["name"]: t for t in tools_for(room(LAMP()))}["set_lights"]["input_schema"]["properties"]
+    assert set(plain) == {"device", "on", "brightness", "transition"}
+    full = {t["name"]: t for t in tools_for(room(COLOUR_LAMP()))}["set_lights"]["input_schema"]["properties"]
+    assert {"rgb", "kelvin", "effect"} <= set(full) and full["effect"]["enum"] == ["Candlelight", "off"]
+
+
+@pytest.mark.asyncio
+async def test_claude_sets_any_colour_and_white_is_kept_in_the_bulbs_range():
+    s = settings(anthropic_key="x"); home = FakeHome(s, [COLOUR_LAMP()]); mem = Memory(":memory:")
+    fake = FakeClaude([resp("tool_use", Block(type="tool_use", id="t1", name="set_lights", input={"on": True, "rgb": [255, 94, 77], "transition": 30})),
+                       resp("tool_use", Block(type="tool_use", id="t2", name="set_lights", input={"on": True, "kelvin": 1800})),
+                       resp("end_turn", Block(type="text", text="Done."))])
+    mem.log("phone", "user", "sunset vibes")
+    await Brain(Actions(home, mem, s), mem, s, client=fake).respond("sunset vibes")
+    assert home.calls == [("light", "light.bulb", True, None, {"rgb": [255, 94, 77], "transition": 30.0}),
+                          ("light", "light.bulb", True, None, {"kelvin": 2500})]
+
+
+@pytest.mark.asyncio
+async def test_a_bulb_that_cant_do_colour_is_left_alone():
+    s = settings(); home = FakeHome(s, [LAMP()])
+    r = await Actions(home, Memory(":memory:"), s).lights(True, rgb=[255, 0, 0])
+    assert not r.ok and "can't do colours" in r.reply and home.calls == []
+    r = await Actions(home, Memory(":memory:"), s).lights(True, effect="Disco")
+    assert not r.ok and home.calls == []
+
+
+def test_snapshot_tells_claude_what_each_light_can_do():
+    s = settings(); home = FakeHome(s, [COLOUR_LAMP()])
+    snap = Actions(home, Memory(":memory:"), s).snapshot()
+    assert "any RGB colour" in snap and "2500-6500K" in snap and "Candlelight" in snap

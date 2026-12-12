@@ -20,6 +20,10 @@ log = logging.getLogger("sterling.home")
 KINDS = {"light": "light", "climate": "heating", "media_player": "media"}
 KIND_ORDER = {"light": 0, "heating": 1, "media": 2}
 GONE = {"unavailable", "unknown"}
+# Home Assistant colour modes that mean a bulb can do real colours, and ones that mean it can at least
+# do warm-to-cool white (HA turns a white tone into a colour itself for colour-only bulbs).
+COLOUR_MODES = {"hs", "xy", "rgb", "rgbw", "rgbww"}
+WHITE_MODES = COLOUR_MODES | {"color_temp"}
 
 
 @dataclass
@@ -29,6 +33,13 @@ class Device:
     name: str          # Home Assistant's name for it
     on: bool = False           # light
     brightness: int = 0        # light, percent
+    colour: bool = False       # light can do any RGB colour
+    whites: bool = False       # light can do warm-to-cool white
+    kelvin_range: tuple[int, int] | None = None   # light, warmest and coolest white it supports
+    effects: list[str] = field(default_factory=list)   # light, the bulb's own effects, as HA names them
+    rgb: list[int] | None = None   # light, colour now (from HA)
+    kelvin: int | None = None      # light, white temperature now (from HA)
+    effect: str = ""               # light, effect running now
     playing: bool = False      # media
     track: str = ""            # media
     current: float | None = None   # heating, °C now
@@ -72,6 +83,18 @@ def device_from_state(state: dict, name_override: str = "") -> Device | None:
         d.on = state.get("state") == "on"
         b = a.get("brightness")
         d.brightness = (round(b / 255 * 100) if b else 100) if d.on else 0
+        modes = set(a.get("supported_color_modes") or [])
+        d.colour, d.whites = bool(modes & COLOUR_MODES), bool(modes & WHITE_MODES)
+        if d.whites and a.get("min_color_temp_kelvin") and a.get("max_color_temp_kelvin"):
+            d.kelvin_range = (int(a["min_color_temp_kelvin"]), int(a["max_color_temp_kelvin"]))
+        d.effects = [e for e in (a.get("effect_list") or []) if isinstance(e, str)]
+        if d.on:
+            mode = a.get("color_mode")
+            if mode == "color_temp" and a.get("color_temp_kelvin"):
+                d.kelvin = int(a["color_temp_kelvin"])
+            elif mode in COLOUR_MODES and a.get("rgb_color"):
+                d.rgb = [int(x) for x in a["rgb_color"]]
+            d.effect = a.get("effect") if a.get("effect") not in (None, "off", "None") else ""
     elif kind == "heating":
         d.current, d.target = a.get("current_temperature"), a.get("temperature")
     elif kind == "media":
@@ -167,20 +190,35 @@ class HomeAssistant:
             start = ev.get("start", {})
             room.next_event_when = start.get("dateTime") or start.get("date") or ""
 
-    async def set_light(self, entity: str, on: bool, brightness: int | None = None) -> None:
+    async def set_light(self, entity: str, on: bool, brightness: int | None = None, rgb: list[int] | None = None,
+                        kelvin: int | None = None, effect: str | None = None, transition: float | None = None) -> None:
+        """Any light change Home Assistant's light.turn_on can make. The values are checked by Actions."""
         d = self.room.find(entity, "light")
+        fade = {"transition": transition} if transition is not None else {}
         if not on:
-            await self._call("light", "turn_off", {"entity_id": entity})
+            await self._call("light", "turn_off", {"entity_id": entity, **fade})
             if d:
                 d.on, d.brightness = False, 0
             return
-        data = {"entity_id": entity}
+        data = {"entity_id": entity, **fade}
         if brightness is not None:
             data["brightness_pct"] = max(1, min(100, int(brightness)))
+        if rgb is not None:
+            data["rgb_color"] = rgb
+        elif kelvin is not None:
+            data["color_temp_kelvin"] = kelvin
+        if effect is not None:
+            data["effect"] = effect
         await self._call("light", "turn_on", data)
         if d:
             d.on = True
             d.brightness = data.get("brightness_pct", d.brightness or 100)
+            if rgb is not None:
+                d.rgb, d.kelvin = rgb, None
+            elif kelvin is not None:
+                d.kelvin, d.rgb = kelvin, None
+            if effect is not None:
+                d.effect = "" if effect == "off" else effect
 
     async def set_heating(self, entity: str, temp: float) -> None:
         await self._call("climate", "set_temperature", {"entity_id": entity, "temperature": temp})
@@ -207,7 +245,8 @@ class FakeHome:
     def __init__(self, settings=None, devices: list[Device] | None = None):
         self.s = settings
         if devices is None:
-            devices = [Device("light.demo_lamp", "light", "Demo lamp", on=True, brightness=60),
+            devices = [Device("light.demo_lamp", "light", "Demo lamp", on=True, brightness=60, colour=True, whites=True,
+                              kelvin_range=(2500, 6500), effects=["Aurora", "Candlelight"]),
                        Device("climate.demo_radiator", "heating", "Demo radiator", current=19.5, target=20.0),
                        Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats")]
         tomorrow = dt.datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0) + dt.timedelta(days=1)
@@ -224,10 +263,19 @@ class FakeHome:
             raise HomeError(f"{entity} not found")
         return d
 
-    async def set_light(self, entity: str, on: bool, brightness: int | None = None) -> None:
+    async def set_light(self, entity: str, on: bool, brightness: int | None = None, rgb: list[int] | None = None,
+                        kelvin: int | None = None, effect: str | None = None, transition: float | None = None) -> None:
         d = self._dev(entity, "light")
-        self.calls.append(("light", entity, on, brightness))
+        extra = {k: v for k, v in (("rgb", rgb), ("kelvin", kelvin), ("effect", effect), ("transition", transition)) if v is not None}
+        self.calls.append(("light", entity, on, brightness) + ((extra,) if extra else ()))
         d.on = on
+        if on:
+            if rgb is not None:
+                d.rgb, d.kelvin = rgb, None
+            elif kelvin is not None:
+                d.kelvin, d.rgb = kelvin, None
+            if effect is not None:
+                d.effect = "" if effect == "off" else effect
         d.brightness = (max(1, min(100, int(brightness))) if brightness is not None else (d.brightness or 60)) if on else 0
 
     async def set_heating(self, entity: str, temp: float) -> None:

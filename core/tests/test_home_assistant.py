@@ -83,3 +83,24 @@ async def test_offline_is_reported_not_raised_and_clears_devices():
     up["on"] = False
     r = await h.refresh()
     assert r.online is False and r.devices == []
+
+
+@pytest.mark.asyncio
+async def test_light_capabilities_are_read_and_any_colour_is_sent():
+    calls = []
+    states = {"light.bulb": {"state": "on", "attributes": {
+        "friendly_name": "Bulb", "brightness": 255, "supported_color_modes": ["color_temp", "hs"], "color_mode": "hs",
+        "rgb_color": [255, 120, 30], "min_color_temp_kelvin": 2500, "max_color_temp_kelvin": 6500,
+        "effect_list": ["Aurora", "Candlelight"], "effect": "off"}},
+        "light.plain": {"state": "off", "attributes": {"friendly_name": "Plain", "supported_color_modes": ["brightness"]}}}
+    h = ha(settings(ha_url="http://ha", ha_token="tok", area="bedroom"), fake_ha_handler(states, {"bedroom": list(states)}, calls))
+    bulb, plain = (await h.refresh()).devices
+    assert bulb.colour and bulb.whites and bulb.kelvin_range == (2500, 6500) and bulb.effects == ["Aurora", "Candlelight"]
+    assert bulb.rgb == [255, 120, 30] and bulb.kelvin is None and bulb.effect == ""
+    assert not plain.colour and not plain.whites and plain.effects == []
+    await h.set_light("light.bulb", True, 40, rgb=[10, 20, 200], transition=5)
+    await h.set_light("light.bulb", True, kelvin=3000, effect="Candlelight")
+    await h.set_light("light.bulb", False, transition=600)
+    assert calls == [("/api/services/light/turn_on", {"entity_id": "light.bulb", "transition": 5, "brightness_pct": 40, "rgb_color": [10, 20, 200]}),
+                     ("/api/services/light/turn_on", {"entity_id": "light.bulb", "color_temp_kelvin": 3000, "effect": "Candlelight"}),
+                     ("/api/services/light/turn_off", {"entity_id": "light.bulb", "transition": 600})]

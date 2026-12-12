@@ -41,9 +41,21 @@ def tools_for(room, upgrades: bool = True) -> list[dict]:
     tools = []
     lights, heat, media = room.of("light"), room.of("heating"), room.of("media")
     if lights:
-        tools.append({"name": "set_lights", "description": "Turn a light on or off, optionally at a brightness percent. Lights: " + ", ".join(d.name for d in lights) + ".",
-                      "input_schema": {"type": "object", "properties": {"device": _device_prop(lights), "on": {"type": "boolean"},
-                                       "brightness": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": ["on"]}})
+        props = {"device": _device_prop(lights), "on": {"type": "boolean"},
+                 "brightness": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Percent."},
+                 "transition": {"type": "number", "minimum": 0, "maximum": 3600, "description": "Seconds to fade over, e.g. a slow sunrise."}}
+        if any(d.colour for d in lights):
+            props["rgb"] = {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3,
+                            "description": "Any colour as [red, green, blue]. Work out the values from whatever George describes."}
+        if any(d.whites for d in lights):
+            props["kelvin"] = {"type": "integer", "minimum": 1000, "maximum": 10000,
+                               "description": "White tone in kelvin: lower is warmer and more orange, higher is cooler and bluer. Ignored if rgb is given."}
+        effects = sorted({e for d in lights for e in d.effects})
+        if effects:
+            props["effect"] = {"type": "string", "enum": effects + ["off"], "description": "One of the bulb's own effects, or off."}
+        tools.append({"name": "set_lights", "description": "Change a light: on or off, brightness, colour, white tone, effect and fade time, in any combination. "
+                      "What each light can do is in the room snapshot. Lights: " + ", ".join(d.name for d in lights) + ".",
+                      "input_schema": {"type": "object", "properties": props, "required": ["on"]}})
     if heat:
         tools.append({"name": "set_heating", "description": "Set a heating target temperature in Celsius. Heating: " + ", ".join(d.name for d in heat) + ".",
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(heat), "temperature": {"type": "number"}}, "required": ["temperature"]}})
@@ -94,7 +106,8 @@ class Brain:
     async def _tool(self, name: str, args: dict) -> Result:
         dev = args.get("device") or None
         if name == "set_lights":
-            return await self.a.lights(bool(args.get("on")), args.get("brightness"), target=dev)
+            return await self.a.lights(bool(args.get("on")), args.get("brightness"), target=dev, rgb=args.get("rgb"),
+                                       kelvin=args.get("kelvin"), effect=args.get("effect"), transition=args.get("transition"))
         if name == "set_heating":
             return await self.a.heating(temp=float(args["temperature"]), target=dev)
         if name == "music":
