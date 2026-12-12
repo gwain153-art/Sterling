@@ -60,7 +60,7 @@ def load_settings() -> Settings:
         calendar_entity=os.getenv("CALENDAR_ENTITY", ""),
         notify_service=os.getenv("NOTIFY_SERVICE", ""),
         anthropic_key=os.getenv("ANTHROPIC_API_KEY", ""),
-        model=os.getenv("STERLING_MODEL", "claude-haiku-5-5"),
+        model=os.getenv("STERLING_MODEL", "claude-sonnet-5-5"),
         monthly_token_cap=_int("MONTHLY_TOKEN_CAP", 3_000_000),
         pin=os.getenv("STERLING_PIN", ""),
         alert_min_temp=_float("ALERT_MIN_TEMP", 15.0),
