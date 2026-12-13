@@ -124,13 +124,19 @@ class HomeAssistant:
         self.room = Room()
 
     async def _get(self, path: str, **params):
-        r = await self.client.get(path, params=params or None)
+        try:
+            r = await self.client.get(path, params=params or None)
+        except httpx.HTTPError as e:  # timeouts and dropped connections count as "couldn't reach"
+            raise HomeError(f"GET {path}: {type(e).__name__}") from e
         if r.status_code >= 400:
             raise HomeError(f"GET {path} -> {r.status_code}")
         return r.json()
 
     async def _call(self, domain: str, service: str, data: dict) -> None:
-        r = await self.client.post(f"/api/services/{domain}/{service}", json=data)
+        try:
+            r = await self.client.post(f"/api/services/{domain}/{service}", json=data)
+        except httpx.HTTPError as e:  # e.g. Home Assistant waiting on a bulb that dropped off the network
+            raise HomeError(f"{domain}.{service}: {type(e).__name__}") from e
         if r.status_code >= 400:
             raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
 

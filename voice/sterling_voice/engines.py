@@ -42,9 +42,9 @@ class Wake:
 
 
 class Hearing:
-    """faster-whisper. The prompt primes it to spell the wake word and room words the way Sterling expects."""
-
-    PROMPT = "Hey Sterling, turn the bedroom light off. Pause the HomePod. Remind me in 20 minutes."
+    """faster-whisper. No initial prompt: over music or noise Whisper repeats the prompt back as if it were
+    heard, and a prompt holding "Hey Sterling" would make false wakes look real. The spellings it does use
+    for the wake word are listed in text.WAKE_WORDS."""
 
     def __init__(self):
         from faster_whisper import WhisperModel
@@ -57,7 +57,7 @@ class Hearing:
     def transcribe(self, pcm16: bytes) -> str:
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         t = time.monotonic()
-        segments, _ = self.model.transcribe(audio, language="en", beam_size=3, initial_prompt=self.PROMPT,
+        segments, _ = self.model.transcribe(audio, language="en", beam_size=3,
                                             condition_on_previous_text=False, vad_filter=False,
                                             without_timestamps=True)
         text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8).strip()

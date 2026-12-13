@@ -105,7 +105,13 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
             while True:
                 msg = await socket.receive_json()
                 if isinstance(msg, dict):
-                    await hub.handle(client, msg)
+                    try:
+                        await hub.handle(client, msg)
+                    except Exception:  # one failed request must not cut the device off without a reply
+                        logging.getLogger("sterling").exception("handling %s from %s failed", msg.get("t"), device)
+                        await socket.send_json({"t": "msg", "role": "sterling", "text": "Sorry, something went wrong with that one.",
+                                                "chips": [], "speak": device in ("wall", "voice")})
+                        await socket.send_json({"t": "mode", "mode": "idle"})
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:

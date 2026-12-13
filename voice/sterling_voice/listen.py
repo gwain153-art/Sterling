@@ -18,7 +18,7 @@ class Endpointer:
     started: bool = False
     tail_ms: int = 900
     wait_ms: int = 5000
-    max_ms: int = 15000
+    max_ms: int = 10000           # requests are short; with music on, the quiet tail may never come
     start_frames: int = 3          # this many speech frames in a row count as starting to talk
     frames: list[bytes] = field(default_factory=list)
     _run: int = 0

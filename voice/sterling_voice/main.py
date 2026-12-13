@@ -66,6 +66,8 @@ class Service:
                 log.info("Sterling core not reachable (%s); retrying", e)
             finally:
                 self.ws = None
+                if self.awaiting:  # the reply to a spoken request won't come on a new connection
+                    self.replies.put("Sorry, I lost track of that one.")
             await asyncio.sleep(3)
 
     def on_message(self, m: dict) -> None:
@@ -178,9 +180,10 @@ class Service:
                 if not self.send({"t": "say", "text": text}):
                     return
                 try:
-                    reply = self.replies.get(timeout=120)
+                    reply = self.replies.get(timeout=60)
                 except queue.Empty:
                     log.warning("no reply from Sterling core")
+                    self.speak("Sorry, I lost track of that one.")
                     return
             finally:
                 self.awaiting = False
@@ -209,7 +212,7 @@ def main() -> None:
     t = time.monotonic()
     wake, hearing, voice = Wake(), Hearing(), Voice()
     log.info("models loaded in %.0f s", time.monotonic() - t)
-    vad = webrtcvad.Vad(int(os.getenv("VOICE_VAD", "2")))
+    vad = webrtcvad.Vad(int(os.getenv("VOICE_VAD", "3")))
     svc = Service(Mic(card), Speaker(card), wake, hearing, voice, lambda f: vad.is_speech(f, 16000), url)
     voice.say("Ready.")  # warm up so the first real reply isn't slow
     threading.Thread(target=svc.listen_forever, name="listen", daemon=True).start()

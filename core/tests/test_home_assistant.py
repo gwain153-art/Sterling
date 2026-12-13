@@ -104,3 +104,21 @@ async def test_light_capabilities_are_read_and_any_colour_is_sent():
     assert calls == [("/api/services/light/turn_on", {"entity_id": "light.bulb", "transition": 5, "brightness_pct": 40, "rgb_color": [10, 20, 200]}),
                      ("/api/services/light/turn_on", {"entity_id": "light.bulb", "color_temp_kelvin": 3000, "effect": "Candlelight"}),
                      ("/api/services/light/turn_off", {"entity_id": "light.bulb", "transition": 600})]
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_in_home_assistant_is_reported_not_raised():
+    """A bulb that dropped off the Wi-Fi makes HA's service call time out. Sterling says so and keeps going."""
+    from sterling.actions import Actions
+    from sterling.memory import Memory
+    calls = []
+    good = fake_ha_handler(STATES, AREAS, calls)
+    def handler(req):
+        if req.url.path.startswith("/api/services/"):
+            raise httpx.ReadTimeout("timed out", request=req)
+        return good(req)
+    s = settings(ha_url="http://ha", ha_token="tok", area="bedroom")
+    h = ha(s, handler)
+    await h.refresh()
+    r = await Actions(h, Memory(":memory:"), s, None).lights(False)
+    assert not r.ok and "couldn't reach Home Assistant" in r.reply

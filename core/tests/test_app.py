@@ -37,3 +37,17 @@ def test_voice_needs_pin_when_not_on_the_box_and_unknown_devices_are_refused():
         assert ws.receive_json() == {"t": "auth", "ok": False}
     with c.websocket_connect("/ws?device=voice&token=4321") as ws:
         assert ws.receive_json() == {"t": "auth", "ok": True}
+
+def test_a_failing_request_gets_a_reply_and_keeps_the_connection():
+    app = create_app(settings(pin=""), memory=Memory(":memory:"), background=False)
+    async def boom(client, msg):
+        if msg.get("text") == "explode":
+            raise RuntimeError("HA timed out")  # stands in for any unexpected failure
+    app.state.hub.handle = boom
+    with TestClient(app).websocket_connect("/ws?device=voice") as ws:
+        ws.receive_json(); ws.receive_json()  # auth, state
+        ws.send_json({"t": "say", "text": "explode"})
+        reply = ws.receive_json()
+        assert reply["text"].startswith("Sorry") and reply["speak"] is True
+        assert ws.receive_json() == {"t": "mode", "mode": "idle"}
+        ws.send_json({"t": "say", "text": "fine"})  # still connected
