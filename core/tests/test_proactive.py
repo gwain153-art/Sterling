@@ -17,7 +17,7 @@ MORNING = dt.datetime.now().replace(hour=8, minute=5, second=0, microsecond=0)
 
 
 def make(script, **kw):
-    s = settings(**{"anthropic_key": "x", "proactive": True, **kw})
+    s = settings(**{"anthropic_key": "x", "proactive": True, "ideas_auto": False, **kw})  # ideas would eat the scripted replies
     mem = Memory(":memory:")
     home = FakeHome(s)
     brain = Brain(Actions(home, mem, s), mem, s, client=FakeClaude(script))
