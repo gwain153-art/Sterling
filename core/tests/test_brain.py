@@ -286,3 +286,29 @@ async def test_spotify_abilities_need_music_assistant():
     assert (await a.set_volume(20)).ok  # plain speakers still take an exact volume
     names_ = {t["name"] for t in tools_for(home.room, upgrades=False)}
     assert not names_ & {"play_music", "music_search", "music_library", "music_queue", "like_song", "seek"}
+
+
+@pytest.mark.asyncio
+async def test_skip_with_nothing_queued_says_so_instead_of_pretending():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    assert (await a.music("next")).ok                       # something is queued next: skips as before
+    real = home.music_queue
+    async def last_song(entity):
+        q = await real(entity); q["next_item"] = None; return q
+    home.music_queue = last_song
+    before = len(home.calls)
+    r = await a.music("next")
+    assert not r.ok and "nothing to skip to" in r.reply and len(home.calls) == before   # no skip sent
+
+
+@pytest.mark.asyncio
+async def test_a_single_song_carries_on_with_similar_music():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    await a.play_music("Dreams", "track")
+    assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Dreams", "track", True)
+    await a.play_music("Rumours", "album")
+    assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Rumours", "album", False)

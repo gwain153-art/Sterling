@@ -231,6 +231,16 @@ class Actions:
             devs, err = self._pick("media", target, default_all=False)
         if err:
             return err
+        if action == "next":
+            # Home Assistant says a skip worked even when Music Assistant has nothing queued after this song
+            # (it then does nothing), so check the queue first rather than claim a skip that didn't happen.
+            for d in [x for x in devs if x.search]:
+                try:
+                    q = await self.home.music_queue(d.id)
+                except HomeError:
+                    continue
+                if q and q.get("current_item") and not q.get("next_item"):
+                    return fail(f"Nothing is queued after this song on {d.name}, so there's nothing to skip to.", [HA, d.name])
         n = names(devs)
         replies = {"play": f"Playing on {n}.", "pause": f"Paused {n}.", "next": f"Skipped on {n}.", "previous": f"Going back on {n}.",
                    "volume_up": f"Volume up on {n}.", "volume_down": f"Volume down on {n}."}
@@ -258,6 +268,8 @@ class Actions:
             d = next((x for x in able if x.playing), able[0])
         kind = media_type if media_type in ("track", "album", "artist", "playlist", "radio") else None
         enqueue = enqueue if enqueue in ("replace", "next", "add") else "replace"
+        if kind == "track" and enqueue == "replace":
+            radio = True   # one song alone ends the music and leaves nothing to skip to: carry on with similar ones
         msg = {"replace": f"Playing {query} on {d.name}.", "next": f"{query} will play next on {d.name}.",
                "add": f"Added {query} to the queue on {d.name}."}[enqueue]
         call = self.home.play_music(d.id, query, kind, radio, enqueue) if enqueue != "replace" else self.home.play_music(d.id, query, kind, radio)
