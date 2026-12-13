@@ -25,6 +25,7 @@ from .brain import Brain, tools_for
 from .ideas import Ideas
 from .memorypass import MemoryPass
 from .privacy import looks_secret
+from .proactive import Proactive
 from .suggest import suggestions
 from .upgrades import FINISHED, Upgrades
 
@@ -74,6 +75,7 @@ class Hub:
         self._labels_seen: dict = {}
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.memory_pass = MemoryPass(memory, self.brain, settings)
+        self.proactive = Proactive(self)
         self._tasks: set = set()
 
     # ---------- sending ----------
@@ -152,7 +154,7 @@ class Hub:
     # ---------- connections ----------
     async def join(self, c: Client) -> None:
         self.clients.append(c)
-        if c.kind == "phone" and self.ideas.stale():
+        if c.kind == "phone" and self.s.ideas_auto and self.ideas.stale():
             self.think_up_ideas()
         if c.kind == "voice":
             await self.push_state()  # the orb gains its Voice node
@@ -162,6 +164,7 @@ class Hub:
             await self._send(c, {"t": "history", "messages": [
                 {"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in self.mem.recent(40)]})
             await self._send(c, self.memory_state())
+            self.proactive.seen("opened the phone app")
 
     # ---------- long-term memory (phone's Memory screen) ----------
     def memory_state(self) -> dict:
@@ -229,6 +232,8 @@ class Hub:
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
+        elif kind == "active" and c.kind == "wall":  # someone touched the wall
+            self.proactive.seen("at the wall screen")
         elif kind == "mem" and c.kind == "phone":  # memory is George's, edited on his phone only
             await self.edit_memory(c, msg)
 
@@ -315,6 +320,8 @@ class Hub:
         if "Memory" in result.route:
             await self.push_memory()
         await self.push_state()
+        if c.kind in ("wall", "voice"):
+            self.proactive.seen("spoke to Sterling" if c.kind == "voice" else "at the wall screen")
 
     def _streamer(self, c: Client, q: str, room: list[Client], mirror: bool):
         """Sends each piece of Claude's reply as it's written: to the device that asked (and the walls showing
@@ -425,6 +432,11 @@ class Hub:
 
         if await self.check_upgrades():
             changed = True
+
+        try:
+            await self.proactive.tick()
+        except Exception:
+            log.exception("proactive tick failed")
 
         if self.memory_pass.due():
             async def remember():

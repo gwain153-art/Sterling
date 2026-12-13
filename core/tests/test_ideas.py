@@ -39,8 +39,8 @@ JUNK = [{"title": "Accept", "why": "x", "details": "x"}]
 POD = Device("media_player.pod", "media", "Bedroom homepod", playing=False)
 
 
-def make(tmp_path, *replies, key="x", devices=None):
-    s = settings(anthropic_key=key)
+def make(tmp_path, *replies, key="x", devices=None, auto=True):
+    s = settings(anthropic_key=key, ideas_auto=auto)
     hub = Hub(s, FakeHome(s, devices if devices is not None else [POD]), Memory(":memory:"),
               upgrades=Upgrades(tmp_path / "upgrades"))
     if key:
@@ -147,6 +147,14 @@ async def test_phone_join_suggests_ideas_when_stale(tmp_path):
     assert hub.ideas.stale(now=time.time() + FRESH_FOR + 1)
     wall = Client(FakeWS(), "wall"); await hub.join(wall)
     assert len(hub.brain.client.calls) == 1   # the wall never triggers it
+
+
+@pytest.mark.asyncio
+async def test_ideas_are_not_thought_up_by_themselves_when_switched_off(tmp_path):
+    hub = make(tmp_path, auto=False)
+    phone = Client(FakeWS(), "phone")
+    await hub.join(phone)
+    assert phone.ws.of("state")[0]["ideas_busy"] is False and hub.brain.client.calls == []
 
 
 def test_ideas_chip_only_without_approvals():

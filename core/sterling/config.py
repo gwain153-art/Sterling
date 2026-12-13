@@ -37,6 +37,7 @@ class Settings:
     effort: str
     background_model: str
     web_search: bool
+    proactive: bool
     proactive_per_hour: int
     ideas_auto: bool
     monthly_token_cap: int
@@ -76,6 +77,7 @@ def load_settings() -> Settings:
         # The model for background work (filing facts, summaries, heads-ups). Empty: the same as STERLING_MODEL.
         background_model=os.getenv("STERLING_BACKGROUND_MODEL", "").strip() or os.getenv("STERLING_MODEL", "claude-sonnet-5-5"),
         web_search=os.getenv("WEB_SEARCH", "on").strip().lower() not in ("off", "0", "no", "false"),
+        proactive=os.getenv("PROACTIVE", "on").strip().lower() in ("on", "1", "yes", "true"),
         proactive_per_hour=_int("PROACTIVE_PER_HOUR", 3),
         # Upgrade ideas only when George taps "New ideas" (off: never suggested by themselves).
         ideas_auto=os.getenv("IDEAS_AUTO", "off").strip().lower() in ("on", "1", "yes", "true"),

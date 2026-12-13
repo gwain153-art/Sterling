@@ -1,0 +1,281 @@
+"""Sterling speaks first, but only when it's useful, and it never acts on its own.
+
+- Morning briefing: the first time George shows up after night mode ends (opens the phone app, touches
+  the wall, or talks to Sterling), before midday. Calendar, weather, reminders, overnight upgrade results
+  and anything from memory that matters today. The same call plans today's heads-ups from his routine
+  ("time to leave for work"), which are then delivered at their time.
+- Heads-ups: a calendar event about to start, a planned routine nudge, a short greeting when his phone
+  says he's come home.
+- Rules: nothing at night (real alerts such as a cold room or his own reminders still come through,
+  elsewhere), at most PROACTIVE_PER_HOUR unprompted messages, and his standing rules go into every one,
+  so "don't tell me about X" or "less of that" is obeyed (Claude saves those as rules in chat).
+- Every proactive message is written by Claude with no tools at all: it can only talk. Device changes
+  still need George to ask.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import time
+
+from . import costs
+from .actions import fmt_cal, fmt_due
+from .brain import rules_block, memory_block
+
+log = logging.getLogger("sterling.proactive")
+
+BRIEFING_UNTIL = 12          # no "morning" briefing after midday
+EVENT_AHEAD = 15 * 60        # heads-up this long before a calendar event
+CALENDAR_EVERY = 300         # read the calendar for upcoming events at most this often
+HOME_AFTER = 30 * 60         # greet on arrival only after being out at least this long
+
+WRITER = """You write the things Sterling, George's home assistant, says to him unprompted. Sterling is composed,
+warm, dry and British, like a first-rate butler. Each message is spoken aloud in his room, so it must be short
+and natural to hear: no lists, no links, numbers said the way you'd say them.
+George's standing rules below override everything; if a rule says not to mention something, leave it out,
+and if nothing worth saying is left, return an empty message. Never invent facts: use only what you're given.
+Never suggest that you did or will do anything to the room by yourself."""
+
+BRIEFING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "briefing": {"type": "string"},
+        "later": {"type": "array", "items": {"type": "object", "properties": {
+            "at": {"type": "string", "description": "HH:MM today"}, "text": {"type": "string"}},
+            "required": ["at", "text"], "additionalProperties": False}},
+    },
+    "required": ["briefing", "later"], "additionalProperties": False,
+}
+SAY_SCHEMA = {"type": "object", "properties": {"say": {"type": "string"}}, "required": ["say"], "additionalProperties": False}
+
+
+def _hm(s: str) -> dt.time:
+    h, m = s.split(":")
+    return dt.time(int(h), int(m))
+
+
+class Proactive:
+    def __init__(self, hub):
+        self.hub = hub
+        self.mem, self.s = hub.mem, hub.s
+        self.busy = False
+        self._cal_checked = 0.0
+        self._presence = None          # last presence seen
+        self._away_since: float | None = None
+        self.clock = dt.datetime.now   # replaced in tests
+
+    @property
+    def available(self) -> bool:
+        return (getattr(self.s, "proactive", True) and self.hub.brain.available
+                and self.mem.tokens_this_month() < self.s.monthly_token_cap)
+
+    # ---------- limits ----------
+    def _sent_times(self) -> list[float]:
+        try:
+            return [t for t in json.loads(self.mem.get("proactive_sent", "[]")) if time.time() - t < 3600]
+        except ValueError:
+            return []
+
+    def allowed(self) -> bool:
+        """Not at night, and under the hourly cap."""
+        return not self.hub.night() and len(self._sent_times()) < self.s.proactive_per_hour
+
+    def _count(self) -> None:
+        self.mem.set("proactive_sent", json.dumps(self._sent_times() + [time.time()]))
+
+    # ---------- the briefing ----------
+    def briefing_due(self, now: dt.datetime | None = None) -> bool:
+        now = now or self.clock()
+        if self.busy or not self.available or self.hub.night():
+            return False
+        if self.mem.get("briefing_date") == now.date().isoformat():
+            return False
+        return _hm(self.s.night_end) <= now.time() < dt.time(BRIEFING_UNTIL)
+
+    def seen(self, where: str) -> None:
+        """George showed up (phone opened, wall touched, spoke). Brief him if it's his first time today."""
+        if self.briefing_due():
+            self.mem.set("briefing_date", self.clock().date().isoformat())  # once a day, even if the call fails
+            self.busy = True
+            self.hub._background(self._brief(where))
+
+    async def _facts_for_today(self) -> str:
+        r = self.hub.home.room
+        now = self.clock().astimezone()
+        lines = [f"Now: {now:%A %d %B %Y, %H:%M}."]
+        if r.calendar:
+            try:
+                start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+                evs = await self.hub.home.events(1, start)
+                lines.append("Calendar today: " + ("; ".join(fmt_cal(e) for e in evs) if evs else "nothing."))
+            except Exception as e:
+                log.warning("briefing calendar: %s", e)
+        if r.weather:
+            try:
+                days = await self.hub.home.forecast()
+                today = next((d for d in days if d["date"] == now.date().isoformat()), days[0] if days else None)
+                lines.append(f"Weather now: {r.weather}." + (f" Today: {today['condition']}, high {today['high']}, low {today['low']}"
+                                                            + (f", rain {today['rain_mm']} mm." if today.get('rain_mm') else ".") if today else ""))
+            except Exception as e:
+                log.warning("briefing forecast: %s", e)
+        rems = [x for x in self.mem.reminders() if x["due"] and dt.datetime.fromtimestamp(x["due"]).date() == now.date()]
+        undated = [x for x in self.mem.reminders() if not x["due"]]
+        if rems:
+            lines.append("Reminders today: " + "; ".join(f"{x['text']} at {fmt_due(x['due'])}" for x in rems))
+        if undated:
+            lines.append("Open reminders with no time: " + "; ".join(x["text"] for x in undated[:5]))
+        night_began = (now - dt.timedelta(days=1)).replace(hour=_hm(self.s.night_start).hour, minute=_hm(self.s.night_start).minute)
+        ups = self.mem.announced_since(night_began.timestamp())
+        if ups and self.hub.upgrades:
+            titles = {j["id"]: j.get("title", "") for j in self.hub.upgrades.jobs()}
+            lines.append("Upgrades that finished overnight: " + "; ".join(f"{titles.get(u['job'], u['job'])} ({u['status'].replace('_', ' ')})" for u in ups))
+        if self.mem.approvals():
+            lines.append(f"Waiting for his approval on the phone: {len(self.mem.approvals())} item(s).")
+        return "\n".join(lines)
+
+    def _system(self) -> list[dict]:
+        return [{"type": "text", "text": rules_block(self.mem.rules())}, {"type": "text", "text": WRITER},
+                {"type": "text", "text": memory_block(self.mem.facts(), "")}]
+
+    async def _ask(self, prompt: str, schema: dict) -> dict:
+        resp = await self.hub.brain.client.messages.create(
+            model=self.s.background_model, max_tokens=3000, system=self._system(),
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}})
+        costs.charge(self.mem, self.s.background_model, resp.usage)
+        raw = "".join(b.text for b in resp.content if b.type == "text")
+        return json.loads(raw) if raw else {}
+
+    async def _brief(self, where: str) -> None:
+        try:
+            facts = await self._facts_for_today()
+            out = await self._ask(
+                "George has just appeared for the first time this morning (" + where + ").\n" + facts +
+                "\n\nWrite his morning briefing: a greeting and what matters today, in two to four short spoken sentences. "
+                "Lead with what's most useful. Skip anything empty; don't say 'nothing in the calendar' unless it's worth knowing.\n"
+                "Also plan up to three heads-ups for later today, only where the facts about him or his calendar make one clearly "
+                "useful (for example, time to leave for work on a work day, if you know when he starts and how he gets there). "
+                "Reminders and calendar events already alert him by themselves, so never plan one for those. Each needs a time "
+                "(HH:MM, later than now) and one short spoken sentence. An empty list is normal.", BRIEFING_SCHEMA)
+            text = (out.get("briefing") or "").strip()
+            now = self.clock()
+            plan = [p for p in out.get("later") or [] if isinstance(p, dict) and p.get("text") and _valid_hm(p.get("at", ""), now)]
+            self.mem.set("plan", json.dumps({"date": now.date().isoformat(), "items": plan}))
+            if text:
+                async with self.hub.lock:  # after any reply that's being given right now
+                    await self.deliver(text, "Briefing", force=True)
+        except Exception as e:
+            log.warning("briefing failed: %s", e)
+        finally:
+            self.busy = False
+
+    # ---------- heads-ups ----------
+    async def tick(self) -> None:
+        if not self.available:
+            return
+        await self._presence_check()
+        if self.busy or not self.allowed():
+            return
+        await self._planned()
+        await self._calendar()
+
+    async def _planned(self) -> None:
+        try:
+            plan = json.loads(self.mem.get("plan", "{}") or "{}")
+        except ValueError:
+            return
+        now = self.clock()
+        if plan.get("date") != now.date().isoformat():
+            return
+        for p in plan.get("items", []):
+            at = dt.datetime.combine(now.date(), _hm(p["at"]))
+            if not p.get("done") and at <= now:
+                p["done"] = True
+                self.mem.set("plan", json.dumps(plan))
+                if (now - at).total_seconds() < 1800:  # don't nudge about something long gone
+                    await self.deliver(p["text"], "Heads-up")
+                return
+
+    async def _calendar(self) -> None:
+        room = self.hub.home.room
+        if not room.calendar or time.time() - self._cal_checked < CALENDAR_EVERY:
+            return
+        self._cal_checked = time.time()
+        try:
+            evs = await self.hub.home.events(EVENT_AHEAD / 86400 + 0.004)
+        except Exception as e:
+            log.warning("heads-up calendar: %s", e)
+            return
+        told = set(json.loads(self.mem.get("events_told", "[]") or "[]"))
+        for e in evs:
+            key = f"{e['summary']}|{e['start']}"
+            if e.get("all_day") or key in told:
+                continue
+            told.add(key)
+            self.mem.set("events_told", json.dumps(sorted(told)[-50:]))
+            out = await self._ask(f"Now: {self.clock():%H:%M}. Coming up in George's calendar: {fmt_cal(e)}.\n"
+                                  "Give him a one-sentence heads-up, or an empty message if his rules say not to.", SAY_SCHEMA)
+            if out.get("say", "").strip():
+                await self.deliver(out["say"].strip(), "Heads-up", route=["Calendar"])
+            return
+
+    async def _presence_check(self) -> None:
+        room = self.hub.home.room
+        p = getattr(room, "presence", "")
+        if not p:
+            return
+        before, self._presence = self._presence, p
+        if p == "away" and before != "away":
+            self._away_since = time.time()
+        if before == "away" and p == "home":
+            away = time.time() - (self._away_since or time.time())
+            self._away_since = None
+            if away >= HOME_AFTER and self.allowed() and not self.busy:
+                if self.briefing_due():  # first appearance of the morning: the briefing is the greeting
+                    self.seen("arrived home")
+                    return
+                self.busy = True
+                self.hub._background(self._greet(away))
+
+    async def _greet(self, away: float) -> None:
+        try:
+            facts = await self._facts_for_today()
+            out = await self._ask(f"George has just come home after about {int(away // 60)} minutes out.\n{facts}\n"
+                                  "Welcome him back in one short spoken sentence; add a second only if something here is "
+                                  "genuinely useful to him right now.", SAY_SCHEMA)
+            if out.get("say", "").strip():
+                await self.deliver(out["say"].strip(), "Welcome")
+        except Exception as e:
+            log.warning("greeting failed: %s", e)
+        finally:
+            self.busy = False
+
+    # ---------- delivery ----------
+    async def deliver(self, text: str, label: str, route: list[str] | None = None, force: bool = False) -> bool:
+        """Say it: on the wall (spoken, by the voice service if it's connected), on the phone, and as a phone
+        notification if George is out. Logged as proactive, so Claude knows what "less of that" refers to."""
+        if not force and not self.allowed():
+            return False
+        if self.hub.night():
+            return False
+        self._count()
+        self.mem.log("sterling", "sterling", text, kind="proactive")
+        away = getattr(self.hub.home.room, "presence", "") == "away"
+        voice = self.hub.voice_on()
+        msg = {"t": "proactive", "label": label, "text": text, "route": route or ["Claude"]}
+        await self.hub.to("wall", {**msg, "speak": not away and not voice})
+        await self.hub.to("phone", msg)
+        if voice and not away:
+            await self.hub.to("voice", {"t": "speak", "text": text})
+        if away:
+            await self.hub._notify(text)
+        return True
+
+
+def _valid_hm(s: str, now: dt.datetime) -> bool:
+    try:
+        t = _hm(s)
+    except (ValueError, AttributeError):
+        return False
+    return t > now.time()
