@@ -86,7 +86,9 @@ def check_phone(page, names, absent, label):
 def check_wall(page, names, absent, label):
     expect(page.locator("#devs .tile")).to_have_count(len(names), timeout=8000)
     body = page.inner_text("body")
-    check(page.locator("#devs .tile .k").all_inner_texts() == names, f"wall [{label}]: device tiles are exactly {names}")
+    keys = page.locator("#devs .tile .k").evaluate_all(
+        "els => els.map(e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim())")
+    check(keys == names, f"wall [{label}]: device tiles are exactly {names}")
     check("Not set up" not in body, f"wall [{label}]: no 'Not set up' text")
     for a in absent:
         check(a not in body, f"wall [{label}]: '{a}' appears nowhere on the wall")
@@ -138,7 +140,12 @@ def main():
         check(["media_player", "media_pause", "media_player.bedroom_homepod"] in calls(), "'Pause' chip paused the HomePod")
         phone.locator("#sugg button", has_text="Remind me").click()
         check(phone.input_value("#inp") == "Remind me to ", "'Remind me…' chip fills the message box")
-        phone.fill("#inp", "remind me to stretch in 20 minutes"); phone.press("#inp", "Enter")
+        # Reminders are Claude's job now (no fixed phrase), and these tests have no Claude: save one directly,
+        # then any command makes the phones refresh their chips.
+        import sqlite3
+        db = sqlite3.connect(str(SCEN.parent / "data" / "sterling.db"))
+        db.execute("insert into reminders(ts,text,due) values(?,?,?)", (time.time(), "stretch", time.time() + 1200)); db.commit(); db.close()
+        phone.fill("#inp", "pause"); phone.press("#inp", "Enter")
         expect(phone.locator("#sugg button", has_text="Reminder: stretch")).to_be_visible(timeout=6000)
         check(True, "a reminder due soon becomes a chip")
         phone.click("#back")
@@ -177,13 +184,13 @@ def main():
         check(["climate", "set_temperature", "climate.radiator"] in calls(), "clicking the radiator tile turns it up, as on the phone")
 
         check(wall.locator("#ask").is_hidden(), "no text box until you type")
-        wall.keyboard.press("w")
-        check(wall.locator("#ask").is_visible() and wall.input_value("#askIn") == "w", "typing opens the box with that letter")
-        wall.keyboard.type("hat time is it")
+        wall.keyboard.press("l")
+        check(wall.locator("#ask").is_visible() and wall.input_value("#askIn") == "l", "typing opens the box with that letter")
+        wall.keyboard.type("ights on")
         wall.keyboard.press("Enter")
-        expect(wall.locator("#reply")).to_have_text(re.compile(r"^It's \d\d:\d\d\.$"), timeout=6000)
+        expect(wall.locator("#reply")).to_have_text(re.compile(r"Desk lamp on\.$"), timeout=6000)
         check(wall.locator("#ask").is_hidden(), "Enter sends to Sterling as the wall, and the reply shows on the wall")
-        check(wall.locator("#said").inner_text() == '"what time is it"', "the question shows on the wall too")
+        check(wall.locator("#said").inner_text() == '"lights on"', "the question shows on the wall too")
         wall.keyboard.press("x")
         check(wall.locator("#ask").is_visible(), "box opens again")
         wall.keyboard.press("Escape")
