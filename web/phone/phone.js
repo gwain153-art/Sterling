@@ -1,6 +1,6 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
-import {connect, esc, savePin, savedPin} from "/s/shared/link.js";
+import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
 import {when, devText, devSub, devOn, tapAction, volButtons, statusText} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
@@ -126,10 +126,10 @@ function renderSugg(s) {
   $("sugg").hidden = !list.length;
 }
 
-let loadedVersion = null;
+let loadedVersion = null, reloading = false;
 function render(s) {
   state = s;
-  if (loadedVersion && s.version && s.version !== loadedVersion) { location.reload(); return; }  // Sterling was updated
+  if (loadedVersion && s.version && s.version !== loadedVersion) { if (!reloading) { reloading = true; reloadWhenUp(); } return; }  // Sterling was updated
   loadedVersion = loadedVersion || s.version;
   orb.setNodes(s.nodes);
   renderTiles(s);

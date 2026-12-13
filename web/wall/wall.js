@@ -2,7 +2,7 @@
 // Input: device tiles are clickable, typing opens a box that asks Sterling as the wall,
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
-import {connect, esc} from "/s/shared/link.js";
+import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
 import {when, devText, devSub, devOn, tapAction, volButtons} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
@@ -74,7 +74,7 @@ function speak(text) {
 
 // ---------- live data ----------
 // The right column holds one tile per discovered device. Nothing that isn't connected is shown.
-let last = null, loadedVersion = null;
+let last = null, loadedVersion = null, reloading = false;
 function renderDevices(r) {
   const box = $("devs");
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
@@ -86,7 +86,7 @@ function renderDevices(r) {
 }
 
 function render(s) {
-  if (loadedVersion && s.version && s.version !== loadedVersion) { location.reload(); return; }  // Sterling was updated
+  if (loadedVersion && s.version && s.version !== loadedVersion) { if (!reloading) { reloading = true; reloadWhenUp(); } return; }  // Sterling was updated
   loadedVersion = loadedVersion || s.version;
   last = s;
   const r = s.room;

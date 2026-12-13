@@ -60,3 +60,16 @@ export function connect(device, {onStatus = () => {}, onAuthFail = () => {}} = {
 }
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+
+// Reload for a new version only once the page itself loads, so a reload that lands while Sterling
+// restarts doesn't leave the screen on the browser's "can't connect" page (which never retries).
+export async function reloadWhenUp(tries = 30) {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(location.pathname, {cache: "no-store"});
+      if (r.ok) { location.reload(); return; }
+    } catch { /* still restarting */ }
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  location.reload();
+}
