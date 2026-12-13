@@ -215,3 +215,17 @@ def test_sentences_are_made_while_the_one_before_plays():
     svc.speak("One. Two. Three.")
     assert events.index("make Two.") < events.index("play end")      # made during the first sentence
     assert events.count("play start") == 3 and svc.mic.muted == [True, False]
+
+
+def test_music_waking_vosk_shows_nothing():
+    """A song wakes Vosk on a lyric: Whisper hears no "Sterling", so no listening light, no chime, no recording."""
+    svc, sent = make(FakeHearing("I'm gonna love you if you love me"), [SPEECH] * 300)
+    svc.turn([SPEECH] * 66)
+    assert sent == [] and svc.mic.q.qsize() == 300 - 20  # only the short check was read
+
+
+def test_wake_word_over_music_still_works():
+    svc, sent = make(FakeHearing("Hey Sterling", "Hey Sterling, pause the music."), [SPEECH] * 300, ["Paused."])
+    svc.turn([SPEECH] * 66)
+    assert {"t": "say", "text": "pause the music"} in sent and svc.voice.said == ["Paused."]
+    assert [m["mode"] for m in sent if m["t"] == "mode"][0] == "listening"

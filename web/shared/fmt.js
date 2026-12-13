@@ -62,3 +62,26 @@ export function devColour(d) {
 }
 // The label above a meter.
 export const devMeterLabel = (d) => (d.kind === "light" ? "Brightness" : d.kind === "media" ? "Volume" : d.kind === "heating" ? "Room" : "");
+
+/** How long a caption stays up: long enough to read it, at about the pace Sterling speaks. */
+export function readMs(text, min = 10000) {
+  return Math.min(90000, Math.max(min, (text || "").length * 75));
+}
+
+/** Shows a caption that may be taller than its box. Live (still being written): keep the newest words in view.
+ * Finished: start at the top and scroll gently through to the end over the time it stays up. */
+export function roll(el, live, ms) {
+  cancelAnimationFrame(el._roll);
+  const max = el.scrollHeight - el.clientHeight;
+  el.classList.toggle("over", max > 2);
+  if (max <= 2) { el.scrollTop = 0; return; }
+  if (live) { el.scrollTop = max; return; }
+  el.scrollTop = 0;
+  const wait = 2000, dur = Math.max(1500, ms - wait - 3000), t0 = performance.now();
+  const step = (t) => {
+    const p = Math.min(1, Math.max(0, (t - t0 - wait) / dur));
+    el.scrollTop = max * p;
+    if (p < 1) el._roll = requestAnimationFrame(step);
+  };
+  el._roll = requestAnimationFrame(step);
+}

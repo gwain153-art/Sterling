@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons, devLevel, devColour, devMeterLabel} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, volButtons, devLevel, devColour, devMeterLabel, readMs, roll} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -44,10 +44,12 @@ function setState(m, text, red = false) {
 }
 
 let capTimer;
-function caption(said, reply, ms = 10000) {
+function caption(said, reply, ms, live = false) {
   clearTimeout(capTimer);
+  ms = ms || readMs(reply);
   $("said").textContent = said ? `"${said}"` : "";
   $("reply").textContent = reply || "";
+  roll($("reply"), live, ms);
   $("said").classList.toggle("show", !!said);
   $("reply").classList.toggle("show", !!reply);
   capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, ms);
@@ -130,12 +132,12 @@ link.on("state", render)
   .on("convo", (m) => phoneCard(m.q, m.a))
   .on("delta", (m) => {  // the answer to the wall's own (or a spoken) question, as it's written
     liveReply += m.text;
-    caption($("said").textContent.replace(/^"|"$/g, ""), liveReply.trimStart(), 30000);
+    caption($("said").textContent.replace(/^"|"$/g, ""), liveReply.trimStart(), 30000, true);
   })
   .on("proactive", (m) => {  // something Sterling says unprompted: a briefing or a heads-up
     wake();
     orb.lightRoute(m.route || ["Claude"]);
-    caption("", m.text, 20000);
+    caption("", m.text, readMs(m.text, 20000));
     if (m.speak) { setState("speaking"); if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500); }
   })
   .on("msg", (m) => {  // only arrives when the wall itself asked

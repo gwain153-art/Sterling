@@ -116,7 +116,7 @@ async def test_tile_tap_acts_on_that_device_only():
     wall = Client(FakeWS(), "wall"); await hub.join(wall)
     await hub.handle(wall, {"t": "device", "id": "light.b", "action": "toggle"})
     assert hub.home.calls == [("light", "light.b", False, None)]
-    assert wall.ws.of("msg")[-1]["text"] == "Ceiling off." and wall.ws.of("msg")[-1]["speak"] is True
+    assert wall.ws.of("msg")[-1]["text"] == "Ceiling off." and wall.ws.of("msg")[-1]["speak"] is False  # taps are silent
     await hub.handle(wall, {"t": "device", "id": "light.gone", "action": "toggle"})
     assert "isn't connected" in wall.ws.of("msg")[-1]["text"] and len(hub.home.calls) == 1
 
@@ -328,3 +328,21 @@ async def test_voice_modes_reach_the_wall_and_orb_shows_voice():
     hub.drop(voice)
     await asyncio.sleep(0)
     assert all(d["name"] != "Voice" for d in wall.ws.of("state")[-1]["nodes"]["devices"])
+
+
+@pytest.mark.asyncio
+async def test_tile_buttons_are_never_spoken():
+    """Pressing volume (or any tile) shows the result on screen; Sterling doesn't say it out loud."""
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("media.bedroom", "media", "Soundbar", playing=True, volume=0.5)]
+    wall, voice = Client(FakeWS(), "wall"), Client(FakeWS(), "voice")
+    await hub.join(wall)
+    await hub.handle(wall, {"t": "device", "id": "media.bedroom", "action": "volume_up"})
+    assert wall.ws.of("msg")[-1]["speak"] is False  # no voice service: the browser stays quiet too
+    await hub.join(voice)
+    await hub.handle(wall, {"t": "device", "id": "media.bedroom", "action": "volume_down"})
+    assert wall.ws.of("msg")[-1]["speak"] is False and not voice.ws.of("speak")
+    assert wall.ws.of("music")[-1]["text"] == "Volume down on Soundbar"  # the wall still shows it
+    await hub.say(wall, "lights off")  # typed or spoken requests are still answered aloud
+    assert voice.ws.of("speak")

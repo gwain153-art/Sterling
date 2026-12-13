@@ -35,7 +35,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .lbl.r{color:var(--red)}
 .state{position:absolute;left:0;right:0;bottom:4px;text-align:center;font:500 11px var(--mono);letter-spacing:.3em;text-transform:uppercase;color:var(--ice)}
 .state.alert{color:var(--red)}
-.caption{flex:none;min-height:22px;margin:2px 24px 6px;text-align:center;font:500 17px/1.3 var(--disp);opacity:0;transition:opacity .3s;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.caption{flex:none;min-height:22px;max-height:calc(2 * 1.3em);margin:2px 24px 6px;text-align:center;font:500 17px/1.3 var(--disp);opacity:0;transition:opacity .3s;overflow:hidden}
+.caption.over{-webkit-mask-image:linear-gradient(transparent,#000 22%,#000 78%,transparent);mask-image:linear-gradient(transparent,#000 22%,#000 78%,transparent)}
 .caption.show{opacity:1}
 
 /* tiles: HUD panels with bracketed corners and a level meter */

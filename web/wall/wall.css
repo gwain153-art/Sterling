@@ -97,14 +97,15 @@ body.pointer .tile .vol span:hover{background:rgba(111,227,255,.2)}
 .lbl{position:absolute;opacity:0;transform:translate(-50%,-170%);font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ice);white-space:nowrap;pointer-events:none;transition:opacity .3s;text-shadow:0 0 8px rgba(111,227,255,.7)}
 .lbl.r{color:var(--red);text-shadow:0 0 8px rgba(255,59,48,.7)}
 
-.caps{position:absolute;left:430px;right:430px;top:738px;text-align:center;z-index:3}
+.caps{position:absolute;left:430px;right:430px;top:726px;text-align:center;z-index:3}
 .state{font:500 13px/1 var(--mono);letter-spacing:.32em;text-transform:uppercase;color:var(--ice);display:inline-flex;align-items:center;gap:10px}
 .blip{width:6px;height:6px;background:var(--ice);box-shadow:0 0 8px var(--ice);animation:beat 1.6s infinite}
 .state.alert{color:var(--red)}.state.alert .blip{background:var(--red);box-shadow:0 0 8px var(--red)}
-.said{font:400 18px/1.3 var(--mono);color:var(--mute);margin-top:14px;min-height:24px;opacity:0;transition:opacity .4s}
+.said{font:400 18px/1.3 var(--mono);color:var(--mute);margin-top:8px;min-height:24px;opacity:0;transition:opacity .4s}
 .said::before{content:"> ";color:var(--ice)}
-.reply{font-size:27px;font-weight:500;margin-top:6px;min-height:34px;opacity:0;transition:opacity .4s;line-height:1.2;
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* up to three lines; a longer reply scrolls through (see roll in fmt.js), fading at the edges */
+.reply{font-size:26px;font-weight:500;margin-top:6px;min-height:32px;max-height:calc(3 * 1.2em);opacity:0;transition:opacity .4s;line-height:1.2;overflow:hidden}
+.reply.over{-webkit-mask-image:linear-gradient(transparent,#000 16%,#000 84%,transparent);mask-image:linear-gradient(transparent,#000 16%,#000 84%,transparent)}
 .show{opacity:1}
 
 .phone{position:absolute!important;left:72px;bottom:62px;width:400px;opacity:0;transform:translateY(12px);transition:opacity .4s,transform .4s;z-index:3}

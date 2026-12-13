@@ -18,13 +18,15 @@ import urllib.parse
 
 import websockets
 
-from .audio import Mic, Ring, Speaker, chime
+from .audio import FRAME_MS, Mic, Ring, Speaker, chime
 from .listen import Endpointer
 from .text import for_speech, sentences, split_wake, worth_sending
 
 log = logging.getLogger("voice")
 FOLLOW_UPS = 3      # Sterling asked a question: listen again without the wake word, up to this many times
 REPLY_WAIT = 60
+NOISY = 0.75       # share of the two seconds before a wake that sounded like voices: music, TV, people talking
+CHECK_MS = 600      # in a noisy room, a little more audio to check the wake word in before showing anything
 TAIL_MS = 800       # quiet after speech that means George has finished (was 1.2 s: felt slow)     # seconds to wait for Sterling core to start (and keep) answering
 
 
@@ -207,11 +209,22 @@ class Service:
         if self.ws is None:
             log.warning("woke, but Sterling core isn't connected")
             return
+        heard: list[bytes] = []
+        if self.noisy(before):
+            # Music with singing wakes Vosk on lyrics all the time. Check with Whisper that "Sterling" was said
+            # before lighting up or chiming, so a song doesn't leave Sterling "listening" for ten seconds.
+            for _ in range(CHECK_MS // FRAME_MS):
+                f = self.mic.read(timeout=1.0)
+                if f is not None:
+                    heard.append(f)
+            if not split_wake(self.hearing.transcribe(b"".join(before + heard)))[0]:
+                log.info("false wake (noisy room)")
+                return
         self.send({"t": "mode", "mode": "listening"})
         self.ding()
         # The wake word ends `before`, which may start with silence: keep it as audio, but only let live audio
         # decide when George has finished (a quiet start used to end the recording at once).
-        end, audio = self.capture(Endpointer(self.is_speech, started=True, tail_ms=TAIL_MS))
+        end, audio = self.capture(Endpointer(self.is_speech, started=True, tail_ms=TAIL_MS), heard)
         audio = b"".join(before) + audio
         found, request = split_wake(self.hearing.transcribe(audio)) if audio else (False, "")
         if not found:  # Vosk woke on something that wasn't "Sterling" (a TV, "darling"...)
@@ -224,6 +237,11 @@ class Service:
                 self.send({"t": "mode", "mode": "idle"})
                 return
         self.ask(request)
+
+    def noisy(self, before: list[bytes]) -> bool:
+        """Was the room full of voices (music, TV) before the wake? Measured against the full two seconds."""
+        full = int(2000 / FRAME_MS)
+        return sum(1 for f in before if self.is_speech(f)) >= NOISY * full
 
     def hear_request(self, wait_ms: int = 6000) -> str | None:
         end, audio = self.capture(Endpointer(self.is_speech, wait_ms=wait_ms))

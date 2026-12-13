@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons, statusText, devLevel, devColour, devMeterLabel} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, volButtons, statusText, devLevel, devColour, devMeterLabel, readMs, roll} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -30,9 +30,11 @@ let capTimer;
 function caption(text) {
   if (!app.classList.contains("home")) return;
   clearTimeout(capTimer);
+  const ms = readMs(text, 5000);
   $("caption").textContent = text;
   $("caption").classList.add("show");
-  capTimer = setTimeout(() => $("caption").classList.remove("show"), 5000);
+  roll($("caption"), false, ms);
+  capTimer = setTimeout(() => $("caption").classList.remove("show"), ms);
 }
 
 let toastTimer;

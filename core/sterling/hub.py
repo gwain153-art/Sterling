@@ -270,10 +270,11 @@ class Hub:
             intent, text = F("heating", {"delta": delta}), f"{d.name} {'down' if delta < 0 else 'up'}"
         else:
             return
-        await self.say(c, text, False, intent=intent, target=d.id)
+        await self.say(c, text, False, intent=intent, target=d.id, tap=True)
 
     async def say(self, c: Client, text: str, private: bool = False, intent: fastlane.Intent | None = None,
-                  target: str | None = None) -> None:
+                  target: str | None = None, tap: bool = False) -> None:
+        """tap: a button pressed on a tile. The screen shows what happened; nothing is said out loud."""
         text = text.strip()
         if not text:
             return
@@ -314,9 +315,9 @@ class Hub:
                 await self._send(x, {"t": "route", "labels": result.route})
             self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions)
             # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser.
-            speaker = voices[:1] if c.kind in ("wall", "voice") else []
+            speaker = voices[:1] if c.kind in ("wall", "voice") and not tap else []
             await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips,
-                                 "speak": c.kind == "voice" or (c.kind == "wall" and not voices)})
+                                 "speak": not tap and (c.kind == "voice" or (c.kind == "wall" and not voices))})
             for w in room:
                 await self._send(w, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "speak": False})
             if c.kind == "wall":
