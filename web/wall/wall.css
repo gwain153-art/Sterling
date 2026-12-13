@@ -35,6 +35,7 @@ body.pointer .tile{cursor:pointer}
 .ver{opacity:.45;letter-spacing:.1em}
 .pill{font:inherit;color:var(--ink);background:rgba(111,227,255,.08);border:1px solid var(--ice2);padding:6px 10px;letter-spacing:.14em;cursor:pointer;animation:beat 2s infinite}
 .pill b{color:var(--ice);font-weight:500}
+.pill.mic{animation:none;color:var(--mute)}.pill.mic.muted{color:var(--red);border-color:var(--red)}
 .badge{position:absolute;left:50%;transform:translateX(-50%);color:var(--ice);border:1px solid var(--dim);padding:6px 12px;text-transform:uppercase}
 
 /* ---------- panels: thin outline, bracketed corners ---------- */

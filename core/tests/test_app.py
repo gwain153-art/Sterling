@@ -45,7 +45,9 @@ def test_a_failing_request_gets_a_reply_and_keeps_the_connection():
             raise RuntimeError("HA timed out")  # stands in for any unexpected failure
     app.state.hub.handle = boom
     with TestClient(app).websocket_connect("/ws?device=voice") as ws:
-        ws.receive_json(); ws.receive_json()  # auth, state
+        ws.receive_json()  # auth
+        assert ws.receive_json() == {"t": "mic", "muted": False}  # the Jabra mic's state
+        ws.receive_json()  # state
         ws.send_json({"t": "say", "text": "explode"})
         reply = ws.receive_json()
         assert reply["text"].startswith("Sorry") and reply["speak"] is True

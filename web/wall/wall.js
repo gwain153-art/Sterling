@@ -131,6 +131,10 @@ function render(s) {
   renderApprovals();
   $("appr").hidden = !s.approvals.length;
   $("apprN").textContent = s.approvals.length;
+  const jabra = s.jabra || {};
+  $("mic").hidden = !jabra.on;
+  $("mic").classList.toggle("muted", !!jabra.muted);
+  $("mic").textContent = jabra.muted ? "JABRA MUTED" : "JABRA MIC ON";
   stage.classList.toggle("night", !!s.night);
   $("wx").hidden = !r.weather;
   $("wx").textContent = r.weather || "";
@@ -190,6 +194,7 @@ $("devs").addEventListener("click", (e) => {
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d, e.target)});
 });
+$("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted
 $("appr").addEventListener("click", openApprovals);
 $("apprClose").addEventListener("click", closeApprovals);
 $("apprSheet").addEventListener("click", (e) => {

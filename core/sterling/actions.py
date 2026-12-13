@@ -137,6 +137,9 @@ class Actions:
         self.home, self.mem, self.s = home, memory, settings
         self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
         self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
+        # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
+        self.voice_on = lambda: False
+        self.to_voice = None
 
     @property
     def room(self):
@@ -449,6 +452,20 @@ class Actions:
         self.last_music = {k: v for k, v in self.last_music.items() if now - v[1] < MUSIC_IDLE}
         return {k: last_sent(a, ts, now) for k, (a, ts) in self.last_music.items()}
 
+    def jabra_muted(self) -> bool:
+        return self.mem.get("jabra_muted", "") == "1"
+
+    async def jabra_mic(self, muted: bool) -> Result:
+        """Mute or unmute the Jabra speakerphone's microphone. It's on the box, not in Home Assistant: the voice
+        service stops listening (and flips the Jabra's own mic switch). Remembered, and sent again on reconnect."""
+        if self.to_voice is None or not self.voice_on() or not await self.to_voice({"t": "mic", "muted": muted}):
+            return fail(f"The Jabra speakerphone isn't connected, so I can't {'mute' if muted else 'unmute'} it.")
+        self.mem.set("jabra_muted", "1" if muted else "")
+        if muted:
+            return Result("Jabra mic muted. I can't hear you through it until you unmute it on the wall or your phone.",
+                          ["Jabra"], changed=True)
+        return Result("Jabra mic on.", ["Jabra"], changed=True)
+
     async def remind(self, text: str, due: float | None) -> Result:
         text = text.strip().rstrip(".")
         if not text:
@@ -675,6 +692,8 @@ class Actions:
         parts.append(f"Next calendar event: {fmt_event(r)}" if r.calendar else "No calendar is connected.")
         if getattr(r, "weather", ""):
             parts.append(f"Weather outside now: {r.weather}.")
+        if self.voice_on():
+            parts.append(f"Jabra speakerphone mic: {'muted (only the wall or phone can unmute it)' if self.jabra_muted() else 'on'}.")
         if getattr(r, "presence", ""):
             parts.append(f"George's phone says he is {'at home' if r.presence == 'home' else 'out'}.")
         if r.of("light"):

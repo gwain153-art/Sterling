@@ -46,12 +46,16 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"(?:turn )?(?:the )?volume down", "music", {"action": "volume_down"}),
     (r"(?:turn (?:the )?)?heating up", "heating", {"delta": 1}),
     (r"(?:turn (?:the )?)?heating down", "heating", {"delta": -1}),
+    # The Jabra speakerphone's mic (the voice service, not Home Assistant). Speech-to-text may write "jabber".
+    (r"mute (?:the )?jabb?(?:ra|er)(?: mic| microphone)?", "jabra", {"muted": True}),
+    (r"un-?mute (?:the )?jabb?(?:ra|er)(?: mic| microphone)?", "jabra", {"muted": False}),
 ]
 # One example phrase per kind of fixed command (a test checks each one really parses to its kind).
 EXAMPLES = {
     "lights": ["lights off", "lights to 30%", "dim the lights"],
     "heating": ["heating to 21", "heating up"],
     "music": ["pause", "play", "next track", "previous track", "volume up", "volume down"],
+    "jabra": ["mute Jabra", "unmute Jabra"],
 }
 
 _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]

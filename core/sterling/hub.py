@@ -67,6 +67,7 @@ class Hub:
         self.s, self.home, self.mem = settings, home, memory
         self.upgrades = upgrades if upgrades is not None else Upgrades(settings.data_dir / "upgrades")
         self.actions = Actions(home, memory, settings, self.upgrades)
+        self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
         self.night_override: bool | None = None
@@ -97,6 +98,13 @@ class Hub:
     async def to(self, kind: str, msg: dict) -> None:
         for c in [c for c in self.clients if c.kind == kind]:
             await self._send(c, msg)
+
+    async def _to_voice(self, msg: dict) -> bool:
+        """Send to the voice service. False if it isn't connected (or dropped while sending)."""
+        voices = [c for c in self.clients if c.kind == "voice"]
+        for v in voices:
+            await self._send(v, msg)
+        return any(v in self.clients for v in voices)
 
     async def everyone(self, msg: dict) -> None:
         for c in list(self.clients):
@@ -137,6 +145,7 @@ class Hub:
                                        ideas=len(self.ideas.list())),
             "version": self.version,
             "area": self.s.area.replace("_", " "),
+            "jabra": {"on": self.voice_on(), "muted": self.actions.jabra_muted()},
         }
 
     def nodes(self) -> dict:
@@ -167,6 +176,7 @@ class Hub:
         if c.kind == "phone" and self.s.ideas_auto and self.ideas.stale():
             self.think_up_ideas()
         if c.kind == "voice":
+            await self._send(c, {"t": "mic", "muted": self.actions.jabra_muted()})  # a mute lasts through restarts
             await self.push_state()  # the orb gains its Voice node
         else:
             await self._send(c, self.snapshot())
@@ -239,6 +249,10 @@ class Hub:
             m = msg.get("mode")
             if m in ("listening", "speaking", "idle"):
                 await self.to("wall", {"t": "mode", "mode": m})
+        elif kind == "jabra" and c.kind in ("wall", "phone"):  # the mic button (muted, it can't hear "unmute")
+            muted = bool(msg.get("muted"))
+            await self.say(c, "Mute Jabra" if muted else "Unmute Jabra", False,
+                           intent=fastlane.Intent("jabra", {"muted": muted}), tap=True)
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
@@ -358,6 +372,8 @@ class Hub:
             return await self.actions.heating(a.get("temp"), a.get("delta"), target=target)
         if n == "music":
             return await self.actions.music(a["action"], target=target or a.get("target"))
+        if n == "jabra":
+            return await self.actions.jabra_mic(a["muted"])
         return Result("Not sure what you meant.", [])
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:

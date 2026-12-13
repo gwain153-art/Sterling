@@ -198,8 +198,9 @@ MEMORY_TOOLS = [
 ]
 
 
-def tools_for(room, upgrades: bool = True, web: bool = False) -> list[dict]:
-    """Claude's tools, built from what's actually connected right now. No device, no tool."""
+def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = False) -> list[dict]:
+    """Claude's tools, built from what's actually connected right now. No device, no tool.
+    jabra: the voice service (the Jabra speakerphone) is connected."""
     tools = []
     lights, heat, media = room.of("light"), room.of("heating"), room.of("media")
     if lights:
@@ -291,6 +292,10 @@ def tools_for(room, upgrades: bool = True, web: bool = False) -> list[dict]:
     if getattr(room, "weather_entity", ""):
         tools.append({"name": "weather_forecast", "description": "The forecast here for the next few days (Home Assistant's weather).",
                       "input_schema": {"type": "object", "properties": {}}})
+    if jabra:
+        tools.append({"name": "mute_jabra", "description": "Mute or unmute the microphone of the Jabra speakerphone in George's room "
+                      "(not a speaker's sound). While muted you can't hear him through it, so it can only be unmuted from the wall or his phone.",
+                      "input_schema": {"type": "object", "properties": {"muted": {"type": "boolean"}}, "required": ["muted"]}})
     tools += MEMORY_TOOLS
     if upgrades:
         tools.append({"name": "request_change", "description": "Propose ONE upgrade to yourself (a feature, a setting, a fix) because George asked for it in this chat. It goes to his inbox as one approval; only if he approves it does Claude Code build, test and deploy it. One call per upgrade, never several changes in one.",
@@ -370,6 +375,8 @@ class Brain:
         if name == "set_lights":
             return await self.a.lights(bool(args.get("on")), args.get("brightness"), target=dev, rgb=args.get("rgb"),
                                        kelvin=args.get("kelvin"), effect=args.get("effect"), transition=args.get("transition"))
+        if name == "mute_jabra":
+            return await self.a.jabra_mic(args.get("muted") is not False)
         if name == "set_wake_time":
             return self.a.set_wake_time(args.get("time", ""))
         if name == "set_heating":
@@ -508,7 +515,8 @@ class Brain:
         if len(history) > 1:  # cache the conversation up to this turn
             history[-2] = _cached(history[-2])
         messages = history + [{"role": "system", "content": self.turn_note(device, text, await self.relevant(text))}]
-        tools = tools_for(self.a.room, upgrades=from_george and self.a.upgrades is not None, web=self.s.web_search)
+        tools = tools_for(self.a.room, upgrades=from_george and self.a.upgrades is not None, web=self.s.web_search,
+                          jabra=self.a.voice_on())
         system = self.system()
 
         route: list[str] = ["Claude"]

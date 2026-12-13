@@ -95,6 +95,9 @@ class Service:
                 self.speak_later(m.get("text", ""))
         elif t == "speak":                       # an answer to a question typed on the wall
             self.speak_later(m.get("text", ""))
+        elif t == "mic":                         # "mute Jabra" / "unmute Jabra"
+            self.mic.set_off(bool(m.get("muted")))
+            log.info("microphone %s", "muted" if m.get("muted") else "on")
         elif t == "reminder" and not self.night:
             self.speak_later(f"Reminder: {m.get('text', '')}")
 

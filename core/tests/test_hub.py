@@ -331,6 +331,40 @@ async def test_voice_modes_reach_the_wall_and_orb_shows_voice():
 
 
 @pytest.mark.asyncio
+async def test_mute_and_unmute_the_jabra_mic():
+    hub = make()
+    wall, phone = Client(FakeWS(), "wall"), Client(FakeWS(), "phone")
+    await hub.join(wall); await hub.join(phone)
+    assert wall.ws.of("state")[-1]["jabra"] == {"on": False, "muted": False}  # no voice service: no button
+    await hub.say(phone, "mute jabra")
+    assert "isn't connected" in phone.ws.of("msg")[-1]["text"] and not hub.actions.jabra_muted()
+    voice = Client(FakeWS(), "voice"); await hub.join(voice)
+    assert voice.ws.of("mic") == [{"t": "mic", "muted": False}]
+    await hub.say(voice, "Mute the Jabra mic.")   # by voice, through the fast lane
+    assert voice.ws.of("mic")[-1] == {"t": "mic", "muted": True} and hub.actions.jabra_muted()
+    assert voice.ws.of("msg")[-1]["text"].startswith("Jabra mic muted.") and voice.ws.of("msg")[-1]["speak"] is True
+    assert wall.ws.of("state")[-1]["jabra"] == {"on": True, "muted": True}
+    hub.drop(voice)   # the voice service restarts: the mute is sent again
+    voice = Client(FakeWS(), "voice"); await hub.join(voice)
+    assert voice.ws.of("mic") == [{"t": "mic", "muted": True}]
+    await hub.handle(wall, {"t": "jabra", "muted": False})   # the wall's button
+    assert voice.ws.of("mic")[-1] == {"t": "mic", "muted": False} and not hub.actions.jabra_muted()
+    assert wall.ws.of("msg")[-1]["text"] == "Jabra mic on." and wall.ws.of("msg")[-1]["speak"] is False
+    await hub.handle(voice, {"t": "jabra", "muted": True})   # only the screens have the button
+    assert not hub.actions.jabra_muted()
+
+
+def test_jabra_tool_only_when_the_voice_service_is_connected():
+    from sterling.brain import tools_for
+    hub = make()
+    assert "mute_jabra" not in [t["name"] for t in tools_for(hub.home.room)]
+    assert "mute_jabra" in [t["name"] for t in tools_for(hub.home.room, jabra=True)]
+    assert "Jabra" not in hub.actions.snapshot()
+    hub.clients.append(Client(FakeWS(), "voice"))
+    assert "Jabra speakerphone mic: on." in hub.actions.snapshot()
+
+
+@pytest.mark.asyncio
 async def test_tile_buttons_are_never_spoken():
     """Pressing volume (or any tile) shows the result on screen; Sterling doesn't say it out loud."""
     from sterling.home import Device

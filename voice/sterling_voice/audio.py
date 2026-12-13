@@ -48,20 +48,46 @@ def find_card(want: str) -> int | None:
     return None
 
 
+def capture_switch(card: str, on: bool) -> bool:
+    """The card's own microphone switch (amixer's "Mic" capture), so the Jabra itself is muted too where it
+    allows it. Best effort: Sterling stops listening either way."""
+    idx = find_card(card)
+    if idx is None:
+        return False
+    try:
+        r = subprocess.run(["amixer", "-q", "-c", str(idx), "sset", "Mic", "cap" if on else "nocap"],
+                           capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("couldn't switch the microphone: %s", e)
+        return False
+    if r.returncode:
+        log.warning("couldn't switch the microphone: %s", r.stderr.decode(errors="replace").strip())
+    return r.returncode == 0
+
+
 class Mic:
     """Reads the microphone on a thread into a queue of 30 ms frames (16-bit mono bytes).
-    While muted (Sterling is talking) frames are thrown away, so it never hears itself."""
+    While muted (Sterling is talking) frames are thrown away, so it never hears itself.
+    While George has turned it off ("mute Jabra") every frame is thrown away until he turns it on again."""
 
     def __init__(self, card: str, tail: float = 0.35):
         self.card, self.tail = card, tail
         self.frames: queue.Queue[bytes] = queue.Queue(maxsize=400)
         self.muted_until = 0.0
+        self.off = False
         self._stop = False
         threading.Thread(target=self._run, name="mic", daemon=True).start()
 
     def mute(self, on: bool) -> None:
         """`tail`: how long to stay deaf after speech ends, for the echo to die away."""
         self.muted_until = float("inf") if on else time.monotonic() + self.tail
+
+    def set_off(self, off: bool) -> None:
+        """George muted (or unmuted) the Jabra's microphone."""
+        self.off = off
+        if off:
+            self.flush()
+        capture_switch(self.card, not off)
 
     def _run(self) -> None:
         while not self._stop:
@@ -78,7 +104,7 @@ class Mic:
                     chunk = proc.stdout.read(FRAME_BYTES)
                     if len(chunk) < FRAME_BYTES:
                         break
-                    if time.monotonic() < self.muted_until:
+                    if self.off or time.monotonic() < self.muted_until:
                         continue
                     try:
                         self.frames.put_nowait(chunk)

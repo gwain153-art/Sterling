@@ -91,6 +91,7 @@ class FakeMic:
         except queue.Empty:
             return None
     def mute(self, on, tail=0.35): self.muted.append(on)
+    def set_off(self, off): self.off = off
 
 
 class FakeSpeaker:
@@ -133,6 +134,27 @@ def test_one_breath_request_is_sent_and_reply_spoken():
     assert svc.mic.muted == [True, False]  # never hears itself
     modes = [m["mode"] for m in sent if m["t"] == "mode"]
     assert modes == ["listening", "speaking", "idle"]
+
+
+def test_core_mutes_and_unmutes_the_jabra_mic():
+    svc, _ = make(FakeHearing())
+    svc.on_message({"t": "mic", "muted": True})
+    assert svc.mic.off is True
+    svc.on_message({"t": "mic", "muted": False})
+    assert svc.mic.off is False
+
+
+def test_muted_mic_drops_every_frame(monkeypatch):
+    import sterling_voice.audio as audio
+    switched = []
+    monkeypatch.setattr(audio.Mic, "_run", lambda self: None)   # no arecord
+    monkeypatch.setattr(audio, "capture_switch", lambda card, on: switched.append(on))
+    mic = audio.Mic("Jabra")
+    mic.frames.put(SPEECH)
+    mic.set_off(True)
+    assert mic.off and mic.read(timeout=0) is None and switched == [False]
+    mic.set_off(False)
+    assert not mic.off and switched == [False, True]
 
 
 def test_false_wake_sends_nothing():
