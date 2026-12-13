@@ -168,6 +168,82 @@ async def test_at_night_only_the_phone_hears_about_it(tmp_path):
     assert not wall.ws.of("upgrade")
 
 
+# ---------- removing and editing entries ----------
+def _list_with(tmp_path):
+    s = settings(data_dir=tmp_path)
+    u = Upgrades(tmp_path / "u")
+    a = Actions(FakeHome(s), Memory(":memory:"), s, u)
+    spotify = u.queue("Connect Spotify", "x"); time.sleep(0.01)
+    spotify.update(status="failed", reason="no login"); u.save(spotify)
+    (u.dir / f"{spotify['id']}.log").write_text("log")
+    tile = u.queue("Weather tile", "Add a weather tile"); time.sleep(0.01)
+    tile.update(status="done"); u.save(tile)
+    busy = u.queue("Bigger clock", "Make it bigger")
+    return a, u, spotify, tile, busy
+
+
+def test_remove_upgrade_by_title_or_number(tmp_path):
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    assert u.numbered() == '1. "Bigger clock" queued\n2. "Weather tile" done\n3. "Connect Spotify" failed'
+    r = a.remove_upgrade("connect spotify")
+    assert r.ok and r.changed and r.reply == 'Removed upgrade "Connect Spotify" (failed) from the list.'
+    assert not (u.dir / f"{spotify['id']}.json").exists() and not (u.dir / f"{spotify['id']}.log").exists()
+    assert a.remove_upgrade("2").reply == 'Removed upgrade "Weather tile" (done) from the list.'
+    assert [j["title"] for j in u.jobs()] == ["Bigger clock"]
+    assert not a.remove_upgrade("7").ok and not a.remove_upgrade("Nope").ok and not a.remove_upgrade("").ok
+
+
+def test_in_progress_upgrade_needs_a_clear_yes_to_remove(tmp_path):
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    for status in ("queued", "running", "waiting"):
+        busy.update(status=status); u.save(busy)
+        r = a.remove_upgrade("Bigger clock")
+        assert not r.ok and "haven't removed it" in r.reply and len(u.jobs()) == 3
+    r = a.remove_upgrade("Bigger clock", confirm=True)
+    assert r.ok and r.reply.startswith('Removed upgrade "Bigger clock" (waiting)') and len(u.jobs()) == 2
+
+
+def test_edit_upgrade_title_and_details(tmp_path):
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    r = a.edit_upgrade("3", title="Spotify (old try)", details="Superseded by Music Assistant")
+    assert r.ok and r.reply == 'Edited upgrade "Connect Spotify": changed the title from "Connect Spotify" to "Spotify (old try)" and details.'
+    j = json.loads((u.dir / f"{spotify['id']}.json").read_text())
+    assert j["title"] == "Spotify (old try)" and j["details"] == "Superseded by Music Assistant" and j["status"] == "failed"
+    assert a.edit_upgrade("Weather tile", details="Add a weather tile").reply.endswith("nothing changed.")
+    assert not a.edit_upgrade("Weather tile").ok
+    r = a.edit_upgrade("Bigger clock", details="Make it huge and red")    # its details are what gets built
+    assert not r.ok and "without your approval" in r.reply
+    assert json.loads((u.dir / f"{busy['id']}.json").read_text())["details"] == "Make it bigger"
+
+
+def test_delete_ignores_odd_ids(tmp_path):
+    u = Upgrades(tmp_path / "u" / "inner")
+    u.dir.mkdir(parents=True)
+    (tmp_path / "u" / "keep.json").write_text("{}")
+    u.delete("../keep")
+    assert (tmp_path / "u" / "keep.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_tools_from_chat(tmp_path):
+    from sterling.home import Room
+    names = [t["name"] for t in tools_for(Room())]
+    assert "remove_upgrade" in names and "edit_upgrade" in names
+    assert "remove_upgrade" not in [t["name"] for t in tools_for(Room(), upgrades=False)]
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    b = Brain(a, a.mem, a.s, client=object())
+    status = (await b._tool("upgrade_status", {})).reply
+    assert '3. "Connect Spotify" failed' in status
+    assert not (await b._tool("remove_upgrade", {"upgrade": "Bigger clock", "confirm": "yes"})).ok   # only a real true
+    b._from_george = False
+    assert not (await b._tool("remove_upgrade", {"upgrade": "3"})).ok and len(u.jobs()) == 3
+    assert not (await b._tool("edit_upgrade", {"upgrade": "3", "title": "x"})).ok
+    b._from_george = True
+    assert (await b._tool("remove_upgrade", {"upgrade": "3"})).ok and len(u.jobs()) == 2
+    assert (await b._tool("edit_upgrade", {"upgrade": "Weather tile", "title": "Weather"})).ok
+    assert u.jobs()[1]["title"] == "Weather"
+
+
 @pytest.mark.asyncio
 async def test_upgrades_only_proposed_from_georges_own_chat(tmp_path):
     from sterling.home import Room

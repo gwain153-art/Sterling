@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from .fastlane import NEEDS
 from .home import HomeError
+from .upgrades import ACTIVE, WORDS
 
 REMIND = ["Reminders", "Phone"]
 CAL = ["Calendar"]
@@ -560,6 +561,63 @@ class Actions:
                               {"kind": "upgrade", "title": title, "details": details[:8000]})
         return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there.",
                       ["Claude Code", "Phone"], changed=True)
+
+    def _find_upgrade(self, which: str) -> tuple[dict | None, str]:
+        """One upgrade entry by its number (newest first, as upgrade_status lists them) or its title."""
+        which = str(which or "").strip().strip('"').rstrip(".")
+        jobs = self.upgrades.jobs() if self.upgrades is not None else []
+        if not which:
+            return None, "Which upgrade? Give its number or title."
+        if which.isdigit():
+            n = int(which)
+            if not 1 <= n <= len(jobs):
+                return None, f"There's no upgrade {n}." + ("" if jobs else " The upgrade list is empty.")
+            return jobs[n - 1], ""
+        hits = [j for j in jobs if j.get("title", "").lower() == which.lower()] or \
+               [j for j in jobs if which.lower() in j.get("title", "").lower()]
+        if not hits:
+            return None, f"There's no upgrade matching '{which}'."
+        if len(hits) > 1:
+            return None, "More than one upgrade matches: " + "; ".join(f"\"{j.get('title', '')}\" {j['status']}" for j in hits) + ". Which one?"
+        return hits[0], ""
+
+    def remove_upgrade(self, which: str, confirm: bool = False) -> Result:
+        """Delete one entry from the upgrade list. One still in progress needs George's clear yes first."""
+        job, err = self._find_upgrade(which)
+        if job is None:
+            return fail(err)
+        title = job.get("title", "")
+        if job["status"] in ACTIVE and not confirm:
+            return fail(f"Upgrade \"{title}\" {WORDS[job['status']]}, so I haven't removed it. "
+                        "Ask George to confirm he wants it removed, then try again with confirm.")
+        self.upgrades.delete(job["id"])
+        note = " If Claude Code had already started on it, that run may still finish." if job["status"] in ACTIVE else ""
+        return Result(f"Removed upgrade \"{title}\" ({job['status']}) from the list.{note}", ["Claude Code"], changed=True)
+
+    def edit_upgrade(self, which: str, title: str | None = None, details: str | None = None) -> Result:
+        """Change a finished entry's title and/or details. Active ones are left alone: their details are what gets built."""
+        job, err = self._find_upgrade(which)
+        if job is None:
+            return fail(err)
+        old = job.get("title", "")
+        if job["status"] in ACTIVE:
+            return fail(f"Upgrade \"{old}\" {WORDS[job['status']]}, so I can't edit it: changing it would change what gets "
+                        "built without your approval. Remove it and propose it again instead.")
+        title = (title or "").strip().rstrip(".")[:120]
+        details = (details or "").strip()
+        if not title and not details:
+            return fail("Tell me the new title or details.")
+        changes = []
+        if title and title != old:
+            job["title"] = title
+            changes.append(f"title from \"{old}\" to \"{title}\"")
+        if details and details != job.get("details", ""):
+            job["details"] = details[:8000]
+            changes.append("details")
+        if not changes:
+            return Result(f"Upgrade \"{old}\" already says that; nothing changed.", ["Claude Code"])
+        self.upgrades.save(job)
+        return Result(f"Edited upgrade \"{old}\": changed the {' and '.join(changes)}.", ["Claude Code"], changed=True)
 
     def _log_change(self, action: dict, job_id: str) -> None:
         """data/change-requests.md is kept as a plain log of approved upgrades."""

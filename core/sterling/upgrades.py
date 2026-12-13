@@ -105,6 +105,19 @@ class Upgrades:
                 out.append(j)
         return sorted(out, key=lambda j: j.get("created", 0), reverse=True)
 
+    def numbered(self) -> str:
+        """Every entry, numbered newest first: the numbers remove_upgrade and edit_upgrade take."""
+        return "\n".join(f"{i}. \"{j.get('title', '')}\" {j['status']}" for i, j in enumerate(self.jobs(), 1))
+
+    def save(self, job: dict) -> None:
+        write_json(self.dir / f"{job['id']}.json", job)
+
+    def delete(self, job_id: str) -> None:
+        if not re.fullmatch(r"[\w-]+", job_id or ""):
+            return
+        for suffix in (".json", ".log"):
+            (self.dir / f"{job_id}{suffix}").unlink(missing_ok=True)
+
     def list(self, limit: int = 8) -> list[dict]:
         return [{"id": j["id"], "title": j.get("title", ""), "status": j["status"],
                  "summary": j.get("summary") or j.get("reason") or "", "when": ago(j.get("updated"))}
