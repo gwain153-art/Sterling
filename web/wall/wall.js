@@ -47,6 +47,17 @@ const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", de
   failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
 const BUSY = new Set(["queued", "running", "testing", "deploying", "waiting"]), BAD = new Set(["failed", "rolled_back", "blocked"]);
 
+// Approvals: the same requests as the phone's Inbox, approved or rejected right here on the wall.
+let approvals = [];
+function renderApprovals() {
+  $("apprList").innerHTML = approvals.length ? approvals.map((a) => `<div class="aitem"><b>${esc(a.title)}</b>${a.detail ? `<p>${esc(a.detail)}</p>` : ""}`
+    + `<div class="aacts"><button class="yes" data-a="${a.id}" data-ok="1">Approve</button><button data-a="${a.id}" data-ok="0">Reject</button></div></div>`).join("")
+    : `<div class="none">Nothing waiting.</div>`;
+}
+const sheetOpen = () => !$("apprSheet").hidden;
+function openApprovals() { renderApprovals(); $("apprSheet").hidden = false; }
+function closeApprovals() { $("apprSheet").hidden = true; }
+
 let capTimer;
 function caption(said, reply, ms, live = false) {
   clearTimeout(capTimer);
@@ -116,6 +127,8 @@ function render(s) {
     const cls = BUSY.has(u.status) ? "busy" : BAD.has(u.status) ? "bad" : u.status === "done" ? "done" : "";
     return `<div class="up ${cls}"><b>${esc(u.title)}</b><small><i>${esc(UP_STATUS[u.status] || u.status)}</i>${u.when ? ` · ${esc(u.when)}` : ""}</small></div>`;
   }).join("");
+  approvals = s.approvals;
+  renderApprovals();
   $("appr").hidden = !s.approvals.length;
   $("apprN").textContent = s.approvals.length;
   stage.classList.toggle("night", !!s.night);
@@ -177,6 +190,16 @@ $("devs").addEventListener("click", (e) => {
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d, e.target)});
 });
+$("appr").addEventListener("click", openApprovals);
+$("apprClose").addEventListener("click", closeApprovals);
+$("apprSheet").addEventListener("click", (e) => {
+  if (e.target === $("apprSheet")) return closeApprovals();
+  const b = e.target.closest("button[data-a]");
+  if (!b) return;
+  b.closest(".aacts").querySelectorAll("button").forEach((x) => { x.disabled = true; });
+  link.send({t: "approve", id: Number(b.dataset.a), ok: b.dataset.ok === "1"});
+  if (approvals.length <= 1) setTimeout(closeApprovals, 400);  // that was the last one
+});
 $("w-next").addEventListener("click", () => link.send({t: "say", text: "what's next"}));
 
 // Pointer: hidden until the mouse moves, hidden again after a few idle seconds.
@@ -219,6 +242,7 @@ askIn.addEventListener("input", askIdle);
 
 addEventListener("keydown", (e) => {
   wake(); active();
+  if (sheetOpen()) { if (e.key === "Escape") closeApprovals(); return; }
   if (e.key === "Escape") { closeAsk(); return; }
   if (!ask.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key.length === 1 && e.key !== " ") {

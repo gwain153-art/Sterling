@@ -33,7 +33,7 @@ body.pointer .tile{cursor:pointer}
 .link.off{color:var(--red)}.link.off::before{background:var(--red);box-shadow:0 0 8px var(--red)}
 @keyframes beat{0%,100%{opacity:1}50%{opacity:.35}}
 .ver{opacity:.45;letter-spacing:.1em}
-.pill{color:var(--ink);border:1px solid var(--ice2);padding:6px 10px;letter-spacing:.14em}
+.pill{font:inherit;color:var(--ink);background:rgba(111,227,255,.08);border:1px solid var(--ice2);padding:6px 10px;letter-spacing:.14em;cursor:pointer;animation:beat 2s infinite}
 .pill b{color:var(--ice);font-weight:500}
 .badge{position:absolute;left:50%;transform:translateX(-50%);color:var(--ice);border:1px solid var(--dim);padding:6px 12px;text-transform:uppercase}
 
@@ -58,6 +58,19 @@ body.pointer .tile{cursor:pointer}
 .wx{font:400 15px/1 var(--mono);letter-spacing:.12em;color:var(--ink);margin-top:12px;opacity:.85}
 .wx::before{content:"◇ ";color:var(--ice)}
 .rems{display:flex;flex-direction:column;gap:10px}
+/* approvals, opened from the header pill: one card per request, approve or reject on the spot */
+.sheet{position:absolute;inset:0;z-index:20;background:rgba(0,6,9,.78);backdrop-filter:blur(4px);display:grid;place-items:center}
+.sheet>.panel{width:760px;max-height:720px;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent;padding:26px 30px;background:linear-gradient(180deg,#071519,#030809)}
+.alist{display:flex;flex-direction:column;gap:16px}
+.aitem{border-left:2px solid var(--ice);padding:4px 0 4px 16px}
+.aitem b{display:block;font-size:28px;font-weight:500;line-height:1.15}
+.aitem p{font:400 15px/1.45 var(--mono);color:var(--mute);margin:8px 0 0;white-space:pre-wrap;max-height:220px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent}
+.aacts{display:flex;gap:12px;margin-top:14px}
+.aacts button,.shut{font:500 14px var(--mono);letter-spacing:.2em;text-transform:uppercase;height:52px;padding:0 26px;cursor:pointer;color:var(--ice);background:rgba(111,227,255,.05);border:1px solid var(--ice2)}
+.aacts .yes{background:var(--ice);color:#00141a;border-color:var(--ice)}
+.aacts button:disabled{opacity:.4}
+.shut{width:100%;margin-top:22px}
+.alist .none{font:400 14px var(--mono);color:var(--mute);letter-spacing:.16em}
 /* upgrades Sterling is building on itself: title, status, how long ago */
 .ups{display:flex;flex-direction:column;gap:12px}
 .up{padding-left:14px;border-left:2px solid var(--dim)}

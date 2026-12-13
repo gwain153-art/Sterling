@@ -456,7 +456,7 @@ def live_ok() -> str:
         return f"~/sterling is on branch '{branch}', not main"
     dirty = git("status", "--porcelain", "--untracked-files=normal", check=False)
     if dirty:
-        return "~/sterling has uncommitted changes: " + ", ".join(l[3:] for l in dirty.splitlines()[:6])
+        return "~/sterling has uncommitted changes: " + ", ".join(l.split(None, 1)[-1] for l in dirty.splitlines()[:6])  # git() strips the first line's leading space
     return ""
 
 
