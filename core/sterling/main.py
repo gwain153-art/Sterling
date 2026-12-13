@@ -66,6 +66,8 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
         if not s.pin or hmac.compare_digest(token or "", s.pin):
             return True
         host = socket.client.host if socket.client else None
+        if host and host.startswith("::ffff:"):  # IPv4 arriving on the IPv6 socket, e.g. ::ffff:127.0.0.1
+            host = host[7:]
         proxied = any(h in socket.headers for h in PROXY_HEADERS)
         return device in ("wall", "voice") and host in LOCAL and not proxied
 

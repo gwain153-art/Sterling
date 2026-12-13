@@ -51,3 +51,11 @@ def test_a_failing_request_gets_a_reply_and_keeps_the_connection():
         assert reply["text"].startswith("Sorry") and reply["speak"] is True
         assert ws.receive_json() == {"t": "mode", "mode": "idle"}
         ws.send_json({"t": "say", "text": "fine"})  # still connected
+
+def test_wall_on_the_box_gets_in_over_ipv4_mapped_ipv6():
+    """Sterling listens on "::", so the box's own wall arrives as ::ffff:127.0.0.1. Still the box, no PIN needed."""
+    app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
+    with TestClient(app, client=("::ffff:127.0.0.1", 50000)).websocket_connect("/ws?device=wall") as ws:
+        assert ws.receive_json() == {"t": "auth", "ok": True}
+    with TestClient(app, client=("::ffff:192.168.1.20", 50000)).websocket_connect("/ws?device=wall") as ws:
+        assert ws.receive_json() == {"t": "auth", "ok": False}
