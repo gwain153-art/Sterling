@@ -31,6 +31,8 @@ services:
     volumes:
       - /dev/snd:/dev/snd       # sound devices, kept live so unplugging and replugging the Jabra works
       - /proc/asound:/host/asound:ro   # the card list (Docker hides /proc/asound), to find the Jabra by name
+      - ./soundbar/asound.conf:/etc/asound.conf:ro   # the soundbar mixer, for VOICE_OUT=soundbar
+    ipc: host                   # shares the soundbar mixer with the soundbar player
     device_cgroup_rules:
       - "c 116:* rmw"           # ALSA devices
     group_add:
@@ -39,6 +41,23 @@ services:
       - TZ=Europe/London
     depends_on:
       - sterling
+    restart: unless-stopped
+
+  soundbar:
+    # The soundbar on the line-out jack, as a Music Assistant player (squeezelite).
+    build: ./soundbar
+    container_name: sterling-soundbar
+    network_mode: host          # Music Assistant at localhost
+    ipc: host                   # shares the soundbar mixer with Sterling's voice
+    volumes:
+      - /dev/snd:/dev/snd
+      - ./soundbar/asound.conf:/etc/asound.conf:ro
+    device_cgroup_rules:
+      - "c 116:* rmw"           # ALSA devices
+    group_add:
+      - audio
+    environment:
+      - TZ=Europe/London
     restart: unless-stopped
 
   music-assistant:

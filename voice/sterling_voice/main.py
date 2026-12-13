@@ -208,6 +208,9 @@ def main() -> None:
     from .engines import Hearing, Voice, Wake
 
     card = os.getenv("VOICE_CARD", "Jabra")
+    # Where Sterling speaks: the speakerphone itself, or an ALSA device such as "soundbar". The speakerphone's
+    # echo cancelling can't hear another speaker, so the mic stays deaf a little longer after speech then.
+    out = os.getenv("VOICE_OUT", "").strip() or None
     core = os.getenv("VOICE_CORE", "ws://127.0.0.1:8000/ws")
     # On the box itself core lets the voice service in without the PIN (and a token in the URL would be logged).
     q = {"device": "voice"} | ({"token": os.environ["VOICE_TOKEN"]} if os.getenv("VOICE_TOKEN") else {})
@@ -216,7 +219,7 @@ def main() -> None:
     wake, hearing, voice = Wake(), Hearing(), Voice()
     log.info("models loaded in %.0f s", time.monotonic() - t)
     vad = webrtcvad.Vad(int(os.getenv("VOICE_VAD", "3")))
-    svc = Service(Mic(card), Speaker(card), wake, hearing, voice, lambda f: vad.is_speech(f, 16000), url)
+    svc = Service(Mic(card, tail=0.8 if out else 0.35), Speaker(card, out), wake, hearing, voice, lambda f: vad.is_speech(f, 16000), url)
     voice.say("Ready.")  # warm up so the first real reply isn't slow
     threading.Thread(target=svc.listen_forever, name="listen", daemon=True).start()
     asyncio.run(svc.connect_forever())

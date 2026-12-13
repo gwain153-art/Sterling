@@ -52,15 +52,16 @@ class Mic:
     """Reads the microphone on a thread into a queue of 30 ms frames (16-bit mono bytes).
     While muted (Sterling is talking) frames are thrown away, so it never hears itself."""
 
-    def __init__(self, card: str):
-        self.card = card
+    def __init__(self, card: str, tail: float = 0.35):
+        self.card, self.tail = card, tail
         self.frames: queue.Queue[bytes] = queue.Queue(maxsize=400)
         self.muted_until = 0.0
         self._stop = False
         threading.Thread(target=self._run, name="mic", daemon=True).start()
 
-    def mute(self, on: bool, tail: float = 0.35) -> None:
-        self.muted_until = float("inf") if on else time.monotonic() + tail
+    def mute(self, on: bool) -> None:
+        """`tail`: how long to stay deaf after speech ends, for the echo to die away."""
+        self.muted_until = float("inf") if on else time.monotonic() + self.tail
 
     def _run(self) -> None:
         while not self._stop:
@@ -123,19 +124,23 @@ class Ring:
 
 
 class Speaker:
-    """Plays 16-bit mono PCM through the speakerphone. One sound at a time."""
+    """Plays 16-bit mono PCM through the speakerphone, or through `device` (an ALSA device name such as
+    "soundbar", from /etc/asound.conf) when one is given. One sound at a time."""
 
-    def __init__(self, card: str):
-        self.card = card
+    def __init__(self, card: str, device: str | None = None):
+        self.card, self.device = card, device
         self.lock = threading.Lock()
 
     def play(self, pcm: np.ndarray, rate: int) -> None:
-        idx = find_card(self.card)
-        if idx is None:
+        if self.device:
+            dev = self.device
+        elif (idx := find_card(self.card)) is not None:
+            dev = f"plughw:{idx},0"
+        else:
             log.warning("no sound card matching %r; can't speak", self.card)
             return
         data = (np.clip(pcm, -1.0, 1.0) * 32767).astype("<i2").tobytes() if pcm.dtype != np.int16 else pcm.tobytes()
-        cmd = ["aplay", "-q", "-D", f"plughw:{idx},0", "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "raw"]
+        cmd = ["aplay", "-q", "-D", dev, "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "raw"]
         r = subprocess.run(cmd, input=data, capture_output=True)
         if r.returncode:
             log.warning("aplay failed: %s", r.stderr.decode(errors="replace").strip())
