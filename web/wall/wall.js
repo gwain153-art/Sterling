@@ -43,6 +43,10 @@ function setState(m, text, red = false) {
   $("state").classList.toggle("alert", red);
 }
 
+const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
+  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
+const BUSY = new Set(["queued", "running", "testing", "deploying", "waiting"]), BAD = new Set(["failed", "rolled_back", "blocked"]);
+
 let capTimer;
 function caption(said, reply, ms, live = false) {
   clearTimeout(capTimer);
@@ -106,6 +110,12 @@ function render(s) {
   $("rems").innerHTML = s.reminders.length
     ? s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join("")
     : `<div class="none">None</div>`;
+  const ups = (s.upgrades || []).slice(0, 3);
+  $("w-up").hidden = !ups.length;
+  $("ups").innerHTML = ups.map((u) => {
+    const cls = BUSY.has(u.status) ? "busy" : BAD.has(u.status) ? "bad" : u.status === "done" ? "done" : "";
+    return `<div class="up ${cls}"><b>${esc(u.title)}</b><small><i>${esc(UP_STATUS[u.status] || u.status)}</i>${u.when ? ` · ${esc(u.when)}` : ""}</small></div>`;
+  }).join("");
   $("appr").hidden = !s.approvals.length;
   $("apprN").textContent = s.approvals.length;
   stage.classList.toggle("night", !!s.night);
