@@ -369,6 +369,27 @@ def run_tests(src: Path, image: str, log=None, args: list[str] | None = None) ->
     return r.returncode == 0, out, count
 
 
+def voice_test_image(job_id: str) -> str:
+    return f"sterling-upgrade-voicetest:{job_id.lower()}"
+
+
+def run_voice_tests(src: Path, image: str, log=None) -> tuple[bool, str]:
+    """The voice service's tests, the same way: an image built from the LIVE voice/ (its packages and models),
+    with the upgrade's voice code mounted read-only over /app, no network."""
+    r = run(["docker", "build", "--target", "test", "-t", image, str(REPO / "voice")], timeout=TEST_TIMEOUT)
+    if r.returncode != 0:
+        if log:
+            log((r.stdout + r.stderr)[-3000:])
+        raise Failed("couldn't build the voice test image from the live code")
+    r = run(["docker", "run", "--rm", "--network", "none", "--memory", "2g", "--pids-limit", "256",
+             "-v", f"{src / 'voice'}:/app:ro", "-w", "/app", image,
+             "python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], timeout=TEST_TIMEOUT)
+    out = (r.stdout + r.stderr)[-6000:]
+    if log:
+        log(f"voice tests: exit {r.returncode}\n{out[-2500:]}")
+    return r.returncode == 0, out
+
+
 def mcp_tests(wt: str, job_id: str) -> None:
     """A minimal MCP server (stdio, JSON-RPC) with one tool: run_tests. This is the only way the
     headless Claude Code can run anything, and it runs inside Docker with no network."""
@@ -412,9 +433,24 @@ def mcp_tests(wt: str, job_id: str) -> None:
 
 
 # ---------------------------------------------------------------- deploy
-def compose(log, version: str) -> bool:
+def services_for(files: list[str]) -> list[str]:
+    """The containers an upgrade has to rebuild: always the core (it serves the web pages too), plus the voice
+    service or the soundbar when their code changed. (Only rebuilding the core left voice changes not live.)"""
+    out = ["sterling"]
+    if any(f.startswith("voice/") for f in files):
+        out.append("voice")
+    if any(f.startswith("soundbar/") for f in files):
+        out.append("soundbar")
+    return out
+
+
+def changed_between(a: str, b: str) -> list[str]:
+    return [f for f in git("diff", "--name-only", "--no-renames", a, b, check=False).splitlines() if f]
+
+
+def compose(log, version: str, services: list[str] | tuple[str, ...] = ("sterling",)) -> bool:
     env = dict(os.environ, STERLING_VERSION=version)  # shown by /api/health, so we know the new build is up
-    r = run(["docker", "compose", *COMPOSE_ARGS, "up", "-d", "--build", "sterling"], log=log, cwd=REPO, timeout=900, env=env)
+    r = run(["docker", "compose", *COMPOSE_ARGS, "up", "-d", "--build", *services], log=log, cwd=REPO, timeout=900, env=env)
     return r.returncode == 0
 
 
@@ -512,6 +548,13 @@ def process(data: dict) -> None:
             raise Failed("the tests failed: " + " | ".join(tail)[:400])
         if count < base_count:
             raise Failed(f"it removed tests ({base_count} before, {count} after)")
+        services = services_for(files)
+        if "voice" in services:
+            images.append(voice_test_image(job.id))
+            ok, out = run_voice_tests(Path(wt), images[-1], log=job.log)
+            if not ok:
+                tail = [l for l in out.splitlines() if l.strip()][-3:]
+                raise Failed("the voice tests failed: " + " | ".join(tail)[:400])
         msg = (f"Upgrade: {job.d.get('title', '')}\n\n{summary[:1500]}\n\n"
                f"Approved by George in Sterling's inbox (job {job.id}). Built headless by Claude Code; {count} tests passed.")
         git("commit", "-q", "--no-verify", "-m", msg, cwd=wt, log=job.log)
@@ -525,7 +568,7 @@ def process(data: dict) -> None:
         r = run(["git", "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", branch], log=job.log, cwd=REPO)
         if r.returncode != 0 or git("rev-parse", "HEAD") != new:
             raise Failed("main moved on while this was being built, so nothing was deployed; ask again")
-        if compose(job.log, new[:7]) and health(job.log, new[:7]):
+        if compose(job.log, new[:7], services) and health(job.log, new[:7]):
             note = push(job.log)
             git("branch", "-D", branch, check=False)
             plain = summary.replace("\n", " ").strip()
@@ -534,7 +577,7 @@ def process(data: dict) -> None:
         else:
             job.log(f"rolling back to {old[:7]}")
             git("reset", "--hard", old, log=job.log)
-            compose(job.log, old[:7])
+            compose(job.log, old[:7], services)
             back = health(job.log, old[:7])
             job.set("rolled_back", files=files,
                     reason="The new version didn't come up healthy, so I put the old one back"
@@ -569,8 +612,9 @@ def recover() -> None:
             if new and git("rev-parse", "HEAD", check=False) == new and health(job.log, new[:7]):
                 job.set("done", summary=(d.get("summary") or "Deployed.") + " " + push(job.log))
             elif base:
+                services = services_for(changed_between(base, new)) if new else ["sterling"]
                 git("reset", "--hard", base, log=job.log, check=False)
-                compose(job.log, base[:7])
+                compose(job.log, base[:7], services)
                 job.set("rolled_back", reason="the upgrader was restarted while deploying, so I put the old version back")
             else:
                 job.set("failed", reason="the upgrader was restarted while deploying")
