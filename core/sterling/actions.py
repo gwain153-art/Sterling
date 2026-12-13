@@ -93,6 +93,18 @@ def fmt_cal(e: dict) -> str:
     return f"{when}: {e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
 
 
+def music_failure(err: str) -> str:
+    """What to tell George when the music didn't do what he asked. Home Assistant itself was fine: the music side
+    (Music Assistant, Spotify) is what fails, so say that rather than blaming Home Assistant."""
+    if "Timeout" in err or "Connect" in err:
+        return ("The music didn't respond in time. Spotify is usually stuck on an old stream (it allows one at a time); "
+                "restarting Music Assistant clears it.")
+    if "-> 5" in err or "-> 4" in err:
+        return ("Music Assistant couldn't do that: it couldn't find it, or Spotify is busy or still reconnecting. "
+                "Try again in a minute.")
+    return "I couldn't reach the music for that."
+
+
 def last_sent(action: str, ts: float, now: float) -> str:
     """E.g. "Last sent: pause, 5 min ago"."""
     mins = int((now - ts) // 60)
@@ -171,14 +183,14 @@ class Actions:
             return [d], None
         return (devs if default_all else devs[:1]), None
 
-    async def _do(self, calls, route, ok: str) -> Result:
+    async def _do(self, calls, route, ok: str, music: bool = False) -> Result:
         try:
             for c in calls:
                 await c
-        except HomeError:
+        except HomeError as e:
             for c in calls:
                 c.close()  # don't leave unawaited coroutines behind
-            return fail("I couldn't reach Home Assistant for that.", route)
+            return fail(music_failure(str(e)) if music else "I couldn't reach Home Assistant for that.", route)
         return Result(ok, route, changed=True)
 
     async def lights(self, on: bool, brightness: int | None = None, target: str | None = None,
@@ -272,7 +284,7 @@ class Actions:
         n = names(devs)
         replies = {"play": f"Playing on {n}.", "pause": f"Paused {n}.", "next": f"Skipped on {n}.", "previous": f"Going back on {n}.",
                    "volume_up": f"Volume up on {n}.", "volume_down": f"Volume down on {n}."}
-        r = await self._do([self.home.music(d.id, action) for d in devs], [HA] + [d.name for d in devs], replies[action])
+        r = await self._do([self.home.music(d.id, action) for d in devs], [HA] + [d.name for d in devs], replies[action], music=True)
         if r.ok:
             for d in devs:
                 self.last_music[d.id] = (action, time.time())
@@ -307,7 +319,7 @@ class Actions:
                 media_id, kind = mine["uri"], "playlist"
                 msg = msg.replace(query, mine["name"], 1)
         call = self.home.play_music(d.id, media_id, kind, radio, enqueue) if enqueue != "replace" else self.home.play_music(d.id, media_id, kind, radio)
-        r = await self._do([call], [HA, d.name], msg)
+        r = await self._do([call], [HA, d.name], msg, music=True)
         if r.ok and enqueue == "replace":
             self.last_music[d.id] = ("play", time.time())
         return r
@@ -422,7 +434,7 @@ class Actions:
         if err:
             return err
         d = next((x for x in self.room.of("media") if x.playing and not target), devs[0])
-        r = await self._do([self.home.set_volume(d.id, percent)], [HA, d.name], f"{d.name} volume {percent}%.")
+        r = await self._do([self.home.set_volume(d.id, percent)], [HA, d.name], f"{d.name} volume {percent}%.", music=True)
         if r.ok:
             self.last_music[d.id] = (f"volume {percent}%", time.time())
             d.volume = percent  # shown straight away; Home Assistant reports it a few seconds later

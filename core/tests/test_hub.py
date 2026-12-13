@@ -443,3 +443,10 @@ async def test_a_tap_that_fails_says_so_on_that_screen():
     m = phone.ws.of("msg")[-1]
     assert m["role"] == "sterling" and m["speak"] is False and "couldn't" in m["text"]
     assert hub.mem.recent(5) == []
+
+
+def test_music_failures_dont_blame_home_assistant():
+    from sterling.actions import music_failure
+    assert "stuck on an old stream" in music_failure("media_player.media_play: ReadTimeout")
+    assert "Spotify is busy or still reconnecting" in music_failure("music_assistant.play_media -> 500 Internal")
+    assert "Home Assistant" not in music_failure("ReadTimeout") + music_failure("-> 500") + music_failure("down")
