@@ -14,6 +14,7 @@ import asyncio
 import datetime as dt
 import itertools
 import logging
+import time
 from dataclasses import dataclass, field
 
 from fastapi import WebSocket
@@ -22,6 +23,8 @@ from . import fastlane
 from .actions import Actions, Result, fmt_due, fmt_time
 from .brain import Brain, tools_for
 from .ideas import Ideas
+from .memorypass import MemoryPass
+from .privacy import looks_secret
 from .suggest import suggestions
 from .upgrades import FINISHED, Upgrades
 
@@ -70,6 +73,7 @@ class Hub:
         self._upgrades_seen: list | None = None
         self._labels_seen: dict = {}
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
+        self.memory_pass = MemoryPass(memory, self.brain, settings)
         self._tasks: set = set()
 
     # ---------- sending ----------
@@ -126,7 +130,9 @@ class Hub:
     def nodes(self) -> dict:
         """What the orb draws: only things that are really there."""
         room = self.home.room
-        tools = ["Claude", "Reminders", "Claude Code"]
+        tools = ["Claude", "Reminders", "Memory", "Claude Code"]
+        if self.s.web_search and self.brain.available:
+            tools.append("Web search")
         if room.online and room.devices:
             tools.append("Home Assistant")
         if room.calendar:
@@ -155,6 +161,34 @@ class Hub:
         if c.kind == "phone":
             await self._send(c, {"t": "history", "messages": [
                 {"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in self.mem.recent(40)]})
+            await self._send(c, self.memory_state())
+
+    # ---------- long-term memory (phone's Memory screen) ----------
+    def memory_state(self) -> dict:
+        return {"t": "memory", "facts": self.mem.facts(), "rules": self.mem.rules()}
+
+    async def push_memory(self) -> None:
+        await self.to("phone", self.memory_state())
+
+    async def edit_memory(self, c: Client, msg: dict) -> None:
+        """George adds, edits or deletes a fact or rule on his phone."""
+        op, kind = msg.get("op"), msg.get("kind")
+        table = {"fact": "facts", "rule": "rules"}.get(kind)
+        text = " ".join(str(msg.get("text", "")).split())[:400]
+        if table is None or op not in ("add", "edit", "delete"):
+            return
+        if op in ("add", "edit") and not text:
+            return
+        if op in ("add", "edit") and looks_secret(text):
+            await self._send(c, {"t": "toast", "text": "Not saved: passwords, numbers and codes are never stored."})
+            return
+        if op == "add":
+            self.mem.add_fact(text, str(msg.get("topic") or "other"), source="phone") if kind == "fact" else self.mem.add_rule(text, source="phone")
+        elif op == "edit":
+            self.mem.update_item(table, int(msg.get("id", 0)), text)
+        else:
+            self.mem.delete_item(table, int(msg.get("id", 0)))
+        await self.push_memory()
 
     def drop(self, c: Client) -> None:
         if c in self.clients:
@@ -195,6 +229,8 @@ class Hub:
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
+        elif kind == "mem" and c.kind == "phone":  # memory is George's, edited on his phone only
+            await self.edit_memory(c, msg)
 
     async def device(self, c: Client, eid: str, action: str) -> None:
         """A tile tap on the phone or the wall. Acts on exactly that device, if it is still connected."""
@@ -246,7 +282,8 @@ class Hub:
                 for x in audience:
                     await self._send(x, {"t": "mode", "mode": "thinking"})
                 # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
-                result = await self.brain.respond(text, from_george=c.kind != "voice")
+                result = await self.brain.respond(text, from_george=c.kind != "voice", device=c.kind,
+                                                  on_text=self._streamer(c, text, room, mirror))
             elif missing := self.actions.not_connected(intent.name):
                 result = Result(missing, [], ok=False, kind="error")
                 if not private:  # private chats stay out of the inbox list too
@@ -275,7 +312,22 @@ class Hub:
                 await self.to("wall", {"t": "music", "text": music_caption(intent.args["action"], result.route[1:])})
             for x in audience:
                 await self._send(x, {"t": "mode", "mode": "idle"})
+        if "Memory" in result.route:
+            await self.push_memory()
         await self.push_state()
+
+    def _streamer(self, c: Client, q: str, room: list[Client], mirror: bool):
+        """Sends each piece of Claude's reply as it's written: to the device that asked (and the walls showing
+        a spoken question), and as the growing answer on the wall's phone card when a phone chat is mirrored."""
+        state = {"text": "", "sent": 0.0}
+        async def on_text(piece: str) -> None:
+            state["text"] += piece
+            for x in [c] + room:
+                await self._send(x, {"t": "delta", "text": piece})
+            if mirror and time.monotonic() - state["sent"] > 0.3:
+                state["sent"] = time.monotonic()
+                await self.to("wall", {"t": "convo", "from": "phone", "q": q, "a": state["text"].strip() + " …"})
+        return on_text
 
     async def run(self, intent: fastlane.Intent, target: str | None = None) -> Result:
         a, n = intent.args, intent.name
@@ -373,6 +425,13 @@ class Hub:
 
         if await self.check_upgrades():
             changed = True
+
+        if self.memory_pass.due():
+            async def remember():
+                out = await self.memory_pass.run()
+                if out.get("facts") or out.get("rules"):
+                    await self.push_memory()
+            self._background(remember())
 
         auto = is_night(dt.datetime.now(), self.s.night_start, self.s.night_end)
         if self._night_last is not None and auto != self._night_last:

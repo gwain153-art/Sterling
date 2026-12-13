@@ -30,8 +30,15 @@ class Settings:
     media_entity: str
     calendar_entity: str
     notify_service: str
+    presence_entity: str
+    weather_entity: str
     anthropic_key: str
     model: str
+    effort: str
+    background_model: str
+    web_search: bool
+    proactive_per_hour: int
+    ideas_auto: bool
     monthly_token_cap: int
     pin: str
     alert_min_temp: float
@@ -59,8 +66,19 @@ def load_settings() -> Settings:
         media_entity=os.getenv("MEDIA_ENTITY", "").strip(),
         calendar_entity=os.getenv("CALENDAR_ENTITY", ""),
         notify_service=os.getenv("NOTIFY_SERVICE", ""),
+        # Optional: George's home/away (person.* or device_tracker.* from the HA iPhone app); found by itself if empty.
+        presence_entity=os.getenv("PRESENCE_ENTITY", "").strip(),
+        weather_entity=os.getenv("WEATHER_ENTITY", "").strip(),
         anthropic_key=os.getenv("ANTHROPIC_API_KEY", ""),
         model=os.getenv("STERLING_MODEL", "claude-sonnet-5-5"),
+        # How hard Sterling thinks before answering in chat: low, medium or high.
+        effort=os.getenv("STERLING_EFFORT", "medium").strip() or "medium",
+        # The model for background work (filing facts, summaries, heads-ups). Empty: the same as STERLING_MODEL.
+        background_model=os.getenv("STERLING_BACKGROUND_MODEL", "").strip() or os.getenv("STERLING_MODEL", "claude-sonnet-5-5"),
+        web_search=os.getenv("WEB_SEARCH", "on").strip().lower() not in ("off", "0", "no", "false"),
+        proactive_per_hour=_int("PROACTIVE_PER_HOUR", 3),
+        # Upgrade ideas only when George taps "New ideas" (off: never suggested by themselves).
+        ideas_auto=os.getenv("IDEAS_AUTO", "off").strip().lower() in ("on", "1", "yes", "true"),
         monthly_token_cap=_int("MONTHLY_TOKEN_CAP", 3_000_000),
         pin=os.getenv("STERLING_PIN", ""),
         alert_min_temp=_float("ALERT_MIN_TEMP", 15.0),

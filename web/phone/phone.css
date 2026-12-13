@@ -55,7 +55,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 
 /* chat */
 .chat{flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 16px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
-.msg{max-width:85%;padding:9px 13px;border-radius:16px;font-size:15px;overflow-wrap:anywhere}
+.msg{max-width:85%;padding:9px 13px;border-radius:16px;font-size:15px;overflow-wrap:anywhere;white-space:pre-line}
 .me{align-self:flex-end;background:var(--ink);color:#000;border-bottom-right-radius:4px}
 .st{align-self:flex-start;background:var(--panel);border-bottom-left-radius:4px}
 .priv{opacity:.75}
@@ -132,3 +132,13 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .idea details{margin-top:6px}
 .idea summary{font-size:13px;color:var(--mute);cursor:pointer}
 .idea .sum{white-space:pre-wrap}
+
+/* memory */
+.hint{font-size:13px;color:var(--mute);margin:0 0 4px;line-height:1.4}
+.item.mem .t{font-size:15px;color:var(--ink);display:block;white-space:pre-wrap}
+.item.mem small{font-size:12px;color:var(--mute)}
+.item.mem textarea{width:100%;min-height:64px;background:#0b0b0b;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit;font-size:15px}
+.addmem{display:flex;gap:8px;margin:4px 0 8px}
+.addmem input{flex:1;height:44px;border-radius:12px;background:var(--panel);border:1px solid var(--line);color:var(--ink);padding:0 12px;font:inherit;font-size:15px;min-width:0}
+.addmem button{height:44px;border-radius:12px;background:#1d1d1d;padding:0 14px;font-size:15px}
+.msg.live::after{content:"▍";opacity:.5;margin-left:1px}

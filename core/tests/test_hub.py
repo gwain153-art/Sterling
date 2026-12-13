@@ -329,7 +329,7 @@ async def test_snapshot_lists_only_connected_things():
     hub.home.room.devices = []; hub.home.room.calendar = False
     snap = hub.snapshot()
     assert snap["room"]["devices"] == []
-    assert snap["nodes"]["tools"] == ["Claude", "Reminders", "Claude Code"]
+    assert snap["nodes"]["tools"] == ["Claude", "Reminders", "Memory", "Claude Code"]
     assert [d["name"] for d in snap["nodes"]["devices"]] == ["Phone", "Wall screen"]
     assert "names" not in snap
 
@@ -415,7 +415,7 @@ async def test_voice_never_proposes_upgrades():
     seen = []
     class Brain:
         available = True
-        async def respond(self, text, from_george=True):
+        async def respond(self, text, from_george=True, **kw):
             seen.append(from_george)
             from sterling.actions import Result
             return Result("Certainly.", ["Claude"])

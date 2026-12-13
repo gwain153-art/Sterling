@@ -20,6 +20,7 @@
   <header class="top">
     <button class="icon back" id="back" aria-label="Back to home"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="brand"><b>Sterling</b><span class="status"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span></div>
+    <button class="icon" id="memBtn" aria-label="Memory"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 00-5.6-1.5A3 3 0 004 8a3 3 0 00.5 5.5A3.5 3.5 0 008 19a3 3 0 004 1z"/><path d="M12 5a3 3 0 015.6-1.5A3 3 0 0120 8a3 3 0 01-.5 5.5A3.5 3.5 0 0116 19a3 3 0 01-4 1z"/><path d="M12 5v15"/></svg></button>
     <button class="icon" id="inboxBtn" aria-label="Inbox"><svg viewBox="0 0 24 24"><path d="M4 13l2.5-8h11L20 13v6H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg><span class="badge" id="badge" hidden></span></button>
   </header>
 
@@ -51,6 +52,16 @@
   <div class="seg" id="night" role="group" aria-label="Night mode"><button data-v="auto">Auto</button><button data-v="on">Night</button><button data-v="off">Day</button></div>
   <button class="close" id="closeInbox">Close</button>
   <p class="ver" id="ver"></p>
+</div></div>
+
+<div class="sheet-bg" id="memory"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="memT">
+  <h2 id="memT">Memory</h2>
+  <p class="hint">What Sterling knows about you. It reads all of this before every answer, and your rules override its defaults. Tap Edit or Delete to change anything.</p>
+  <h3>Your rules</h3><div id="rules"></div>
+  <form class="addmem" id="addRule" autocomplete="off"><input placeholder="Add a rule, e.g. Don't mention the weather unless I ask" aria-label="New rule"><button>Add</button></form>
+  <h3>Facts about you</h3><div id="facts"></div>
+  <form class="addmem" id="addFact" autocomplete="off"><input placeholder="Add a fact, e.g. I start work at 9" aria-label="New fact"><button>Add</button></form>
+  <button class="close" id="closeMemory">Close</button>
 </div></div>
 
 <div class="pair" id="pair" hidden><form class="pairbox" id="pairForm">

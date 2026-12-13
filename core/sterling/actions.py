@@ -71,6 +71,18 @@ def fmt_event(room) -> str:
     return f"{room.next_event}, {label}." if label else f"{room.next_event}."
 
 
+def fmt_cal(e: dict) -> str:
+    """One calendar event for Claude, e.g. "Mon 14 Dec 09:00-10:00: Dentist"."""
+    try:
+        t = dt.datetime.fromisoformat(e["start"])
+        when = t.strftime("%a %d %b") + ("" if e.get("all_day") else t.astimezone().strftime(" %H:%M"))
+        if e.get("end") and not e.get("all_day"):
+            when += dt.datetime.fromisoformat(e["end"]).astimezone().strftime("-%H:%M")
+    except (ValueError, KeyError):
+        when = e.get("start", "")
+    return f"{when}: {e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
+
+
 def last_sent(action: str, ts: float, now: float) -> str:
     """E.g. "Last sent: pause, 5 min ago"."""
     mins = int((now - ts) // 60)
@@ -234,6 +246,35 @@ class Actions:
     def calendar(self) -> Result:
         return Result(fmt_event(self.room), CAL if self.room.calendar else [])
 
+    async def calendar_events(self, start: str | None = None, days: int = 1) -> Result:
+        """Claude's calendar tool: every event in a range, read live from Home Assistant."""
+        if not self.room.calendar:
+            return fail("No calendar is connected.")
+        try:
+            begin = dt.datetime.fromisoformat(start).astimezone() if start else dt.datetime.now().astimezone()
+        except ValueError:
+            return fail("Give the start day as YYYY-MM-DD.")
+        days = max(1, min(31, int(days or 1)))
+        try:
+            events = await self.home.events(days, begin)
+        except HomeError:
+            return fail("I couldn't read the calendar just now.", CAL)
+        if not events:
+            return Result(f"Nothing in the calendar from {begin:%a %d %b} for {days} day{'s' if days > 1 else ''}.", CAL)
+        return Result("\n".join(fmt_cal(e) for e in events), CAL)
+
+    async def weather(self) -> Result:
+        if not getattr(self.room, "weather_entity", ""):
+            return fail("There's no weather in Home Assistant.")
+        try:
+            days = await self.home.forecast()
+        except HomeError:
+            return fail("I couldn't get the forecast just now.")
+        lines = [f"Now: {self.room.weather}."] + [
+            f"{d['date']}: {d['condition']}, high {d['high']}, low {d['low']}" + (f", rain {d['rain_mm']} mm" if d.get("rain_mm") else "")
+            for d in days]
+        return Result("\n".join(lines), ["Weather"])
+
     def abilities(self, tools: list[dict]) -> Result:
         """"What can you do": built from Claude's live tool list, so it only names connected devices."""
         have = {t["name"] for t in tools}
@@ -320,6 +361,10 @@ class Actions:
         else:
             parts.append("No devices are connected, so you can't control anything in the room.")
         parts.append(f"Next calendar event: {fmt_event(r)}" if r.calendar else "No calendar is connected.")
+        if getattr(r, "weather", ""):
+            parts.append(f"Weather outside now: {r.weather}.")
+        if getattr(r, "presence", ""):
+            parts.append(f"George's phone says he is {'at home' if r.presence == 'home' else 'out'}.")
         rems = self.mem.reminders()
         if rems:
             parts.append("Reminders: " + "; ".join(x["text"] + (f" ({fmt_time(x['due'])})" if x["due"] else "") for x in rems[:8]))

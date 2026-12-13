@@ -74,7 +74,7 @@ function speak(text) {
 
 // ---------- live data ----------
 // The right column holds one tile per discovered device. Nothing that isn't connected is shown.
-let last = null, loadedVersion = null, reloading = false;
+let last = null, loadedVersion = null, reloading = false, liveReply = "";
 function renderDevices(r) {
   const box = $("devs");
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
@@ -115,8 +115,19 @@ link.on("state", render)
   .on("mode", (m) => setState(m.mode))
   .on("route", (m) => orb.lightRoute(m.labels))
   .on("convo", (m) => phoneCard(m.q, m.a))
+  .on("delta", (m) => {  // the answer to the wall's own (or a spoken) question, as it's written
+    liveReply += m.text;
+    caption($("said").textContent.replace(/^"|"$/g, ""), liveReply.trimStart(), 30000);
+  })
+  .on("proactive", (m) => {  // something Sterling says unprompted: a briefing or a heads-up
+    wake();
+    orb.lightRoute(m.route || ["Claude"]);
+    caption("", m.text, 20000);
+    if (m.speak) { setState("speaking"); if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500); }
+  })
   .on("msg", (m) => {  // only arrives when the wall itself asked
-    if (m.role === "user") { caption(m.text, ""); return; }
+    if (m.role === "user") { liveReply = ""; caption(m.text, ""); return; }
+    liveReply = "";
     caption($("said").textContent.replace(/^"|"$/g, ""), m.text);
     if (m.speak) {
       setState("speaking");
@@ -151,6 +162,14 @@ function showPointer() {
   pointerTimer = setTimeout(() => document.body.classList.remove("pointer"), POINTER_IDLE_MS);
 }
 
+// George is here: tell Sterling (at most once a minute), so it can give the morning briefing.
+let lastActive = 0;
+function active() {
+  if (Date.now() - lastActive < 60000) return;
+  lastActive = Date.now();
+  link.send({t: "active"});
+}
+
 // Night: any input brightens the screen for a minute, then it dims again.
 let wakeTimer;
 function wake() {
@@ -174,7 +193,7 @@ ask.addEventListener("submit", (e) => {
 askIn.addEventListener("input", askIdle);
 
 addEventListener("keydown", (e) => {
-  wake();
+  wake(); active();
   if (e.key === "Escape") { closeAsk(); return; }
   if (!ask.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key.length === 1 && e.key !== " ") {
@@ -183,8 +202,8 @@ addEventListener("keydown", (e) => {
     askIn.value = e.key;
   }
 });
-addEventListener("mousemove", () => { showPointer(); wake(); });
-addEventListener("mousedown", () => { showPointer(); wake(); });
+addEventListener("mousemove", () => { showPointer(); wake(); active(); });
+addEventListener("mousedown", () => { showPointer(); wake(); active(); });
 addEventListener("wheel", wake, {passive: true});
 addEventListener("touchstart", wake, {passive: true});
 

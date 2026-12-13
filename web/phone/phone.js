@@ -56,12 +56,24 @@ $("ask").onclick = () => { view("chat"); setTimeout(() => $("inp").focus(), 60);
 chat.addEventListener("touchstart", () => $("inp").blur(), {passive: true});
 
 // ---------- chat ----------
+function msgHtml(text, chips = []) {
+  return esc(text) + (chips.length ? `<div class="meta">${chips.map((c) => `<span class="chip${c === "Fast lane" ? " fast" : ""}">${esc(c)}</span>`).join("")}</div>` : "");
+}
 function addMsg(role, text, chips = [], priv = false) {
   chat.querySelector(".empty-chat")?.remove();
   const d = document.createElement("div");
   d.className = `msg ${role === "user" ? "me" : "st"}${priv ? " priv" : ""}`;
-  d.innerHTML = esc(text) + (chips.length ? `<div class="meta">${chips.map((c) => `<span class="chip${c === "Fast lane" ? " fast" : ""}">${esc(c)}</span>`).join("")}</div>` : "");
+  d.innerHTML = msgHtml(text, chips);
   chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+// Sterling's reply arrives word by word; the final message then replaces the streamed text.
+let live = null, liveText = "";
+function streamMsg(piece) {
+  if (!live) { typing(false); live = addMsg("sterling", "", [], isPrivate); live.classList.add("live"); liveText = ""; }
+  liveText += piece;
+  live.innerHTML = esc(liveText.trimStart());
   chat.scrollTop = chat.scrollHeight;
 }
 function typing(on) {
@@ -181,6 +193,45 @@ function renderIdeas() {
 $("moreIdeas").onclick = () => { link.send({t: "ideas"}); };
 
 $("inboxBtn").onclick = () => $("inbox").classList.add("open");
+
+// ---------- memory ----------
+// Every fact and rule Sterling keeps about George, each one editable and deletable.
+let memory = {facts: [], rules: []};
+function memItem(kind, x) {
+  return `<div class="item mem" data-kind="${kind}" data-id="${x.id}"><span class="t">${esc(x.text)}</span>${x.topic ? `<small>${esc(x.topic)}</small>` : ""}
+    <div class="acts"><button data-m="edit">Edit</button><button data-m="delete">Delete</button></div></div>`;
+}
+function renderMemory(m) {
+  memory = m || memory;
+  $("rules").innerHTML = memory.rules.length ? memory.rules.map((r) => memItem("rule", r)).join("") : `<div class="none">No rules yet. Say "from now on…" to Sterling, or add one here.</div>`;
+  $("facts").innerHTML = memory.facts.length ? memory.facts.map((f) => memItem("fact", f)).join("") : `<div class="none">Nothing yet. Sterling saves things you tell it about yourself.</div>`;
+}
+$("memBtn").onclick = () => $("memory").classList.add("open");
+$("closeMemory").onclick = () => $("memory").classList.remove("open");
+$("memory").addEventListener("click", (e) => {
+  if (e.target.id === "memory") { $("memory").classList.remove("open"); return; }
+  const b = e.target.closest("[data-m]");
+  const it = b && b.closest(".item.mem");
+  if (!it) return;
+  const kind = it.dataset.kind, id = +it.dataset.id;
+  if (b.dataset.m === "delete") {
+    if (confirm(`Delete this ${kind}?`)) link.send({t: "mem", op: "delete", kind, id});
+  } else if (b.dataset.m === "edit") {
+    const old = (memory[kind === "fact" ? "facts" : "rules"].find((x) => x.id === id) || {}).text || "";
+    it.innerHTML = `<textarea aria-label="Edit ${kind}">${esc(old)}</textarea><div class="acts"><button data-m="cancel">Cancel</button><button class="yes" data-m="save">Save</button></div>`;
+    it.querySelector("textarea").focus();
+  } else if (b.dataset.m === "save") {
+    const text = it.querySelector("textarea").value.trim();
+    if (text) link.send({t: "mem", op: "edit", kind, id, text});
+  } else if (b.dataset.m === "cancel") renderMemory();
+});
+for (const [form, kind] of [["addRule", "rule"], ["addFact", "fact"]]) {
+  $(form).addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = $(form).querySelector("input"), text = inp.value.trim();
+    if (text) { link.send({t: "mem", op: "add", kind, text}); inp.value = ""; }
+  });
+}
 $("closeInbox").onclick = () => $("inbox").classList.remove("open");
 $("inbox").addEventListener("click", (e) => {
   if (e.target.id === "inbox") { $("inbox").classList.remove("open"); return; }
@@ -222,9 +273,11 @@ link.on("state", render)
     if (!m.messages.length) chat.innerHTML = `<div class="empty-chat">Say hello to Sterling.</div>`;
     m.messages.forEach((x) => addMsg(x.role, x.text, [], x.private));
   })
+  .on("delta", (m) => streamMsg(m.text))
   .on("msg", (m) => {
     typing(false);
-    addMsg(m.role, m.text, m.chips || [], isPrivate);
+    if (m.role === "sterling" && live) { live.innerHTML = msgHtml(m.text, m.chips || []); live.classList.remove("live"); live = null; }
+    else addMsg(m.role, m.text, m.chips || [], isPrivate);
     if (m.role === "sterling") {
       caption(m.text);
       if (app.classList.contains("home")) $("unread").classList.add("on");
@@ -245,4 +298,10 @@ link.on("state", render)
     if (app.classList.contains("home")) $("unread").classList.add("on");
   })
   .on("toast", (m) => toast(m.text))
+  .on("memory", renderMemory)
+  .on("proactive", (m) => {
+    addMsg("sterling", m.text, ["Unprompted"]);
+    caption(m.text);
+    if (app.classList.contains("home")) $("unread").classList.add("on");
+  })
   .on("reminder", (m) => { orb.lightRoute(["Reminders", "Phone"]); caption(`Reminder: ${m.text}`); toast(`Reminder: ${m.text}`); });

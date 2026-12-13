@@ -53,6 +53,11 @@ class Room:
     calendar: bool = False     # a calendar is connected and readable
     next_event: str = ""
     next_event_when: str = ""
+    calendar_entity: str = ""  # which calendar (any calendar in Home Assistant, or CALENDAR_ENTITY)
+    weather: str = ""          # e.g. "rainy, 7°C", from Home Assistant's weather entity
+    weather_entity: str = ""
+    presence: str = ""         # "home" or "away" from George's phone (Home Assistant iPhone app); "" if unknown
+    presence_entity: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -101,6 +106,29 @@ def device_from_state(state: dict, name_override: str = "") -> Device | None:
         d.playing = state.get("state") == "playing"
         d.track = " - ".join(x for x in (a.get("media_title"), a.get("media_artist")) if x)
     return d
+
+
+def presence_of(states: dict, configured: str = "") -> tuple[str, str]:
+    """George's home/away from Home Assistant: PRESENCE_ENTITY if set, else a person with a phone tracker,
+    else a GPS device tracker (the Home Assistant iPhone app). Returns (entity, "home"/"away"/"")."""
+    def state(e):
+        v = states.get(e, {}).get("state", "")
+        return "" if v in GONE or not v else ("home" if v == "home" else "away")
+    if configured:
+        return configured, state(configured)
+    for e in sorted(states):
+        if e.startswith("person.") and states[e].get("attributes", {}).get("device_trackers") and state(e):
+            return e, state(e)
+    for e in sorted(states):
+        if e.startswith("device_tracker.") and states[e].get("attributes", {}).get("source_type") == "gps" and state(e):
+            return e, state(e)
+    return "", ""
+
+
+def event_of(e: dict) -> dict:
+    s, en = e.get("start", {}), e.get("end", {})
+    return {"summary": e.get("summary", ""), "start": s.get("dateTime") or s.get("date") or "",
+            "end": en.get("dateTime") or en.get("date") or "", "all_day": "dateTime" not in s}
 
 
 def sort_devices(devs: list[Device]) -> list[Device]:
@@ -174,16 +202,49 @@ class HomeAssistant:
         devs = [d for e in wanted if e in states and (d := device_from_state(states[e]))]
         room.devices = sort_devices(devs)
 
-        cal = self.s.calendar_entity or next((e for e in wanted if e.startswith("calendar.")
-                                              and states.get(e, {}).get("state") not in GONE), "")
+        live = lambda e: e in states and states[e].get("state") not in GONE
+        # Calendar: CALENDAR_ENTITY, else one in the area, else any calendar Home Assistant has.
+        cal = self.s.calendar_entity or next((e for e in wanted if e.startswith("calendar.") and live(e)), "") \
+            or next((e for e in sorted(states) if e.startswith("calendar.") and live(e)), "")
         if cal:
             try:
                 await self._refresh_calendar(room, cal)
-                room.calendar = True
+                room.calendar, room.calendar_entity = True, cal
             except (httpx.HTTPError, HomeError) as e:
                 log.warning("calendar refresh failed: %s", e)
+        weather = getattr(self.s, "weather_entity", "") or next((e for e in sorted(states) if e.startswith("weather.") and live(e)), "")
+        if weather and live(weather):
+            st = states[weather]
+            t, unit = st.get("attributes", {}).get("temperature"), st.get("attributes", {}).get("temperature_unit", "°C")
+            room.weather = st["state"].replace("partlycloudy", "partly cloudy").replace("clear-night", "clear") + (f", {t:g}{unit}" if isinstance(t, (int, float)) else "")
+            room.weather_entity = weather
+        room.presence_entity, room.presence = presence_of(states, getattr(self.s, "presence_entity", ""))
         self.room = room
         return room
+
+    async def events(self, days: float = 1, start: dt.datetime | None = None) -> list[dict]:
+        """Calendar events from `start` (default now) for `days` days: [{"summary", "start", "end", "all_day"}]."""
+        if not self.room.calendar_entity:
+            return []
+        start = start or dt.datetime.now().astimezone()
+        end = start + dt.timedelta(days=days)
+        raw = await self._get(f"/api/calendars/{self.room.calendar_entity}", start=start.isoformat(), end=end.isoformat())
+        return [event_of(e) for e in raw or []]
+
+    async def forecast(self) -> list[dict]:
+        """The next few days from Home Assistant's weather entity: [{"date", "condition", "high", "low", "rain_mm"}]."""
+        if not self.room.weather_entity:
+            return []
+        try:
+            r = await self.client.post("/api/services/weather/get_forecasts?return_response",
+                                       json={"entity_id": self.room.weather_entity, "type": "daily"})
+        except httpx.HTTPError as e:
+            raise HomeError(f"forecast: {type(e).__name__}") from e
+        if r.status_code >= 400:
+            raise HomeError(f"forecast -> {r.status_code}")
+        data = r.json().get("service_response", {}).get(self.room.weather_entity, {}).get("forecast", [])
+        return [{"date": f.get("datetime", "")[:10], "condition": f.get("condition", ""), "high": f.get("temperature"),
+                 "low": f.get("templow"), "rain_mm": f.get("precipitation")} for f in data[:5]]
 
     async def _refresh_calendar(self, room: Room, entity: str) -> None:
         now = dt.datetime.now().astimezone()
@@ -257,11 +318,34 @@ class FakeHome:
                        Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats")]
         tomorrow = dt.datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0) + dt.timedelta(days=1)
         self.room = Room(online=True, devices=devices, calendar=True, next_event="Work", next_event_when=tomorrow.isoformat())
+        self.room.weather, self.room.weather_entity = "cloudy, 8°C", "weather.demo"
+        self.demo_events: list[dict] | None = None   # None: just the demo "Work" event
+        self.demo_forecast = [{"date": (tomorrow.date()).isoformat(), "condition": "rainy", "high": 9, "low": 4, "rain_mm": 3.2}]
         self.notifications: list[str] = []
         self.calls: list[tuple] = []
 
     async def refresh(self) -> Room:
         return self.room
+
+    async def events(self, days: float = 1, start: dt.datetime | None = None) -> list[dict]:
+        if not self.room.calendar:
+            return []
+        start = start or dt.datetime.now().astimezone()
+        evs = self.demo_events if self.demo_events is not None else [
+            {"summary": self.room.next_event, "start": self.room.next_event_when, "end": "", "all_day": False}]
+        out = []
+        for e in evs:
+            try:
+                t = dt.datetime.fromisoformat(e["start"])
+                t = t if t.tzinfo else t.astimezone()
+            except ValueError:
+                continue
+            if start <= t < start + dt.timedelta(days=days):
+                out.append(e)
+        return out
+
+    async def forecast(self) -> list[dict]:
+        return list(self.demo_forecast) if self.room.weather else []
 
     def _dev(self, entity: str, kind: str) -> Device:
         d = self.room.find(entity, kind)
