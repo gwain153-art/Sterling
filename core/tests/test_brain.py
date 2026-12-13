@@ -312,3 +312,19 @@ async def test_a_single_song_carries_on_with_similar_music():
     assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Dreams", "track", True)
     await a.play_music("Rumours", "album")
     assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Rumours", "album", False)
+
+
+@pytest.mark.asyncio
+async def test_his_own_playlist_comes_before_a_public_one():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    r = await a.play_music("favorite songs", "playlist")      # speech-to-text spells it the American way
+    assert r.reply == "Playing Favourite Songs 🎧 on Demo speaker."
+    assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "library://playlist/4", "playlist", False)
+    await a.play_music("my gym playlist")                     # no type given: still his
+    assert home.calls[-1][2:4] == ("library://playlist/2", "playlist")
+    await a.play_music("Summer Hits", "playlist")             # not his: search Spotify by name
+    assert home.calls[-1][2:4] == ("Summer Hits", "playlist")
+    await a.play_music("Mr Brightside", "track")              # songs don't look at playlists
+    assert home.calls[-1][2] == "Mr Brightside"

@@ -6,6 +6,7 @@ if the room has none of a kind, the action says so and changes nothing.
 from __future__ import annotations
 
 import datetime as dt
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -119,6 +120,13 @@ def _and(items: list[str]) -> str:
 
 def fail(text: str, route=None) -> Result:
     return Result(text, route or [], ok=False)
+
+
+def _norm_name(name: str) -> str:
+    """For comparing playlist names: lower case, letters and digits only, British and American spellings alike."""
+    t = re.sub(r"[^a-z0-9]+", " ", name.lower())
+    t = re.sub(r"(?<=[a-z])our\b", "or", t)      # favourite -> favorite, colour -> color
+    return " ".join(t.replace("favourit", "favorit").split())
 
 
 class Actions:
@@ -272,11 +280,36 @@ class Actions:
             radio = True   # one song alone ends the music and leaves nothing to skip to: carry on with similar ones
         msg = {"replace": f"Playing {query} on {d.name}.", "next": f"{query} will play next on {d.name}.",
                "add": f"Added {query} to the queue on {d.name}."}[enqueue]
-        call = self.home.play_music(d.id, query, kind, radio, enqueue) if enqueue != "replace" else self.home.play_music(d.id, query, kind, radio)
+        media_id = query
+        if kind in ("playlist", None):   # his own playlist first: a public one with a similar name is someone else's
+            mine = await self._own_playlist(d, query)
+            if mine:
+                media_id, kind = mine["uri"], "playlist"
+                msg = msg.replace(query, mine["name"], 1)
+        call = self.home.play_music(d.id, media_id, kind, radio, enqueue) if enqueue != "replace" else self.home.play_music(d.id, media_id, kind, radio)
         r = await self._do([call], [HA, d.name], msg)
         if r.ok and enqueue == "replace":
             self.last_music[d.id] = ("play", time.time())
         return r
+
+    async def _own_playlist(self, d, query: str) -> dict | None:
+        """The playlist in George's library that `query` names, or None. Spelling and emoji don't matter
+        ("favorite songs" finds "Favourite Songs"); an exact name wins, else a single playlist containing it."""
+        if not getattr(d, "ma_entry", None):
+            return None
+        try:
+            res = await self.home.music_library(d.ma_entry, "playlist", limit=500)
+        except HomeError:
+            return None
+        want = _norm_name(re.sub(r"^(my|the)\s+|\s+playlist$", "", query.strip(), flags=re.I))
+        if not want:
+            return None
+        items = [x for x in (res or {}).get("items") or [] if x.get("uri") and x.get("name")]
+        exact = [x for x in items if _norm_name(x["name"]) == want]
+        if exact:
+            return exact[0]
+        part = [x for x in items if re.search(rf"\b{re.escape(want)}\b", _norm_name(x["name"]))]
+        return part[0] if len(part) == 1 else None
 
     # ---------- Spotify through Music Assistant: search, library, queue, like, volume, seek ----------
     def _music_player(self, target: str | None, need: str = "search"):

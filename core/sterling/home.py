@@ -508,7 +508,8 @@ class FakeHome:
 
     async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
         self.calls.append(("music_library", entry, media_type, search, favorite))
-        return {"items": [{"name": n} for n in ("Chill Evenings", "Gym", "Road Trip") if search.lower() in n.lower()]}
+        names = ("Chill Evenings", "Gym", "Road Trip", "Favourite Songs 🎧")
+        return {"items": [{"name": n, "uri": f"library://playlist/{i}"} for i, n in enumerate(names, 1) if search.lower() in n.lower()]}
 
     async def music_queue(self, entity: str) -> dict:
         d = self._dev(entity, "media")
