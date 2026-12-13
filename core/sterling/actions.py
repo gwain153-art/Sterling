@@ -36,6 +36,8 @@ class Result:
     route: list[str] = field(default_factory=list)
     changed: bool = False
     ok: bool = True  # False when nothing was done
+    kind: str = "chat"  # how the reply is logged: chat, fast, error (see memory.py)
+    actions: list = field(default_factory=list)  # what tools actually did: [{"r": result text, "ok": bool}]
 
 
 def fmt_time(ts: float) -> str:

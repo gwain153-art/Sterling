@@ -109,6 +109,8 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
                         await hub.handle(client, msg)
                     except Exception:  # one failed request must not cut the device off without a reply
                         logging.getLogger("sterling").exception("handling %s from %s failed", msg.get("t"), device)
+                        if msg.get("t") == "say":  # logged as an error, so the request isn't left unanswered in the history
+                            hub.mem.log("sterling", "sterling", "Sorry, something went wrong with that one.", kind="error")
                         await socket.send_json({"t": "msg", "role": "sterling", "text": "Sorry, something went wrong with that one.",
                                                 "chips": [], "speak": device in ("wall", "voice")})
                         await socket.send_json({"t": "mode", "mode": "idle"})

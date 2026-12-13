@@ -1,15 +1,33 @@
-"""Local memory on the box: chat log, reminders, approvals and API usage, in SQLite."""
+"""Local memory on the box, in SQLite (data/sterling.db, which survives rebuilds and upgrades).
+
+Chat log: every message has a kind, which decides whether Claude reads it back as conversation history:
+- chat: George's messages and Sterling's normal replies (read back)
+- fast: a fast-lane or tile command Sterling carried out (read back, with what was done)
+- proactive: something Sterling said unprompted (read back, so "less of that" makes sense)
+- error: "couldn't reach Claude", "no key", the token cap, crashes (never read back)
+- notice: system announcements such as upgrade results and approvals (never read back)
+Sterling's replies also carry `actions`: what its tools actually did that turn, so later turns can see it.
+
+Long-term memory: facts about George and his standing rules ("from now on…"), each editable on the phone.
+Also reminders, approvals, upgrade notices, ideas, missed requests and API usage.
+"""
 from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
+HIDDEN_KINDS = ("error", "notice")
+
 SCHEMA = """
 create table if not exists messages(id integer primary key, ts real, device text, role text, text text, private integer default 0);
+create table if not exists kv(k text primary key, v text);
+create table if not exists facts(id integer primary key, text text, topic text default '', created real, updated real, source text default '');
+create table if not exists rules(id integer primary key, text text, created real, updated real, source text default '');
 create table if not exists reminders(id integer primary key, ts real, text text, due real, notified integer default 0, done integer default 0);
 create table if not exists approvals(id integer primary key, ts real, title text, detail text, action text, status text default 'waiting');
 create table if not exists usage(month text primary key, tokens integer);
@@ -18,6 +36,45 @@ create table if not exists ideas(id integer primary key, batch real, title text,
 create table if not exists missed(id integer primary key, ts real, text text);
 """
 MISSED_KEEP = 20
+
+# Old Sterling replies (from before message kinds) that were errors, announcements, fast-lane actions,
+# or false "corrections" where it doubted actions it had in fact done. Used once, by _clean_history.
+_OLD_ERRORS = ("I couldn't reach Claude", "I don't have an answer for that", "There's no Claude key",
+               "I've hit this month's", "Sorry, I can't do that yet", "That took more steps",
+               "That one needed more thought", "Sorry, something went wrong", "Not sure what you meant")
+_OLD_NOTICES = ('Upgrade "', "Approved. Upgrade", "Approved.", "Cancelled: ")
+_FALSE_DOUBT = ("weren't backed", "not backed by", "hadn't actually sent", "never actually sent", "didn't send any",
+                "owe you a correction", "own up", "I resent", "correct myself", "correct my earlier",
+                "correct two earlier", "wrongly said", "I didn't have a tool result",
+                # from the first, misconfigured setup: no longer true
+                "can't show you the instructions", "can't edit my own configuration", "Adding a tool is outside")
+_FAST = [re.compile(p) for p in (r"^(Playing on|Paused|Skipped on|Going back on|Volume (up|down) on) .{1,60}\.$",
+                                 r"^.{1,50} (on|off)\.$", r"^.{1,50} at \d{1,3}%\.$", r"^.{1,50} set to [\d.]+°\.$",
+                                 r"^Saved: ")]
+
+
+def classify_old_reply(text: str) -> str | None:
+    if text.strip() == "Done.":  # said once with nothing behind it
+        return "error"
+    if any(text.startswith(p) for p in _OLD_ERRORS):
+        return "error"
+    if any(text.startswith(p) for p in _OLD_NOTICES):
+        return "notice"
+    if any(p in text for p in _FALSE_DOUBT):
+        return "error"
+    if any(p.match(text) for p in _FAST):
+        return "fast"
+    return None
+
+
+def _row(r) -> dict:
+    d = dict(r)
+    if "actions" in d:
+        try:
+            d["actions"] = json.loads(d["actions"]) if d["actions"] else []
+        except ValueError:
+            d["actions"] = []
+    return d
 
 
 class Memory:
@@ -29,6 +86,18 @@ class Memory:
         self.lock = threading.Lock()
         with self.lock:
             self.db.executescript(SCHEMA)
+            cols = {r[1] for r in self.db.execute("pragma table_info(messages)")}
+            if "kind" not in cols:
+                self.db.execute("alter table messages add column kind text default 'chat'")
+            if "actions" not in cols:
+                self.db.execute("alter table messages add column actions text default ''")
+            ucols = {r[1] for r in self.db.execute("pragma table_info(usage)")}
+            if "usd" not in ucols:
+                self.db.execute("alter table usage add column usd real default 0")
+            self.db.commit()
+        if self.get("history_cleaned") != "1":
+            self._clean_history()
+            self.set("history_cleaned", "1")
 
     def _q(self, sql: str, args=()):
         with self.lock:
@@ -36,17 +105,93 @@ class Memory:
             self.db.commit()
             return cur
 
-    # chat
-    def log(self, device: str, role: str, text: str, private: bool = False) -> None:
-        self._q("insert into messages(ts,device,role,text,private) values(?,?,?,?,?)",
-                (time.time(), device, role, text, int(private)))
+    # ---------- small settings and cursors ----------
+    def get(self, k: str, default: str | None = None) -> str | None:
+        row = self._q("select v from kv where k=?", (k,)).fetchone()
+        return row["v"] if row else default
 
-    def recent(self, limit: int = 30, include_private: bool = True) -> list[dict]:
-        where = "" if include_private else "where private=0"
-        rows = self._q(f"select * from messages {where} order by id desc limit ?", (limit,)).fetchall()
-        return [dict(r) for r in reversed(rows)]
+    def set(self, k: str, v) -> None:
+        self._q("insert into kv(k,v) values(?,?) on conflict(k) do update set v=excluded.v", (k, str(v)))
 
-    # reminders
+    # ---------- chat ----------
+    def log(self, device: str, role: str, text: str, private: bool = False, kind: str = "chat",
+            actions: list | None = None) -> int:
+        return self._q("insert into messages(ts,device,role,text,private,kind,actions) values(?,?,?,?,?,?,?)",
+                       (time.time(), device, role, text, int(private), kind,
+                        json.dumps(actions) if actions else "")).lastrowid
+
+    def recent(self, limit: int = 30, include_private: bool = True, visible_only: bool = False) -> list[dict]:
+        """The newest `limit` messages, oldest first. visible_only drops errors and notices."""
+        where = []
+        if not include_private:
+            where.append("private=0")
+        if visible_only:
+            where.append("kind not in ('error','notice')")
+        w = ("where " + " and ".join(where)) if where else ""
+        rows = self._q(f"select * from messages {w} order by id desc limit ?", (limit,)).fetchall()
+        return [_row(r) for r in reversed(rows)]
+
+    def messages_since(self, after_id: int, limit: int = 400, visible_only: bool = True) -> list[dict]:
+        w = " and kind not in ('error','notice')" if visible_only else ""
+        rows = self._q(f"select * from messages where id>?{w} order by id limit ?", (after_id, limit)).fetchall()
+        return [_row(r) for r in rows]
+
+    def last_message(self) -> dict | None:
+        row = self._q("select * from messages order by id desc limit 1").fetchone()
+        return _row(row) if row else None
+
+    def search_messages(self, query: str, limit: int = 12) -> list[dict]:
+        """Past messages containing every word of the query (errors and announcements left out)."""
+        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1][:6]
+        if not words:
+            return []
+        cond = " and ".join("lower(text) like ?" for _ in words)
+        rows = self._q(f"select * from messages where kind not in ('error','notice') and {cond} order by id desc limit ?",
+                       [f"%{w}%" for w in words] + [limit]).fetchall()
+        return [_row(r) for r in reversed(rows)]
+
+    def _clean_history(self) -> None:
+        """One-off tidy of chats logged before message kinds existed: mark error replies and announcements,
+        mark fast-lane replies as real actions, and hide the replies where Sterling wrongly "corrected"
+        itself for actions it had in fact done (they taught it to doubt every action it took)."""
+        rows = self._q("select id, text from messages where role='sterling' and kind='chat'").fetchall()
+        for r in rows:
+            kind = classify_old_reply(r["text"])
+            if kind == "fast":
+                self._q("update messages set kind='fast', actions=? where id=?",
+                        (json.dumps([{"r": r["text"], "ok": True}]), r["id"]))
+            elif kind:
+                self._q("update messages set kind=? where id=?", (kind, r["id"]))
+
+    # ---------- long-term memory: facts and standing rules ----------
+    def facts(self) -> list[dict]:
+        return [dict(r) for r in self._q("select id,text,topic,updated from facts order by topic, id").fetchall()]
+
+    def rules(self) -> list[dict]:
+        return [dict(r) for r in self._q("select id,text,updated from rules order by id").fetchall()]
+
+    def add_fact(self, text: str, topic: str = "", source: str = "") -> int:
+        now = time.time()
+        return self._q("insert into facts(text,topic,created,updated,source) values(?,?,?,?,?)",
+                       (text, topic, now, now, source)).lastrowid
+
+    def add_rule(self, text: str, source: str = "") -> int:
+        now = time.time()
+        return self._q("insert into rules(text,created,updated,source) values(?,?,?,?)", (text, now, now, source)).lastrowid
+
+    def update_item(self, table: str, iid: int, text: str, topic: str | None = None) -> bool:
+        assert table in ("facts", "rules")
+        if topic is not None and table == "facts":
+            cur = self._q("update facts set text=?, topic=?, updated=? where id=?", (text, topic, time.time(), iid))
+        else:
+            cur = self._q(f"update {table} set text=?, updated=? where id=?", (text, time.time(), iid))
+        return cur.rowcount > 0
+
+    def delete_item(self, table: str, iid: int) -> bool:
+        assert table in ("facts", "rules")
+        return self._q(f"delete from {table} where id=?", (iid,)).rowcount > 0
+
+    # ---------- reminders ----------
     def add_reminder(self, text: str, due: float | None) -> int:
         return self._q("insert into reminders(ts,text,due) values(?,?,?)", (time.time(), text, due)).lastrowid
 
@@ -65,7 +210,7 @@ class Memory:
     def finish_reminder(self, rid: int) -> None:
         self._q("update reminders set done=1 where id=?", (rid,))
 
-    # approvals
+    # ---------- approvals ----------
     def add_approval(self, title: str, detail: str, action: dict) -> int:
         return self._q("insert into approvals(ts,title,detail,action) values(?,?,?,?)",
                        (time.time(), title, detail, json.dumps(action))).lastrowid
@@ -81,14 +226,18 @@ class Memory:
         self._q("update approvals set status=? where id=?", ("approved" if ok else "rejected", aid))
         return {"id": aid, "title": row["title"], "action": json.loads(row["action"])}
 
-    # upgrade outcomes already announced (so a restart doesn't repeat them)
+    # ---------- upgrade outcomes already announced (so a restart doesn't repeat them) ----------
     def announced(self, job: str, status: str) -> bool:
         return self._q("select 1 from upgrade_notices where job=? and status=?", (job, status)).fetchone() is not None
 
     def mark_announced(self, job: str, status: str) -> None:
         self._q("insert or ignore into upgrade_notices(job,status,ts) values(?,?,?)", (job, status, time.time()))
 
-    # upgrade ideas (suggestions only; one becomes an approval when George asks for it)
+    def announced_since(self, ts: float) -> list[dict]:
+        rows = self._q("select job,status,ts from upgrade_notices where ts>=? order by ts", (ts,)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- upgrade ideas (suggestions only; one becomes an approval when George asks for it) ----------
     def ideas(self) -> list[dict]:
         rows = self._q("select id,title,why,details from ideas where status='new' order by id").fetchall()
         return [dict(r) for r in rows]
@@ -118,7 +267,7 @@ class Memory:
         rows = self._q("select title, status from ideas where status!='new' order by id desc limit ?", (limit,)).fetchall()
         return [r["title"] for r in rows]
 
-    # requests Sterling couldn't do because the device or service isn't connected (kept local, newest 20 only)
+    # ---------- requests Sterling couldn't do because the device isn't connected (newest 20 only) ----------
     def add_missed(self, text: str) -> None:
         self._q("insert into missed(ts,text) values(?,?)", (time.time(), text))
         self._q("delete from missed where id not in (select id from missed order by id desc limit ?)", (MISSED_KEEP,))
@@ -127,15 +276,19 @@ class Memory:
         rows = self._q("select id,ts,text from missed order by id desc").fetchall()
         return [dict(r) for r in rows]
 
-    # API usage cap
+    # ---------- API usage cap ----------
     @staticmethod
     def _month() -> str:
         return dt.date.today().strftime("%Y-%m")
 
-    def add_tokens(self, n: int) -> None:
-        self._q("insert into usage(month,tokens) values(?,?) on conflict(month) do update set tokens=tokens+excluded.tokens",
-                (self._month(), n))
+    def add_tokens(self, n: int, usd: float = 0.0) -> None:
+        self._q("insert into usage(month,tokens,usd) values(?,?,?) on conflict(month) do update set "
+                "tokens=tokens+excluded.tokens, usd=usd+excluded.usd", (self._month(), int(n), float(usd)))
 
     def tokens_this_month(self) -> int:
         row = self._q("select tokens from usage where month=?", (self._month(),)).fetchone()
         return row["tokens"] if row else 0
+
+    def usd_this_month(self) -> float:
+        row = self._q("select usd from usage where month=?", (self._month(),)).fetchone()
+        return float(row["usd"] or 0) if row else 0.0

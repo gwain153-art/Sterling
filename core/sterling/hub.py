@@ -248,16 +248,18 @@ class Hub:
                 # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
                 result = await self.brain.respond(text, from_george=c.kind != "voice")
             elif missing := self.actions.not_connected(intent.name):
-                result = Result(missing, [], ok=False)
+                result = Result(missing, [], ok=False, kind="error")
                 if not private:  # private chats stay out of the inbox list too
                     self.mem.add_missed(text)
             else:
                 result = await self.run(intent, target)
+                if result.kind == "chat":  # a command Sterling carried out (or tried to): Claude sees it later
+                    result.kind, result.actions = "fast", [{"r": result.reply, "ok": result.ok}]
             chips = (["Fast lane"] if intent else []) + [r for r in result.route if r != "Claude" or not intent]
 
             for x in audience:
                 await self._send(x, {"t": "route", "labels": result.route})
-            self.mem.log("sterling", "sterling", result.reply, private)
+            self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions)
             # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser.
             speaker = voices[:1] if c.kind in ("wall", "voice") else []
             await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips,
@@ -308,7 +310,7 @@ class Hub:
             text = result.reply
         else:
             text = f"Cancelled: {item['title']}."
-        self.mem.log("sterling", "sterling", text)
+        self.mem.log("sterling", "sterling", text, kind="notice")
         await self._send(c, {"t": "msg", "role": "sterling", "text": text, "chips": ["Approvals"]})
         await self.push_state()
 
@@ -389,7 +391,7 @@ class Hub:
             if j["status"] in FINISHED and not self.mem.announced(j["id"], j["status"]):
                 self.mem.mark_announced(j["id"], j["status"])
                 text = self.upgrades.describe(j)
-                self.mem.log("sterling", "sterling", text)
+                self.mem.log("sterling", "sterling", text, kind="notice")
                 msg = {"t": "upgrade", "status": j["status"], "title": j.get("title", ""), "text": text}
                 await (self.to("phone", msg) if self.night() else self.everyone(msg))
                 await self._notify(text)

@@ -8,7 +8,7 @@ import datetime as dt
 import re
 from dataclasses import dataclass, field
 
-FILLER = re.compile(r"^(?:hey |ok |okay )?(?:sterling[, ]*)?|(?:,? please|,? sterling|,? thanks)$")
+FILLER = re.compile(r"^(?:(?:um+|uh+|erm*|er|so|right|hey|ok|okay)[, ]+)*(?:sterling[, ]*)?|(?:,? please|,? sterling|,? thanks|,? thank you)$")
 
 
 @dataclass
@@ -18,7 +18,8 @@ class Intent:
 
 
 def clean(text: str) -> str:
-    t = text.lower().strip()
+    t = text.lower().strip().replace("\u2019", "'").replace("\u2018", "'")
+    t = re.sub(r"\blight's\b", "lights", t)  # speech-to-text writes "lights off" as "light's off"
     t = re.sub(r"[!?.]+$", "", t).strip()
     for _ in range(2):
         t = FILLER.sub("", t).strip(" ,")
