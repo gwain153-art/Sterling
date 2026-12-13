@@ -953,6 +953,22 @@ class Actions:
         self.on_calendar()
         return Result(text, ["Google Calendar"], changed=True)
 
+    def _google_cal(self) -> bool:
+        return self.gmail is not None and self.gmail.connected
+
+    async def _ha_find(self, query: str, t0: dt.datetime, t1: dt.datetime) -> Result:
+        try:
+            evs = await self.home.events((t1 - t0).total_seconds() / 86400, t0)
+        except HomeError as e:
+            return fail(f"I couldn't read the calendar ({e}).")
+        words = [w for w in query.lower().split() if w]
+        evs = [e for e in evs if all(w in (e["summary"] + " " + e.get("location", "")).lower() for w in words)]
+        if not evs:
+            return Result("No events found.", [HA])
+        lines = [f"- [{e.get('uid', '')}{'::' + e['recurrence_id'] if e.get('recurrence_id') else ''}] {fmt_cal(e)}"
+                 + (" (repeating)" if e.get("recurrence_id") else "") for e in evs]
+        return Result("His calendar (event ids in brackets, for deleting):\n" + "\n".join(lines), [HA])
+
     async def cal_find(self, query: str = "", start: str | None = None, days: int = 7) -> Result:
         now = dt.datetime.now().astimezone()
         try:
@@ -961,6 +977,8 @@ class Actions:
         except ValueError:
             return fail("I couldn't read that date. Use YYYY-MM-DD.")
         t1 = t0 + dt.timedelta(days=max(1, min(366, int(days or 7))))
+        if not self._google_cal():
+            return await self._ha_find(query, t0, t1)
         def show(evs):
             if not evs:
                 return Result("No events found.", ["Google Calendar"])
@@ -978,6 +996,14 @@ class Actions:
             body = {"summary": title, "start": self._cal_time(start, all_day), "end": self._cal_time(end, all_day)}
         except ValueError:
             return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
+        if not self._google_cal():
+            try:
+                await self.home.add_event(title, body["start"], body["end"], location, notes)
+            except HomeError as e:
+                return fail(f"I couldn't add it ({e}).")
+            ev = {"summary": title, "start": body["start"].get("dateTime") or body["start"]["date"],
+                  "end": body["end"].get("dateTime") or body["end"]["date"], "all_day": all_day}
+            return self._cal_done(f"Added to his calendar: {fmt_cal(ev)}.")
         if location:
             body["location"] = location
         if notes:
@@ -986,6 +1012,9 @@ class Actions:
 
     async def cal_change(self, event_id: str, title: str | None = None, start: str | None = None, end: str | None = None,
                          all_day: bool | None = None, location: str | None = None, notes: str | None = None) -> Result:
+        if not self._google_cal():
+            return fail("I can't change an event until Google is connected (Home Assistant's calendar link can only add and "
+                        f"delete): http://localhost:8000{CONNECT_PATH} on the box.")
         async def work():
             old = await self.gmail.get_event(event_id)
             body: dict = {}
@@ -1019,6 +1048,16 @@ class Actions:
             return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
 
     async def cal_delete(self, event_id: str) -> Result:
+        if not self._google_cal():
+            uid, _, rid = (event_id or "").partition("::")
+            try:
+                start = dt.datetime.now().astimezone() - dt.timedelta(days=1)
+                ev = next((e for e in await self.home.events(400, start) if e.get("uid") == uid
+                           and (e.get("recurrence_id") or "") == rid), None)
+                await self.home.delete_event(uid, rid)
+            except HomeError as e:
+                return fail(f"I couldn't delete it ({e}).")
+            return self._cal_done(f"Deleted from his calendar: {fmt_cal(ev) if ev else 'that event'}.")
         async def work():
             ev = await self.gmail.get_event(event_id)
             await self.gmail.delete_event(event_id)

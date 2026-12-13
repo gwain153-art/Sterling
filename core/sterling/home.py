@@ -8,6 +8,7 @@ A device that HA doesn't have, or reports as unavailable, is simply not in the r
 from __future__ import annotations
 
 import datetime as dt
+import asyncio
 import json
 import logging
 from dataclasses import asdict, dataclass, field
@@ -161,7 +162,8 @@ def alarm_of(states: dict) -> tuple[str, str]:
 def event_of(e: dict) -> dict:
     s, en = e.get("start", {}), e.get("end", {})
     return {"summary": e.get("summary", ""), "start": s.get("dateTime") or s.get("date") or "",
-            "end": en.get("dateTime") or en.get("date") or "", "all_day": "dateTime" not in s}
+            "end": en.get("dateTime") or en.get("date") or "", "all_day": "dateTime" not in s,
+            "uid": e.get("uid") or "", "recurrence_id": e.get("recurrence_id") or "", "location": e.get("location") or ""}
 
 
 def sort_devices(devs: list[Device]) -> list[Device]:
@@ -304,6 +306,44 @@ class HomeAssistant:
         end = start + dt.timedelta(days=days)
         raw = await self._get(f"/api/calendars/{self.room.calendar_entity}", start=start.isoformat(), end=end.isoformat())
         return [event_of(e) for e in raw or []]
+
+    async def add_event(self, summary: str, start: dict, end: dict, location: str = "", notes: str = "") -> None:
+        """A new event on the calendar, through Home Assistant (its Google link can add and delete, not change).
+        start/end: {"date": "YYYY-MM-DD"} or {"dateTime": "..."} as for Google."""
+        if not self.room.calendar_entity:
+            raise HomeError("no calendar")
+        data = {"entity_id": self.room.calendar_entity, "summary": summary}
+        if "date" in start:
+            data["start_date"], data["end_date"] = start["date"], end["date"]
+        else:
+            data["start_date_time"], data["end_date_time"] = start["dateTime"], end["dateTime"]
+        if location:
+            data["location"] = location
+        if notes:
+            data["description"] = notes
+        await self._call("calendar", "create_event", data)
+
+    async def delete_event(self, uid: str, recurrence_id: str = "") -> None:
+        """Delete one event (one occurrence of a repeating one). Only Home Assistant's WebSocket API can."""
+        if not self.room.calendar_entity:
+            raise HomeError("no calendar")
+        import websockets
+        url = self.s.ha_url.replace("https://", "wss://").replace("http://", "ws://") + "/api/websocket"
+        msg = {"id": 1, "type": "calendar/event/delete", "entity_id": self.room.calendar_entity, "uid": uid}
+        if recurrence_id:
+            msg["recurrence_id"] = recurrence_id
+        try:
+            async with websockets.connect(url, open_timeout=10, close_timeout=2) as ws:
+                await asyncio.wait_for(ws.recv(), 10)                          # auth_required
+                await ws.send(json.dumps({"type": "auth", "access_token": self.s.ha_token}))
+                if json.loads(await asyncio.wait_for(ws.recv(), 10)).get("type") != "auth_ok":
+                    raise HomeError("Home Assistant refused the token")
+                await ws.send(json.dumps(msg))
+                r = json.loads(await asyncio.wait_for(ws.recv(), 20))
+        except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as e:
+            raise HomeError(f"calendar delete: {type(e).__name__}") from e
+        if not r.get("success"):
+            raise HomeError(f"calendar delete: {(r.get('error') or {}).get('message', 'refused')}")
 
     async def forecast(self) -> list[dict]:
         """The next few days from Home Assistant's weather entity: [{"date", "condition", "high", "low", "rain_mm"}]."""
@@ -471,6 +511,22 @@ class FakeHome:
 
     async def forecast(self) -> list[dict]:
         return list(self.demo_forecast) if self.room.weather else []
+
+    async def add_event(self, summary: str, start: dict, end: dict, location: str = "", notes: str = "") -> None:
+        s = start.get("dateTime") or start["date"]
+        if self.demo_events is None:
+            self.demo_events = []
+        self.demo_events.append({"summary": summary, "start": s, "end": end.get("dateTime") or end.get("date"),
+                                 "all_day": "date" in start, "uid": f"demo-{len(self.demo_events) + 1}", "recurrence_id": "",
+                                 "location": location})
+        self.calls.append(("add_event", summary, s))
+
+    async def delete_event(self, uid: str, recurrence_id: str = "") -> None:
+        before = len(self.demo_events or [])
+        self.demo_events = [e for e in (self.demo_events or []) if e.get("uid") != uid]
+        if len(self.demo_events) == before:
+            raise HomeError("no such event")
+        self.calls.append(("delete_event", uid, recurrence_id))
 
     def _dev(self, entity: str, kind: str) -> Device:
         d = self.room.find(entity, kind)

@@ -272,9 +272,28 @@ async def test_wall_agenda_comes_from_google_when_connected(tmp_path):
         "from": "Smile Dental", "subject": "Your appointment", "when": "2026-12-13T09:00:00+00:00", "unread": True}
 
 
-def test_calendar_editing_tools_replace_the_read_only_one():
+def test_calendar_tools_without_and_with_google():
     from types import SimpleNamespace as NS
     room = NS(of=lambda k: [], calendar=True, weather_entity="")
-    assert "calendar" in [t["name"] for t in tools_for(room)]
+    names = [t["name"] for t in tools_for(room)]
+    assert {"calendar_find", "calendar_add", "calendar_delete"} <= set(names) and "calendar_change" not in names
     names = [t["name"] for t in tools_for(room, gmail=True)]
-    assert "calendar" not in names and {"calendar_find", "calendar_add", "calendar_change", "calendar_delete"} <= set(names)
+    assert {"calendar_find", "calendar_add", "calendar_change", "calendar_delete"} <= set(names)
+    assert not [t for t in tools_for(NS(of=lambda k: [], calendar=False, weather_entity="")) if t["name"].startswith("calendar")]
+
+
+@pytest.mark.asyncio
+async def test_without_google_the_calendar_goes_through_home_assistant():
+    import datetime as dt
+    hub = make()   # FakeHome, no Google sign-in
+    soon = (dt.datetime.now().astimezone() + dt.timedelta(hours=2)).replace(second=0, microsecond=0)
+    hub.home.demo_events = [{"summary": "Reading time", "start": soon.isoformat(), "end": "", "all_day": False,
+                             "uid": "u1", "recurrence_id": "", "location": ""}]
+    r = await hub.actions.cal_find("reading")
+    assert r.ok and "[u1]" in r.reply
+    r = await hub.actions.cal_delete("u1")
+    assert r.ok and "Deleted" in r.reply and "Reading time" in r.reply and hub.home.demo_events == []
+    r = await hub.actions.cal_add("Gym", soon.strftime("%Y-%m-%dT%H:%M"))
+    assert r.ok and hub.home.calls[-1][:2] == ("add_event", "Gym")
+    r = await hub.actions.cal_change("u1", title="x")
+    assert not r.ok and "Google is connected" in r.reply
