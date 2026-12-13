@@ -48,14 +48,58 @@ async def test_api_error_is_graceful():
 
 def test_tools_only_for_discovered_devices():
     MEM = ["remember", "update_memory", "forget", "search_past"]
-    assert [t["name"] for t in tools_for(room())] == ["add_reminder"] + MEM + ["request_change", "upgrade_status"]
+    REM = ["add_reminder", "list_reminders", "cancel_reminder"]
+    assert [t["name"] for t in tools_for(room())] == REM + MEM + ["request_change", "upgrade_status"]
     assert [t["name"] for t in tools_for(room(POD()))][0] == "music"
     tools = {t["name"]: t for t in tools_for(room(LAMP(), RAD(), POD()))}
     assert set(tools) >= {"set_lights", "set_heating", "music"}
     assert tools["music"]["input_schema"]["properties"]["device"]["enum"] == ["Bedroom homepod"]
     assert "Desk lamp" in tools["set_lights"]["description"]
-    assert [t["name"] for t in tools_for(room(), upgrades=False)] == ["add_reminder"] + MEM
+    assert [t["name"] for t in tools_for(room(), upgrades=False)] == REM + MEM
     assert tools_for(room(), upgrades=False, web=True)[-1]["type"] == "web_search_20260318"
+
+
+def test_list_reminders():
+    s = settings(); mem = Memory(":memory:"); a = Actions(FakeHome(s), mem, s)
+    assert a.list_reminders().reply == "No reminders saved."
+    import time
+    mem.add_reminder("buy screws", None); mem.add_reminder("call mum", time.time() + 600)
+    lines = a.list_reminders().reply.splitlines()
+    assert lines[0].startswith("1. call mum (") and ("today)" in lines[0] or "tomorrow)" in lines[0])
+    assert lines[1] == "2. buy screws (no time set)"
+
+
+@pytest.mark.asyncio
+async def test_cancel_reminder_by_number_and_name():
+    s = settings(anthropic_key="x"); mem = Memory(":memory:")
+    mem.add_reminder("buy screws", None); mem.add_reminder("call mum", None); mem.add_reminder("water plants", None)
+    a = Actions(FakeHome(s), mem, s)
+    r = a.cancel_reminder("2")
+    assert r.ok and r.changed and r.reply == "Cancelled reminder: call mum."
+    assert [x["text"] for x in mem.reminders()] == ["buy screws", "water plants"]
+    fake = FakeClaude([resp("tool_use", Block(type="tool_use", id="t1", name="cancel_reminder", input={"reminder": "Water Plants"})),
+                       resp("end_turn", Block(type="text", text="Cancelled: water plants."))])
+    mem.log("phone", "user", "cancel the plants reminder")
+    out = await Brain(a, mem, s, client=fake).respond("cancel the plants reminder")
+    assert out.actions == [{"r": "Cancelled reminder: water plants.", "ok": True}]
+    assert [x["text"] for x in mem.reminders()] == ["buy screws"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_missing_reminder_changes_nothing():
+    s = settings(anthropic_key="x"); mem = Memory(":memory:")
+    mem.add_reminder("buy screws", None); mem.add_reminder("buy milk", None)
+    a = Actions(FakeHome(s), mem, s)
+    assert not a.cancel_reminder("5").ok and a.cancel_reminder("5").reply == "There's no reminder 5."
+    r = a.cancel_reminder("dentist")
+    assert not r.ok and not r.changed and r.reply == "There's no reminder matching 'dentist'."
+    assert not a.cancel_reminder("buy").ok  # matches two: asks which
+    fake = FakeClaude([resp("tool_use", Block(type="tool_use", id="t1", name="cancel_reminder", input={"reminder": "dentist"})),
+                       resp("end_turn")])
+    mem.log("phone", "user", "cancel the dentist reminder")
+    out = await Brain(a, mem, s, client=fake).respond("cancel the dentist reminder")
+    assert "Cancelled" not in out.reply and fake.calls[1]["messages"][-1]["content"][0]["is_error"] is True
+    assert len(mem.reminders()) == 2
 
 
 def test_no_tool_mentions_an_absent_device():

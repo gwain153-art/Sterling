@@ -409,6 +409,37 @@ class Actions:
         when = f" at {fmt_due(due)}" if due else ""
         return Result(f"Saved: {text}{when}.", REMIND, changed=True)
 
+    def list_reminders(self) -> Result:
+        """George's open reminders, numbered in the order the phone shows them."""
+        rems = self.mem.reminders()
+        if not rems:
+            return Result("No reminders saved.", ["Reminders"])
+        return Result("\n".join(f"{i}. {r['text']} ({fmt_due(r['due']) if r['due'] else 'no time set'})"
+                                for i, r in enumerate(rems, 1)), ["Reminders"])
+
+    def cancel_reminder(self, which: str) -> Result:
+        """Cancel one reminder by its number in list_reminders or by its text."""
+        which = str(which or "").strip().rstrip(".")
+        rems = self.mem.reminders()
+        if not which:
+            return fail("Which reminder? Give its number or name.")
+        if which.isdigit():
+            n = int(which)
+            if not 1 <= n <= len(rems):
+                return fail(f"There's no reminder {n}." + ("" if rems else " There are no reminders saved."))
+            hits = [rems[n - 1]]
+        else:
+            hits = [r for r in rems if r["text"].lower() == which.lower()] or \
+                   [r for r in rems if which.lower() in r["text"].lower()]
+        if not hits:
+            return fail(f"There's no reminder matching '{which}'.")
+        if len(hits) > 1:
+            return fail("More than one reminder matches: " + "; ".join(r["text"] for r in hits) + ". Which one?")
+        r = hits[0]
+        self.mem.finish_reminder(r["id"])
+        when = f" ({fmt_due(r['due'])})" if r["due"] else ""
+        return Result(f"Cancelled reminder: {r['text']}{when}.", REMIND, changed=True)
+
     def connected(self, intent: str) -> bool:
         """Whether the device a fast-lane command needs is connected."""
         kind = NEEDS.get(intent)

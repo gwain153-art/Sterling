@@ -46,6 +46,7 @@ Doing things
 - Use your tools to act; several steps in one turn are fine. Change devices only when he asks.
 - Only say something happened when a tool result this turn confirms it, and if a tool failed, say so plainly.
 - Your earlier replies may start with [done: ...] or [failed: ...]. The system adds these records to show what really happened that turn, including fast-lane commands and tile taps, which are yours too. Trust them, never write them yourself, and don't apologise for or redo what they confirm.
+- To cancel a reminder, use cancel_reminder (list_reminders first if it's unclear which). Say which reminder was cancelled only after the tool confirms it, using its words; if it fails or several match, say so or ask.
 - The room list in the turn note is complete. A device that isn't listed isn't connected: don't offer to control it or guess its state.
 - For anything about the world (news, facts, times, prices, sport) use web_search rather than guessing. For the weather here, prefer weather_forecast when you have it. If you still don't know, say so.
 
@@ -265,6 +266,11 @@ def tools_for(room, upgrades: bool = True, web: bool = False) -> list[dict]:
                       + ", ".join(d.name for d in mode) + ".", "input_schema": {"type": "object", "properties": props}})
     tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
                   "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}})
+    tools.append({"name": "list_reminders", "description": "List George's saved reminders, numbered, with the time each is set for.",
+                  "input_schema": {"type": "object", "properties": {}}})
+    tools.append({"name": "cancel_reminder", "description": "Cancel one saved reminder, by its number from list_reminders or by its text.",
+                  "input_schema": {"type": "object", "properties": {"reminder": {"type": "string", "description": "E.g. '2' or 'call mum'."}},
+                                   "required": ["reminder"]}})
     if room.calendar:
         tools.append({"name": "calendar", "description": "Read George's calendar: events from a day for a number of days.",
                       "input_schema": {"type": "object", "properties": {
@@ -371,6 +377,10 @@ class Brain:
             if args.get("when"):
                 _, due = parse_when(args["when"], dt.datetime.now().astimezone())
             return await self.a.remind(text, due)
+        if name == "list_reminders":
+            return self.a.list_reminders()
+        if name == "cancel_reminder":
+            return self.a.cancel_reminder(args.get("reminder", ""))
         if name == "calendar":
             return await self.a.calendar_events(args.get("start"), int(args.get("days") or 1))
         if name == "weather_forecast":
@@ -472,7 +482,7 @@ class Brain:
                         r = await self._tool(b.name, b.input if isinstance(b.input, dict) else {})
                         route += [x for x in r.route if x not in route]
                         changed = changed or r.changed
-                        if b.name not in ("search_past", "calendar", "weather_forecast", "upgrade_status") or not r.ok:
+                        if b.name not in ("search_past", "calendar", "weather_forecast", "upgrade_status", "list_reminders") or not r.ok:
                             acts.append({"r": r.reply, "ok": r.ok})
                         results.append({"type": "tool_result", "tool_use_id": b.id, "content": r.reply, "is_error": not r.ok})
                 if results:
