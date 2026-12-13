@@ -226,7 +226,43 @@ def tools_for(room, upgrades: bool = True, web: bool = False) -> list[dict]:
                           "query": {"type": "string", "description": "What to search for, e.g. 'Arctic Monkeys', 'Mr Brightside by The Killers', 'Discover Weekly', 'chill lo-fi'."},
                           "media_type": {"type": "string", "enum": ["track", "album", "artist", "playlist", "radio"], "description": "Leave out if unsure."},
                           "radio": {"type": "boolean", "description": "Keep playing similar music after it ends."},
+                          "enqueue": {"type": "string", "enum": ["replace", "next", "add"],
+                                      "description": "replace (default): play it now. next: play it after the current song. add: put it at the end of the queue."},
                           "device": _device_prop(able)}, "required": ["query"]}})
+        tools.append({"name": "music_search", "description": "Search Spotify without playing anything: to answer questions "
+                      "(what albums an artist has, who sings a song, newest release) or to find the exact name before play_music.",
+                      "input_schema": {"type": "object", "properties": {
+                          "query": {"type": "string"},
+                          "media_type": {"type": "string", "enum": ["track", "album", "artist", "playlist", "radio"], "description": "Leave out to search everything."}},
+                          "required": ["query"]}})
+        tools.append({"name": "music_library", "description": "George's own Spotify library: his playlists, saved albums, followed artists "
+                      "and liked songs. Use it for 'my playlists', 'one of my playlists', 'my liked songs', and to find his playlist names.",
+                      "input_schema": {"type": "object", "properties": {
+                          "media_type": {"type": "string", "enum": ["playlist", "album", "artist", "track"], "description": "Default playlist. track = his liked songs."},
+                          "search": {"type": "string", "description": "Only items whose name contains this."},
+                          "favorites": {"type": "boolean", "description": "Only ones he has favourited."}}}})
+        tools.append({"name": "music_queue", "description": "What's playing now on a speaker, how far in, what's next, how much is queued, and shuffle/repeat.",
+                      "input_schema": {"type": "object", "properties": {"device": _device_prop(able)}}})
+        tools.append({"name": "seek", "description": "Jump to a point in the current song.",
+                      "input_schema": {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0, "description": "From the start of the song."},
+                                       "device": _device_prop(able)}, "required": ["seconds"]}})
+        liking = [d for d in able if d.like_button]
+        if liking:
+            tools.append({"name": "like_song", "description": "Save the song playing now to George's favourites ('I like this one', 'save this song').",
+                          "input_schema": {"type": "object", "properties": {"device": _device_prop(liking)}}})
+    if media:
+        tools.append({"name": "set_volume", "description": "Set a speaker's volume to an exact percentage. Speakers: " + ", ".join(d.name for d in media) + ".",
+                      "input_schema": {"type": "object", "properties": {"percent": {"type": "integer", "minimum": 0, "maximum": 100},
+                                       "device": _device_prop(media)}, "required": ["percent"]}})
+    mode = [d for d in media if d.can_shuffle or d.can_repeat]
+    if mode:
+        props = {"device": _device_prop(mode)}
+        if any(d.can_shuffle for d in mode):
+            props["shuffle"] = {"type": "boolean"}
+        if any(d.can_repeat for d in mode):
+            props["repeat"] = {"type": "string", "enum": ["off", "all", "one"], "description": "all: the queue; one: this track."}
+        tools.append({"name": "shuffle_repeat", "description": "Turn shuffle and/or repeat on or off on a speaker. Speakers that can: "
+                      + ", ".join(d.name for d in mode) + ".", "input_schema": {"type": "object", "properties": props}})
     tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
                   "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}})
     if room.calendar:
@@ -306,8 +342,24 @@ class Brain:
             return await self.a.heating(temp=float(args["temperature"]), target=dev)
         if name == "music":
             return await self.a.music(args["action"], target=dev)
+        if name == "shuffle_repeat":
+            sh = args.get("shuffle")
+            return await self.a.shuffle_repeat(sh if isinstance(sh, bool) else None, args.get("repeat"), target=dev)
         if name == "play_music":
-            return await self.a.play_music(args.get("query", ""), args.get("media_type"), target=dev, radio=bool(args.get("radio")))
+            return await self.a.play_music(args.get("query", ""), args.get("media_type"), target=dev, radio=bool(args.get("radio")),
+                                           enqueue=args.get("enqueue") or "replace")
+        if name == "music_search":
+            return await self.a.music_search(args.get("query", ""), args.get("media_type"))
+        if name == "music_library":
+            return await self.a.music_library(args.get("media_type") or "playlist", args.get("search") or "", bool(args.get("favorites")))
+        if name == "music_queue":
+            return await self.a.music_queue(target=dev)
+        if name == "like_song":
+            return await self.a.like_song(target=dev)
+        if name == "set_volume":
+            return await self.a.set_volume(args.get("percent"), target=dev)
+        if name == "seek":
+            return await self.a.seek(args.get("seconds"), target=dev)
         if name == "request_change":
             if not self._from_george:
                 return Result("Refused: upgrades can only be proposed from George's own chat.", ok=False)

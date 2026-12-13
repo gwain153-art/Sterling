@@ -134,7 +134,7 @@ async def test_music_assistant_speaker_replaces_the_plain_one_and_plays_by_name(
     base = fake_ha_handler(states, areas, calls)
     def handler(req):
         if req.url.path == "/api/template" and "integration_entities" in json.loads(req.content)["template"]:
-            return httpx.Response(200, text=json.dumps(["media_player.pod_ma"]))
+            return httpx.Response(200, text=json.dumps([{"id": "media_player.pod_ma", "entry": "E", "like": ""}]))
         return base(req)
     s = settings(ha_url="http://ha", ha_token="tok", area="bedroom")
     h = ha(s, handler)
@@ -153,3 +153,33 @@ async def test_without_music_assistant_speakers_cant_play_by_name():
     h = ha(s, fake_ha_handler(STATES, AREAS, calls))  # Music Assistant not set up
     r = await h.refresh()
     assert [d.search for d in r.of("media")] == [False]
+
+
+@pytest.mark.asyncio
+async def test_music_assistant_search_library_queue_and_like_calls():
+    calls, seen = [], []
+    base = fake_ha_handler(STATES, AREAS, calls)
+    def handler(req):
+        if req.url.path == "/api/template" and "integration_entities" in json.loads(req.content)["template"]:
+            return httpx.Response(200, text=json.dumps([{"id": "media_player.pod", "entry": "E1", "like": "button.pod_favorite_current_song"}]))
+        if "return_response" in str(req.url):
+            seen.append((req.url.path, json.loads(req.content)))
+            body = {"media_player.pod": {"items": 3}} if req.url.path.endswith("get_queue") else {"items": [{"name": "Gym"}]}
+            return httpx.Response(200, json={"changed_states": [], "service_response": body})
+        return base(req)
+    s = settings(ha_url="http://ha", ha_token="tok", area="bedroom")
+    h = ha(s, handler)
+    r = await h.refresh()
+    pod = r.of("media")[0]
+    assert pod.search and pod.ma_entry == "E1" and pod.like_button == "button.pod_favorite_current_song"
+    assert await h.music_library("E1", "playlist", "gym") == {"items": [{"name": "Gym"}]}
+    assert await h.music_queue("media_player.pod") == {"items": 3}
+    await h.music_search("E1", "AM", "album")
+    assert seen[0] == ("/api/services/music_assistant/get_library", {"config_entry_id": "E1", "media_type": "playlist", "limit": 25, "order_by": "name", "search": "gym"})
+    assert seen[2][1] == {"config_entry_id": "E1", "name": "AM", "limit": 5, "media_type": ["album"]}
+    await h.press("button.pod_favorite_current_song"); await h.set_volume("media_player.pod", 35); await h.seek("media_player.pod", 61)
+    await h.play_music("media_player.pod", "AM", "album", enqueue="add")
+    assert calls[-4:] == [("/api/services/button/press", {"entity_id": "button.pod_favorite_current_song"}),
+                          ("/api/services/media_player/volume_set", {"entity_id": "media_player.pod", "volume_level": 0.35}),
+                          ("/api/services/media_player/media_seek", {"entity_id": "media_player.pod", "seek_position": 61}),
+                          ("/api/services/music_assistant/play_media", {"entity_id": "media_player.pod", "media_id": "AM", "enqueue": "add", "media_type": "album"})]

@@ -180,3 +180,65 @@ async def test_play_music_action():
     home.room.devices = [Device("media_player.pod", "media", "Bedroom homepod")]
     r = await a.play_music("Arctic Monkeys")
     assert not r.ok and "Spotify isn't connected" in r.reply
+
+
+@pytest.mark.asyncio
+async def test_shuffle_and_repeat():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    r = await a.shuffle_repeat(shuffle=True)
+    assert r.ok and r.reply == "Shuffle on for Demo speaker." and home.room.of("media")[0].shuffle
+    r = await a.shuffle_repeat(repeat="one")
+    assert r.ok and r.reply == "Repeat this track for Demo speaker." and home.calls[-1] == ("shuffle_repeat", "media_player.demo_speaker", None, "one")
+    assert not (await a.shuffle_repeat()).ok
+    assert "shuffle on" in a.snapshot()
+    names_ = [t["name"] for t in tools_for(home.room, upgrades=False)]
+    assert "shuffle_repeat" in names_
+    home.room.devices = [Device("media_player.pod", "media", "Bedroom homepod")]
+    assert "shuffle_repeat" not in [t["name"] for t in tools_for(home.room, upgrades=False)]
+    assert not (await a.shuffle_repeat(shuffle=True)).ok
+
+
+def test_shuffle_support_read_from_home_assistant():
+    from sterling.home import device_from_state
+    d = device_from_state({"entity_id": "media_player.bedroom", "state": "playing",
+                           "attributes": {"friendly_name": "Bedroom homepod", "supported_features": 32768 | 262144 | 1,
+                                          "shuffle": True, "repeat": "all"}})
+    assert d.can_shuffle and d.can_repeat and d.shuffle and d.repeat == "all"
+
+
+@pytest.mark.asyncio
+async def test_spotify_abilities_through_music_assistant():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    r = await a.music_search("arctic monkeys")
+    assert r.ok and "Songs: Arctic Monkeys (song) by Demo Band (Demo Album)" in r.reply and "Playlists: Arctic Monkeys Mix (by Spotify)" in r.reply
+    r = await a.music_library("playlist", search="gym")
+    assert r.ok and r.reply == "George's playlists matching 'gym' (1): Gym"
+    r = await a.music_queue()
+    assert "On Demo speaker: Lo-fi beats by Demo Band (Demo Album) (1:05 of 3:20)." in r.reply and "Next: Next One by Demo Band." in r.reply
+    r = await a.play_music("Mr Brightside", "track", enqueue="next")
+    assert r.reply == "Mr Brightside will play next on Demo speaker." and home.room.of("media")[0].track == "Lo-fi beats"
+    assert (await a.play_music("AM", "album", enqueue="add")).reply == "Added AM to the queue on Demo speaker."
+    r = await a.like_song()
+    assert r.ok and home.calls[-1] == ("press", "button.demo_speaker_favorite_current_song")
+    r = await a.set_volume(45)
+    assert r.ok and r.reply == "Demo speaker volume 45%." and "volume 45%" in a.snapshot()
+    assert (await a.seek(90)).reply == "Skipped to 1:30 on Demo speaker."
+    assert not (await a.seek(500)).ok  # past the end of a 3:20 track
+    names_ = {t["name"] for t in tools_for(home.room, upgrades=False)}
+    assert {"play_music", "music_search", "music_library", "music_queue", "like_song", "set_volume", "seek", "shuffle_repeat"} <= names_
+
+
+@pytest.mark.asyncio
+async def test_spotify_abilities_need_music_assistant():
+    s = settings()
+    home = FakeHome(s, devices=[Device("media_player.pod", "media", "Bedroom homepod", playing=True)])
+    a = Actions(home, Memory(":memory:"), s)
+    for r in (await a.music_search("x"), await a.music_library(), await a.music_queue(), await a.like_song(), await a.seek(10)):
+        assert not r.ok and "Music Assistant" in r.reply
+    assert (await a.set_volume(20)).ok  # plain speakers still take an exact volume
+    names_ = {t["name"] for t in tools_for(home.room, upgrades=False)}
+    assert not names_ & {"play_music", "music_search", "music_library", "music_queue", "like_song", "seek"}

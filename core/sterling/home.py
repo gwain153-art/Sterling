@@ -43,6 +43,14 @@ class Device:
     playing: bool = False      # media
     track: str = ""            # media
     search: bool = False       # media: can play anything by name (a Music Assistant player: Spotify and more)
+    ma_entry: str = ""         # media: Music Assistant's config entry (for search and library), if it's an MA player
+    like_button: str = ""      # media: Music Assistant's "favorite current song" button for this player
+    can_shuffle: bool = False  # media: supports shuffle on/off
+    can_repeat: bool = False   # media: supports repeat off/all/one
+    shuffle: bool = False      # media: shuffle is on now
+    repeat: str = ""           # media: "off", "all" or "one" now ("" if unknown)
+    volume: int | None = None  # media: percent, if the speaker reports it
+    duration: float | None = None  # media: length of the current track, seconds
     current: float | None = None   # heating, °C now
     target: float | None = None    # heating, °C set
 
@@ -77,6 +85,10 @@ class Room:
         return None
 
 
+# Home Assistant media_player supported_features bits.
+SHUFFLE_SET, REPEAT_SET = 32768, 262144
+
+
 def device_from_state(state: dict, name_override: str = "") -> Device | None:
     """Turn one Home Assistant state into a Device, or None if it isn't a device Sterling handles."""
     eid = state.get("entity_id", "")
@@ -106,6 +118,14 @@ def device_from_state(state: dict, name_override: str = "") -> Device | None:
     elif kind == "media":
         d.playing = state.get("state") == "playing"
         d.track = " - ".join(x for x in (a.get("media_title"), a.get("media_artist")) if x)
+        features = a.get("supported_features") or 0
+        d.can_shuffle = bool(features & SHUFFLE_SET)
+        d.can_repeat = bool(features & REPEAT_SET)
+        vol = a.get("volume_level")
+        d.volume = round(vol * 100) if isinstance(vol, (int, float)) else None
+        d.duration = a.get("media_duration") if isinstance(a.get("media_duration"), (int, float)) else None
+        d.shuffle = bool(a.get("shuffle"))
+        d.repeat = a.get("repeat") or ""
     return d
 
 
@@ -169,14 +189,31 @@ class HomeAssistant:
         if r.status_code >= 400:
             raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
 
-    async def _music_players(self) -> set[str]:
-        """Media players that Music Assistant runs, which can play anything by name. Empty if it isn't set up."""
+    MA_PLAYERS = ('{% set ns = namespace(l=[]) %}{% for e in integration_entities("music_assistant") if e.startswith("media_player.") %}'
+                  '{% set fav = device_entities(device_id(e)) | select("match", "button\\..*favorite") | list %}'
+                  '{% set ns.l = ns.l + [{"id": e, "entry": config_entry_id(e), "like": fav[0] if fav else ""}] %}'
+                  '{% endfor %}{{ ns.l | tojson }}')
+
+    async def _music_players(self) -> dict[str, dict]:
+        """Media players that Music Assistant runs (they can play anything by name), with the config entry its
+        search and library need and the player's "favorite current song" button. Empty if it isn't set up."""
         try:
-            r = await self.client.post("/api/template", json={"template": "{{ integration_entities('music_assistant') | tojson }}"})
-            ids = json.loads(r.text) if r.status_code < 400 else []
+            r = await self.client.post("/api/template", json={"template": self.MA_PLAYERS})
+            items = json.loads(r.text) if r.status_code < 400 else []
         except (httpx.HTTPError, ValueError):
-            return set()
-        return {x for x in ids if isinstance(x, str) and x.startswith("media_player.")}
+            return {}
+        return {x["id"]: x for x in items if isinstance(x, dict) and str(x.get("id", "")).startswith("media_player.")}
+
+    async def _call_response(self, domain: str, service: str, data: dict):
+        """A service that answers (Music Assistant's search, library and queue)."""
+        try:
+            r = await self.client.post(f"/api/services/{domain}/{service}?return_response", json=data)
+        except httpx.HTTPError as e:
+            raise HomeError(f"{domain}.{service}: {type(e).__name__}") from e
+        if r.status_code >= 400:
+            raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
+        body = r.json()
+        return body.get("service_response", body) if isinstance(body, dict) else body
 
     async def _area_entities(self) -> list[str]:
         """Every entity Home Assistant has in STERLING_AREA (by area id or name)."""
@@ -210,9 +247,10 @@ class HomeAssistant:
             log.warning("couldn't read devices: %s", e)
             wanted, states = [], {}
         devs = [d for e in wanted if e in states and (d := device_from_state(states[e]))]
-        players = await self._music_players() if any(d.kind == "media" for d in devs) else set()
+        players = await self._music_players() if any(d.kind == "media" for d in devs) else {}
         for d in devs:
-            d.search = d.id in players
+            if p := players.get(d.id):
+                d.search, d.ma_entry, d.like_button = True, p.get("entry") or "", p.get("like") or ""
         # Music Assistant adds its own copy of a speaker (the HomePod over AirPlay). Keep that one, which can
         # also play things by name, and drop the plain one with the same name so there is one tile per speaker.
         named = {d.name.lower() for d in devs if d.search}
@@ -316,16 +354,54 @@ class HomeAssistant:
         if action in ("play", "pause") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"
 
-    async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False) -> None:
-        """Search and play through Music Assistant: "Arctic Monkeys", "Bohemian Rhapsody by Queen", a playlist..."""
-        data = {"entity_id": entity, "media_id": query, "enqueue": "replace"}
+    async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False,
+                         enqueue: str = "replace") -> None:
+        """Search and play through Music Assistant: "Arctic Monkeys", "Bohemian Rhapsody by Queen", a playlist...
+        enqueue: replace (play now, drop the queue), next (after this track) or add (end of the queue)."""
+        data = {"entity_id": entity, "media_id": query, "enqueue": enqueue}
         if media_type:
             data["media_type"] = media_type
         if radio:
             data["radio_mode"] = True
         await self._call("music_assistant", "play_media", data)
-        if d := self.room.find(entity, "media"):
+        if enqueue == "replace" and (d := self.room.find(entity, "media")):
             d.playing = True
+
+    async def music_search(self, entry: str, query: str, media_type: str | None = None, limit: int = 5) -> dict:
+        data = {"config_entry_id": entry, "name": query, "limit": limit}
+        if media_type:
+            data["media_type"] = [media_type]
+        return await self._call_response("music_assistant", "search", data)
+
+    async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
+        data = {"config_entry_id": entry, "media_type": media_type, "limit": limit, "order_by": "name"}
+        if search:
+            data["search"] = search
+        if favorite:
+            data["favorite"] = True
+        return await self._call_response("music_assistant", "get_library", data)
+
+    async def music_queue(self, entity: str) -> dict:
+        r = await self._call_response("music_assistant", "get_queue", {"entity_id": entity})
+        return r.get(entity, {}) if isinstance(r, dict) else {}
+
+    async def press(self, button: str) -> None:
+        await self._call("button", "press", {"entity_id": button})
+
+    async def set_volume(self, entity: str, percent: int) -> None:
+        await self._call("media_player", "volume_set", {"entity_id": entity, "volume_level": round(percent / 100, 2)})
+
+    async def seek(self, entity: str, seconds: float) -> None:
+        await self._call("media_player", "media_seek", {"entity_id": entity, "seek_position": seconds})
+
+    async def shuffle_repeat(self, entity: str, shuffle: bool | None = None, repeat: str | None = None) -> None:
+        if shuffle is not None:
+            await self._call("media_player", "shuffle_set", {"entity_id": entity, "shuffle": shuffle})
+        if repeat is not None:
+            await self._call("media_player", "repeat_set", {"entity_id": entity, "repeat": repeat})
+        if d := self.room.find(entity, "media"):
+            d.shuffle = d.shuffle if shuffle is None else shuffle
+            d.repeat = d.repeat if repeat is None else repeat
 
     async def notify(self, message: str) -> None:
         if not self.s.notify_service:
@@ -343,7 +419,9 @@ class FakeHome:
             devices = [Device("light.demo_lamp", "light", "Demo lamp", on=True, brightness=60, colour=True, whites=True,
                               kelvin_range=(2500, 6500), effects=["Aurora", "Candlelight"]),
                        Device("climate.demo_radiator", "heating", "Demo radiator", current=19.5, target=20.0),
-                       Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats", search=True)]
+                       Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats", search=True,
+                              ma_entry="demo", like_button="button.demo_speaker_favorite_current_song",
+                              can_shuffle=True, can_repeat=True, repeat="off", volume=30, duration=200)]
         tomorrow = dt.datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0) + dt.timedelta(days=1)
         self.room = Room(online=True, devices=devices, calendar=True, next_event="Work", next_event_when=tomorrow.isoformat())
         self.room.weather, self.room.weather_entity = "cloudy, 8°C", "weather.demo"
@@ -408,10 +486,46 @@ class FakeHome:
         elif action == "next":
             d.track = "Next track"
 
-    async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False) -> None:
+    async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False,
+                         enqueue: str = "replace") -> None:
         d = self._dev(entity, "media")
-        self.calls.append(("play_music", entity, query, media_type, radio))
-        d.playing, d.track = True, query
+        self.calls.append(("play_music", entity, query, media_type, radio) + ((enqueue,) if enqueue != "replace" else ()))
+        if enqueue == "replace":
+            d.playing, d.track = True, query
+
+    async def music_search(self, entry: str, query: str, media_type: str | None = None, limit: int = 5) -> dict:
+        self.calls.append(("music_search", entry, query, media_type))
+        art = [{"name": "Demo Band"}]
+        return {"artists": art, "albums": [{"name": "Demo Album", "artists": art}],
+                "tracks": [{"name": f"{query.title()} (song)", "artists": art, "album": {"name": "Demo Album"}}],
+                "playlists": [{"name": f"{query.title()} Mix", "owner": "Spotify"}], "radio": []}
+
+    async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
+        self.calls.append(("music_library", entry, media_type, search, favorite))
+        return {"items": [{"name": n} for n in ("Chill Evenings", "Gym", "Road Trip") if search.lower() in n.lower()]}
+
+    async def music_queue(self, entity: str) -> dict:
+        d = self._dev(entity, "media")
+        art = [{"name": "Demo Band"}]
+        return {"items": 12, "shuffle_enabled": d.shuffle, "repeat_mode": d.repeat or "off", "elapsed_time": 65,
+                "current_item": {"name": d.track, "duration": 200, "media_item": {"name": d.track, "artists": art, "album": {"name": "Demo Album"}}},
+                "next_item": {"name": "Demo Band - Next One", "media_item": {"name": "Next One", "artists": art}}}
+
+    async def press(self, button: str) -> None:
+        self.calls.append(("press", button))
+
+    async def set_volume(self, entity: str, percent: int) -> None:
+        self._dev(entity, "media").volume = percent
+        self.calls.append(("set_volume", entity, percent))
+
+    async def seek(self, entity: str, seconds: float) -> None:
+        self.calls.append(("seek", entity, seconds))
+
+    async def shuffle_repeat(self, entity: str, shuffle: bool | None = None, repeat: str | None = None) -> None:
+        d = self._dev(entity, "media")
+        self.calls.append(("shuffle_repeat", entity, shuffle, repeat))
+        d.shuffle = d.shuffle if shuffle is None else shuffle
+        d.repeat = d.repeat if repeat is None else repeat
 
     async def notify(self, message: str) -> None:
         self.notifications.append(message)

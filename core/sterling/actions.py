@@ -84,6 +84,30 @@ def last_sent(action: str, ts: float, now: float) -> str:
     return f"Last sent: {MUSIC_WORDS.get(action, action)}, {'just now' if mins < 1 else f'{mins} min ago'}"
 
 
+def _artists(x: dict) -> str:
+    return ", ".join(a.get("name", "") for a in x.get("artists") or [] if isinstance(a, dict) and a.get("name"))
+
+
+def _item(x: dict) -> str:
+    """One Spotify item for Claude: "Do I Wanna Know? by Arctic Monkeys (AM)"."""
+    if not isinstance(x, dict):
+        return str(x)
+    s = x.get("name") or "?"
+    if by := _artists(x):
+        s += f" by {by}"
+    alb = x.get("album")
+    if isinstance(alb, dict) and alb.get("name") and alb.get("name") != x.get("name"):
+        s += f" ({alb['name']})"
+    if x.get("owner"):
+        s += f" (by {x['owner']})"
+    return s
+
+
+def _mmss(s) -> str:
+    s = int(s or 0)
+    return f"{s // 60}:{s % 60:02d}"
+
+
 def names(devs) -> str:
     n = [d.name for d in devs]
     return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " and " + n[-1]
@@ -217,7 +241,7 @@ class Actions:
         return r
 
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
-                         radio: bool = False) -> Result:
+                         radio: bool = False, enqueue: str = "replace") -> Result:
         """Play something by name (Spotify through Music Assistant) on one speaker."""
         query = " ".join(str(query or "").split())[:200]
         if not query:
@@ -233,10 +257,142 @@ class Actions:
         else:
             d = next((x for x in able if x.playing), able[0])
         kind = media_type if media_type in ("track", "album", "artist", "playlist", "radio") else None
-        r = await self._do([self.home.play_music(d.id, query, kind, radio)], [HA, d.name], f"Playing {query} on {d.name}.")
-        if r.ok:
+        enqueue = enqueue if enqueue in ("replace", "next", "add") else "replace"
+        msg = {"replace": f"Playing {query} on {d.name}.", "next": f"{query} will play next on {d.name}.",
+               "add": f"Added {query} to the queue on {d.name}."}[enqueue]
+        call = self.home.play_music(d.id, query, kind, radio, enqueue) if enqueue != "replace" else self.home.play_music(d.id, query, kind, radio)
+        r = await self._do([call], [HA, d.name], msg)
+        if r.ok and enqueue == "replace":
             self.last_music[d.id] = ("play", time.time())
         return r
+
+    # ---------- Spotify through Music Assistant: search, library, queue, like, volume, seek ----------
+    def _music_player(self, target: str | None, need: str = "search"):
+        """The speaker for a Music Assistant request: the named one, else the playing one, else the first."""
+        able = [d for d in self.room.of("media") if getattr(d, need)]
+        if not able:
+            return None, fail("Spotify isn't connected to a speaker yet (Music Assistant isn't set up).", [HA])
+        if target:
+            d = self.room.find(target, "media")
+            if d is None or d not in able:
+                return None, fail(f"{target} can't do that. These can: {names(able)}.", [HA])
+            return d, None
+        return next((x for x in able if x.playing), able[0]), None
+
+    async def _ask(self, coro, route):
+        try:
+            return await coro, None
+        except HomeError:
+            return None, fail("I couldn't reach Music Assistant for that.", route)
+
+    async def music_search(self, query: str, media_type: str | None = None) -> Result:
+        """Search Spotify. Read-only: the result is for Claude to answer from or pick what to play."""
+        query = " ".join(str(query or "").split())[:200]
+        if not query:
+            return fail("Search for what?")
+        d, err = self._music_player(None)
+        if err:
+            return err
+        kind = media_type if media_type in ("track", "album", "artist", "playlist", "radio") else None
+        res, err = await self._ask(self.home.music_search(d.ma_entry, query, kind), [HA, "Spotify"])
+        if err:
+            return err
+        lines = []
+        for key, label in (("tracks", "Songs"), ("albums", "Albums"), ("artists", "Artists"), ("playlists", "Playlists"), ("radio", "Radio")):
+            items = [_item(x) for x in (res or {}).get(key) or []][:6]
+            if items:
+                lines.append(f"{label}: " + "; ".join(items))
+        return Result(f"Spotify results for '{query}': " + (" | ".join(lines) if lines else "nothing found."), [HA, "Spotify"])
+
+    async def music_library(self, media_type: str = "playlist", search: str = "", favorites: bool = False) -> Result:
+        """George's own Spotify library: playlists, saved albums, followed artists, liked songs."""
+        d, err = self._music_player(None)
+        if err:
+            return err
+        kind = media_type if media_type in ("playlist", "album", "artist", "track", "radio") else "playlist"
+        res, err = await self._ask(self.home.music_library(d.ma_entry, kind, search, favorites), [HA, "Spotify"])
+        if err:
+            return err
+        items = [_item(x) for x in (res or {}).get("items") or []]
+        what = {"playlist": "playlists", "album": "albums", "artist": "artists", "track": "songs", "radio": "radio stations"}[kind]
+        head = f"George's {'favourite ' if favorites else ''}{what}" + (f" matching '{search}'" if search else "")
+        return Result(f"{head} ({len(items)}{'+' if len(items) >= 25 else ''}): " + ("; ".join(items) if items else "none."), [HA, "Spotify"])
+
+    async def music_queue(self, target: str | None = None) -> Result:
+        """What's playing, how far in, what's next, and the shuffle/repeat state."""
+        d, err = self._music_player(target)
+        if err:
+            return err
+        q, err = await self._ask(self.home.music_queue(d.id), [HA, d.name])
+        if err:
+            return err
+        cur, nxt = (q or {}).get("current_item") or {}, (q or {}).get("next_item") or {}
+        if not cur:
+            return Result(f"Nothing is queued on {d.name}.", [HA, d.name])
+        pos, dur = q.get("elapsed_time"), cur.get("duration")
+        at = f" ({_mmss(pos)} of {_mmss(dur)})" if isinstance(pos, (int, float)) and dur else ""
+        parts = [f"On {d.name}: {_item(cur.get('media_item') or cur)}{at}{'' if d.playing else ', paused'}."]
+        if nxt:
+            parts.append(f"Next: {_item(nxt.get('media_item') or nxt)}.")
+        parts.append(f"{q.get('items', 0)} in the queue; shuffle {'on' if q.get('shuffle_enabled') else 'off'}, repeat {q.get('repeat_mode', 'off')}.")
+        return Result(" ".join(parts), [HA, d.name])
+
+    async def like_song(self, target: str | None = None) -> Result:
+        """Save the song that's playing to George's favourites (Music Assistant's "favorite current song")."""
+        d, err = self._music_player(target, need="like_button")
+        if err:
+            return err
+        if not d.playing:
+            return fail(f"Nothing is playing on {d.name}.", [HA, d.name])
+        song = d.track or "this song"
+        return await self._do([self.home.press(d.like_button)], [HA, d.name], f"Saved {song} to your favourites.")
+
+    async def set_volume(self, percent: int, target: str | None = None) -> Result:
+        try:
+            percent = max(0, min(100, int(percent)))
+        except (TypeError, ValueError):
+            return fail("What volume, as a percentage?")
+        devs, err = self._pick("media", target, default_all=False)
+        if err:
+            return err
+        d = next((x for x in self.room.of("media") if x.playing and not target), devs[0])
+        r = await self._do([self.home.set_volume(d.id, percent)], [HA, d.name], f"{d.name} volume {percent}%.")
+        if r.ok:
+            self.last_music[d.id] = ("volume_up", time.time())
+        return r
+
+    async def seek(self, seconds: float, target: str | None = None) -> Result:
+        d, err = self._music_player(target)
+        if err:
+            return err
+        try:
+            seconds = max(0.0, float(seconds))
+        except (TypeError, ValueError):
+            return fail("To what point in the song?")
+        if d.duration and seconds >= d.duration:
+            return fail(f"This track is only {_mmss(d.duration)} long.", [HA, d.name])
+        return await self._do([self.home.seek(d.id, seconds)], [HA, d.name], f"Skipped to {_mmss(seconds)} on {d.name}.")
+
+    async def shuffle_repeat(self, shuffle: bool | None = None, repeat: str | None = None,
+                             target: str | None = None) -> Result:
+        """Shuffle on or off and/or repeat off, all or one, on one speaker (the playing one by default)."""
+        if shuffle is None and repeat not in ("off", "all", "one"):
+            return fail("Shuffle on or off, or repeat off, all or one?")
+        repeat = repeat if repeat in ("off", "all", "one") else None
+        able = [d for d in self.room.of("media") if (shuffle is None or d.can_shuffle) and (repeat is None or d.can_repeat)]
+        if not able:
+            return fail(f"{names(self.room.of('media')) or 'No speaker'} can't do that." if self.room.of("media") else NONE_OF["media"])
+        if target:
+            d = self.room.find(target, "media")
+            if d is None or d not in able:
+                return fail(f"{target} can't do that. These can: {names(able)}.", [HA])
+        else:
+            d = next((x for x in able if x.playing), able[0])
+        parts = ([f"shuffle {'on' if shuffle else 'off'}"] if shuffle is not None else []) + \
+                ([f"repeat {'off' if repeat == 'off' else 'this track' if repeat == 'one' else 'on'}"] if repeat else [])
+        msg = " and ".join(parts) + f" for {d.name}."
+        msg = msg[0].upper() + msg[1:]
+        return await self._do([self.home.shuffle_repeat(d.id, shuffle, repeat)], [HA, d.name], msg)
 
     def music_labels(self, now: float | None = None) -> dict[str, str]:
         """The "Last sent" label for each speaker, dropping any idle for an hour."""
@@ -343,7 +499,11 @@ class Actions:
                 elif d.kind == "heating":
                     parts.append(f"- {d.name} (heating): currently {d.current}°, set to {d.target}°")
                 else:
-                    parts.append(f"- {d.name} (speaker): " + (f"playing {d.track}" if d.playing and d.track else "playing" if d.playing else "not playing"))
+                    extra = ([f"shuffle {'on' if d.shuffle else 'off'}"] if d.can_shuffle else []) + \
+                            ([f"repeat {d.repeat}"] if d.can_repeat and d.repeat else []) + \
+                            ([f"volume {d.volume}%"] if d.volume is not None else []) + (["plays anything from Spotify by name"] if d.search else [])
+                    parts.append(f"- {d.name} (speaker): " + (f"playing {d.track}" if d.playing and d.track else "playing" if d.playing else "not playing")
+                                 + (f"; {', '.join(extra)}" if extra else ""))
         else:
             parts.append("No devices are connected, so you can't control anything in the room.")
         parts.append(f"Next calendar event: {fmt_event(r)}" if r.calendar else "No calendar is connected.")
