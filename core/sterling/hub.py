@@ -525,6 +525,9 @@ class Hub:
         if await self.check_alarms():
             changed = True
 
+        if await self.actions.watch_music():
+            changed = True
+
         try:
             await self.proactive.tick()
         except Exception:

@@ -1,6 +1,6 @@
 import pytest
 from types import SimpleNamespace as NS
-from sterling.home import FakeHome, Device, Room
+from sterling.home import FakeHome, Device, Room, HomeError
 from sterling.memory import Memory
 from sterling.actions import Actions
 from sterling.brain import Brain, tools_for, PERSONA
@@ -312,6 +312,88 @@ async def test_a_single_song_carries_on_with_similar_music():
     assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Dreams", "track", True)
     await a.play_music("Rumours", "album")
     assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Rumours", "album", False)
+
+
+def _one_song_queue(home, artist="Zach Bryan"):
+    """Make the fake queue hold just the current song, nothing after it."""
+    async def q(entity):
+        return {"current_item": {"name": "Like Ida", "media_item": {"name": "Like Ida", "artists": [{"name": artist}]}},
+                "next_item": None}
+    home.music_queue = q
+
+
+@pytest.mark.asyncio
+async def test_a_song_with_nothing_after_it_carries_on_with_the_artists_radio():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    _one_song_queue(home)
+    r = await a.play_music("Like Ida by Zach Bryan")          # no type given: Music Assistant found just the song
+    assert r.ok and home.calls[-2:] == [("play_music", "media_player.demo_speaker", "Like Ida by Zach Bryan", None, False),
+                                        ("play_music", "media_player.demo_speaker", "Zach Bryan", "artist", True, "add")]
+
+
+@pytest.mark.asyncio
+async def test_slow_radio_is_tried_twice_then_the_artists_top_tracks_follow():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    real = home.play_music
+    async def slow_radio(entity, query, media_type=None, radio=False, enqueue="replace"):
+        if radio:
+            home.calls.append(("timed out", query))
+            raise HomeError("timed out")
+        await real(entity, query, media_type, radio, enqueue)
+    home.play_music = slow_radio
+    _one_song_queue(home)
+    r = await a.play_music("Like Ida", "track")
+    assert r.ok and r.reply == "Playing Like Ida on Demo speaker."
+    assert home.calls == [("timed out", "Like Ida"), ("timed out", "Like Ida"),
+                          ("play_music", "media_player.demo_speaker", "Like Ida", "track", False),
+                          ("play_music", "media_player.demo_speaker", "Zach Bryan", "artist", False, "add")]
+    home.calls.clear()
+    await a.play_music("Something else")                       # radio not tried yet this time: twice, then top tracks
+    assert home.calls[-3:] == [("timed out", "Zach Bryan"), ("timed out", "Zach Bryan"),
+                               ("play_music", "media_player.demo_speaker", "Zach Bryan", "artist", False, "add")]
+
+
+@pytest.mark.asyncio
+async def test_an_artist_with_songs_queued_is_left_alone():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    await a.play_music("Zach Bryan", "artist")                 # the fake queue has a next song
+    assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Zach Bryan", "artist", False)
+    assert [c for c in home.calls if c[0] == "play_music"] == [home.calls[-1]]
+
+
+@pytest.mark.asyncio
+async def test_music_that_stops_at_the_end_of_a_song_starts_again():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    spk = home.room.of("media")[0]
+    assert not await a.watch_music()                           # playing: noted, nothing done
+    spk.playing, spk.idle = False, True                        # stalled with a song still queued: skip on to it
+    assert await a.watch_music() and home.calls[-1] == ("music", spk.id, "next")
+    _one_song_queue(home)                                      # the queue ran out: the artist's radio, now
+    spk.playing, spk.idle = True, False
+    await a.watch_music()
+    spk.playing, spk.idle = False, True
+    assert await a.watch_music() and home.calls[-1] == ("play_music", spk.id, "Zach Bryan", "artist", True)
+    spk.playing, spk.idle = False, True
+    n = len(home.calls)
+    assert not await a.watch_music() and len(home.calls) == n  # only once per stop, even if it stays stopped
+    await a.music("play"); await a.watch_music()
+    await a.music("pause"); spk.idle = True                    # George paused: stays paused
+    n = len(home.calls)
+    assert not await a.watch_music() and len(home.calls) == n
+
+
+def test_idle_read_from_home_assistant():
+    from sterling.home import device_from_state
+    d = device_from_state({"entity_id": "media_player.soundbar", "state": "idle", "attributes": {}})
+    assert d.idle and not d.playing
 
 
 @pytest.mark.asyncio

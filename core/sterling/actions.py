@@ -163,6 +163,7 @@ class Actions:
         self.home, self.mem, self.s = home, memory, settings
         self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
         self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
+        self._was_playing: set[str] = set()   # speakers playing at the last background tick (watch_music)
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
         self.to_voice = None
@@ -370,11 +371,60 @@ class Actions:
             if mine:
                 media_id, kind = mine["uri"], "playlist"
                 msg = msg.replace(query, mine["name"], 1)
-        call = self.home.play_music(d.id, media_id, kind, radio, enqueue) if enqueue != "replace" else self.home.play_music(d.id, media_id, kind, radio)
-        r = await self._do([call], [HA, d.name], msg, music=True)
-        if r.ok and enqueue == "replace":
+        if enqueue != "replace":
+            return await self._do([self.home.play_music(d.id, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
+        r = await self._do([self.home.play_music(d.id, media_id, kind, radio)], [HA, d.name], msg, music=True)
+        if not r.ok and radio:   # Music Assistant can be slow building the radio: once more, then the music alone
+            r = await self._do([self.home.play_music(d.id, media_id, kind, radio)], [HA, d.name], msg, music=True)
+            if not r.ok:
+                r = await self._do([self.home.play_music(d.id, media_id, kind)], [HA, d.name], msg, music=True)
+        if r.ok:
             self.last_music[d.id] = ("play", time.time())
+            await self._keep_playing(d, "add", try_radio=not radio)   # radio already tried (worked, or slow twice)
         return r
+
+    async def _keep_playing(self, d, enqueue: str, try_radio: bool = True, q: dict | None = None) -> bool:
+        """If nothing is queued after the current song, carry on with similar music: Music Assistant's radio from
+        the song's artist (tried twice, as it can be slow), else the artist's top tracks. "add" puts them after
+        the song; "replace" starts them now (the song has already ended)."""
+        try:
+            q = q if q is not None else await self.home.music_queue(d.id)
+        except HomeError:
+            return False
+        cur = (q or {}).get("current_item") or {}
+        if not cur or q.get("next_item"):
+            return False
+        artist = next((x.get("name") for x in (cur.get("media_item") or {}).get("artists") or [] if x.get("name")), "")
+        if not artist:
+            return False
+        for radio in ([True, True] if try_radio else []) + [False]:
+            try:
+                await (self.home.play_music(d.id, artist, "artist", radio, enqueue) if enqueue != "replace"
+                       else self.home.play_music(d.id, artist, "artist", radio))
+                return True
+            except HomeError:
+                continue
+        return False
+
+    async def watch_music(self) -> bool:
+        """Each background tick: a Music Assistant speaker that went from playing to idle (stopped, not paused)
+        has stalled between songs or run out of queue. Move on to the next song, or carry on with similar music."""
+        acted = False
+        for d in self.room.of("media"):
+            was = d.id in self._was_playing
+            (self._was_playing.add if d.playing else self._was_playing.discard)(d.id)
+            if not (was and d.idle and d.search) or self.last_music.get(d.id, ("",))[0] == "pause":
+                continue
+            try:
+                q = await self.home.music_queue(d.id)
+            except HomeError:
+                continue
+            if (q or {}).get("next_item"):
+                ok = (await self._do([self.home.music(d.id, "next")], [HA, d.name], "", music=True)).ok
+            else:
+                ok = await self._keep_playing(d, "replace", q=q)
+            acted = acted or ok
+        return acted
 
     async def _own_playlist(self, d, query: str) -> dict | None:
         """The playlist in George's library that `query` names, or None. Spelling and emoji don't matter

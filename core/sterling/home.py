@@ -42,6 +42,7 @@ class Device:
     kelvin: int | None = None      # light, white temperature now (from HA)
     effect: str = ""               # light, effect running now
     playing: bool = False      # media
+    idle: bool = False         # media: stopped with nothing playing (not paused), e.g. run off the end of the queue
     track: str = ""            # media
     search: bool = False       # media: can play anything by name (a Music Assistant player: Spotify and more)
     ma_entry: str = ""         # media: Music Assistant's config entry (for search and library), if it's an MA player
@@ -120,6 +121,7 @@ def device_from_state(state: dict, name_override: str = "") -> Device | None:
         d.current, d.target = a.get("current_temperature"), a.get("temperature")
     elif kind == "media":
         d.playing = state.get("state") == "playing"
+        d.idle = state.get("state") == "idle"
         d.track = " - ".join(x for x in (a.get("media_title"), a.get("media_artist")) if x)
         features = a.get("supported_features") or 0
         d.can_shuffle = bool(features & SHUFFLE_SET)
@@ -424,7 +426,7 @@ class HomeAssistant:
             data["radio_mode"] = True
         await self._call("music_assistant", "play_media", data, timeout=MUSIC_TIMEOUT)
         if enqueue == "replace" and (d := self.room.find(entity, "media")):
-            d.playing = True
+            d.playing, d.idle = True, False
 
     async def music_search(self, entry: str, query: str, media_type: str | None = None, limit: int = 5) -> dict:
         data = {"config_entry_id": entry, "name": query, "limit": limit}
@@ -566,7 +568,7 @@ class FakeHome:
         d = self._dev(entity, "media")
         self.calls.append(("play_music", entity, query, media_type, radio) + ((enqueue,) if enqueue != "replace" else ()))
         if enqueue == "replace":
-            d.playing, d.track = True, query
+            d.playing, d.idle, d.track = True, False, query
 
     async def music_search(self, entry: str, query: str, media_type: str | None = None, limit: int = 5) -> dict:
         self.calls.append(("music_search", entry, query, media_type))
