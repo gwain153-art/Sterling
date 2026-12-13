@@ -6,6 +6,10 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/app/data WEB_DIR=/app/web
 COPY core/requirements.txt core/requirements.txt
 RUN pip install --no-cache-dir -r core/requirements.txt
+# The small local embedding model for contextual memory (recall.py), fetched once at build so it runs offline.
+ENV EMBED_MODELS=/models
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/models')"
+ENV HF_HUB_OFFLINE=1
 COPY core/sterling core/sterling
 COPY web web
 WORKDIR /app/core

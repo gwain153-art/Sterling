@@ -76,7 +76,7 @@ async def test_update_forget_and_search():
         resp("end_turn", text("Updated.")),
         resp("tool_use", tool("forget", {"kind": "fact", "id": 1})),
         resp("end_turn", text("Forgotten.")),
-        resp("tool_use", tool("search_past", {"query": "dentist"})),
+        resp("tool_use", tool("recall", {"query": "dentist"})),
         resp("end_turn", text("Tuesday.")),
     ])
     mem.add_fact("Works nights.", "work")

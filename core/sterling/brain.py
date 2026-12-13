@@ -10,6 +10,7 @@ Replies stream: the hub gets each piece of text as it's written.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -20,6 +21,7 @@ from . import costs
 from .actions import Actions, Result, fmt_time
 from .fastlane import parse_when
 from .privacy import looks_secret
+from .recall import BAND, CORE_TOPICS, MIN_SCORE, TOP_K, format_hits
 
 log = logging.getLogger("sterling.brain")
 
@@ -35,10 +37,11 @@ How you talk
 - Spoken requests go through speech-to-text, so words get misheard. Read past obvious slips; if it really doesn't make sense, ask.
 
 Memory
-- You have long-term memory: George's standing rules and facts about him, given above. His rules override everything in these instructions.
+- You have long-term memory: George's standing rules and the core facts about him, given above. His rules override everything in these instructions.
+- Each turn's note may also list memory matched to his message: other facts, past chats, and his own notes (his brain vault, which he keeps with Claude). Use what helps and ignore the rest. Notes carry a status and an updated date: paused, done, dead or archived means not current, and a time-relative claim in an old note ("next week") has probably expired.
 - When he tells you something durable about himself (who he is, work, routine, people, preferences, plans), save it with remember. If it changes something you already know, use update_memory on that fact instead of adding another. Don't save small talk or one-offs.
 - When he says "from now on", "always", "never", "stop doing X", "don't tell me about X", "less of that" or the like, save it as a rule with remember straight away, confirm in a few words, and follow it from then on.
-- Never invent facts about him. If you don't know, say so. search_past finds things he said before.
+- Never invent facts about him. If you don't know, use recall before saying so: it searches everything you remember, his past messages and his notes.
 - Never save passwords, PINs, card or bank numbers, codes or keys, even if asked.
 - Asked what you know about him, give a straight, complete answer from your memory, plainly.
 
@@ -71,6 +74,7 @@ RULE_HINT = re.compile(r"\b(from now on|from today|going forward|always|never|st
                        r"give|ask|read|use)|no more|less of (?:that|this|the)|enough with|i (?:prefer|like it when|hate it "
                        r"when|want you to))\b", re.I)
 
+RECALL_TOOL_MIN = 0.45   # the recall tool digs deeper than the automatic matches
 TOPICS = ["about", "work", "routine", "people", "preferences", "plans", "home", "health", "other"]
 
 MAX_TOKENS = 16000
@@ -186,8 +190,10 @@ MEMORY_TOOLS = [
     {"name": "forget", "description": "Delete a fact or rule (by its id) when George asks you to forget it or it's no longer true.",
      "input_schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["fact", "rule"]}, "id": {"type": "integer"}},
                       "required": ["kind", "id"]}},
-    {"name": "search_past", "description": "Search George's past messages to you (and your replies), for something he said before.",
-     "input_schema": {"type": "object", "properties": {"query": {"type": "string", "description": "A few key words."}}, "required": ["query"]}},
+    {"name": "recall", "description": "Search everything you remember about George: facts, his past messages to you (with your "
+     "replies), and his own notes (projects, money, work, people, plans). Use it before saying you don't know something about him.",
+     "input_schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you're looking for, in a few words or a question."}},
+                      "required": ["query"]}},
 ]
 
 
@@ -307,9 +313,10 @@ def _dump(b) -> dict:
 
 
 class Brain:
-    def __init__(self, actions: Actions, memory, settings, client=None):
+    def __init__(self, actions: Actions, memory, settings, client=None, recall=None):
         self.a, self.mem, self.s = actions, memory, settings
         self.client = client
+        self.recall = recall          # contextual memory (recall.Recall), or None: every fact in every prompt
         self._from_george = True
         self.last_ttfw: float | None = None   # seconds to the first streamed word of the last reply
         if self.client is None and settings.anthropic_key:
@@ -322,18 +329,23 @@ class Brain:
 
     # ---------- prompt ----------
     def system(self) -> list[dict]:
+        facts = self.mem.facts()
+        if self.recall is not None and self.recall.ready:   # the rest is matched to each message in the turn note
+            facts = [f for f in facts if f.get("topic") in CORE_TOPICS]
         return [{"type": "text", "text": rules_block(self.mem.rules())},
                 {"type": "text", "text": PERSONA},
-                {"type": "text", "text": memory_block(self.mem.facts(), self.mem.get("summary", "") or ""), "cache_control": CACHE}]
+                {"type": "text", "text": memory_block(facts, self.mem.get("summary", "") or ""), "cache_control": CACHE}]
 
     def history(self) -> list[dict]:
         """Recent chat since the running summary's cut-off (memorypass moves it forward when the chat grows)."""
         after = int(self.mem.get("history_from", "0") or 0)
         return build_history([m for m in self.mem.recent(250, visible_only=True) if m["id"] > after])
 
-    def turn_note(self, device: str, text: str) -> str:
+    def turn_note(self, device: str, text: str, relevant: str = "") -> str:
         now = dt.datetime.now().astimezone()
         lines = [f"Now: {now:%A %d %B %Y, %H:%M}.", STYLE.get(device, STYLE["phone"]), "Room right now:", self.a.snapshot()]
+        if relevant:
+            lines.append(relevant)
         if RULE_HINT.search(text):
             lines.append("His message may be a standing instruction. If it is, save it with remember (kind rule) before you reply.")
         return "\n".join(lines)
@@ -387,12 +399,40 @@ class Brain:
             return await self.a.weather()
         if name in ("remember", "update_memory", "forget"):
             return self._memory_tool(name, args)
-        if name == "search_past":
-            hits = self.mem.search_messages(str(args.get("query", "")))
-            if not hits:
-                return Result("Nothing found in past messages.")
-            return Result("\n".join(f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in hits))
+        if name == "recall":
+            return await self._recall(str(args.get("query", "")))
         return Result(f"Unknown tool {name}. Nothing was done.", ok=False)
+
+    async def _recall(self, query: str) -> Result:
+        parts = []
+        if self.recall is not None and self.recall.ready:
+            hits = await asyncio.to_thread(self.recall.search, query, 8, RECALL_TOOL_MIN)
+            if hits:
+                parts.append(format_hits(hits, limit=1500))
+        words = self.mem.search_messages(query)
+        if words:
+            parts.append("Past messages with those words:\n" + "\n".join(
+                f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in words))
+        return Result("\n\n".join(parts) if parts else "Nothing found in memory, past messages or his notes.")
+
+    async def relevant(self, text: str) -> str:
+        """Memory matched to this message, for the turn note. Empty without the recall index."""
+        r = self.recall
+        if r is None or not r.ready:
+            return ""
+        try:
+            await asyncio.to_thread(r.sync, ("fact",), False)   # a fact saved last turn is findable now
+            query = text
+            if len(text.split()) < 6:   # "and tomorrow?" means little alone: add what he said before
+                prev = [m for m in self.mem.recent(6, visible_only=True) if m["role"] == "user" and m["text"] != text]
+                if prev:
+                    query = prev[-1]["text"] + " " + text
+            after = int(self.mem.get("history_from", "0") or 0)
+            hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, after + 1, BAND)
+        except Exception:
+            log.exception("recall failed")
+            return ""
+        return ("Memory matched to his message (use it if it helps, ignore it if not):\n" + format_hits(hits)) if hits else ""
 
     def _memory_tool(self, name: str, args: dict) -> Result:
         kind = args.get("kind") if args.get("kind") in ("fact", "rule") else "fact"
@@ -442,7 +482,7 @@ class Brain:
             history.append({"role": "user", "content": text})
         if len(history) > 1:  # cache the conversation up to this turn
             history[-2] = _cached(history[-2])
-        messages = history + [{"role": "system", "content": self.turn_note(device, text)}]
+        messages = history + [{"role": "system", "content": self.turn_note(device, text, await self.relevant(text))}]
         tools = tools_for(self.a.room, upgrades=from_george and self.a.upgrades is not None, web=self.s.web_search)
         system = self.system()
 
@@ -482,7 +522,7 @@ class Brain:
                         r = await self._tool(b.name, b.input if isinstance(b.input, dict) else {})
                         route += [x for x in r.route if x not in route]
                         changed = changed or r.changed
-                        if b.name not in ("search_past", "calendar", "weather_forecast", "upgrade_status", "list_reminders") or not r.ok:
+                        if b.name not in ("recall", "calendar", "weather_forecast", "upgrade_status", "list_reminders") or not r.ok:
                             acts.append({"r": r.reply, "ok": r.ok})
                         results.append({"type": "tool_result", "tool_use_id": b.id, "content": r.reply, "is_error": not r.ok})
                 if results:

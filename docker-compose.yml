@@ -19,8 +19,10 @@ services:
     environment:
       - TZ=Europe/London
       - STERLING_VERSION=${STERLING_VERSION:-}   # git commit, set by deploy/update.sh and the upgrader
+      - VAULT_DIR=/vault
     volumes:
       - ./data:/app/data        # chat log, reminders, approvals, usage
+      - ${VAULT_PATH:-${HOME}/brain}:/vault:ro   # George's brain vault, kept current by deploy/vault-sync
     restart: unless-stopped
 
   voice:

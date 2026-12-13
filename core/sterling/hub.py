@@ -24,12 +24,14 @@ from .actions import Actions, Result, fmt_due, fmt_time
 from .brain import Brain, tools_for
 from .ideas import Ideas
 from .memorypass import MemoryPass
+from .recall import Embedder, Recall
 from .privacy import looks_secret
 from .proactive import Proactive
 from .suggest import suggestions
 from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
+RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
 _ids = itertools.count(1)
 
 
@@ -75,6 +77,11 @@ class Hub:
         self._labels_seen: dict = {}
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.memory_pass = MemoryPass(memory, self.brain, settings)
+        self.recall = None
+        if settings.recall and getattr(self.brain, "recall", None) is None:
+            self.recall = Recall(memory, Embedder(settings.embed_models), settings.vault_dir)
+            self.brain.recall = self.recall
+        self._recall_next = 0.0      # monotonic time of the next index refresh
         self.proactive = Proactive(self)
         self._tasks: set = set()
 
@@ -427,6 +434,16 @@ class Hub:
             await self.proactive.tick()
         except Exception:
             log.exception("proactive tick failed")
+
+        if self.recall is not None and time.monotonic() >= self._recall_next:
+            self._recall_next = time.monotonic() + RECALL_EVERY
+            async def index():
+                try:
+                    await asyncio.to_thread(self.recall.sync)
+                except Exception:
+                    log.exception("recall index failed; trying again in an hour")
+                    self._recall_next = time.monotonic() + 3600
+            self._background(index())
 
         if self.memory_pass.due():
             async def remember():

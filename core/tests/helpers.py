@@ -11,7 +11,7 @@ from sterling.config import load_settings
 def settings(**kw):
     s = load_settings()
     base = dict(ha_url="", ha_token="", anthropic_key="", pin="", area="", light_entity="", heating_entity="",
-                media_entity="", calendar_entity="", notify_service="", presence_entity="", weather_entity="", proactive=False,
+                media_entity="", calendar_entity="", notify_service="", presence_entity="", weather_entity="", proactive=False, recall=False,
                 web_dir=Path(__file__).resolve().parents[2] / "web")
     base.update(kw)
     return dataclasses.replace(s, **base)

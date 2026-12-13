@@ -1,0 +1,8 @@
+# Keeps a read-only copy of George's brain vault (the private GitHub repo) at ~/brain for Sterling's
+# contextual memory. Uses the host's GitHub login (gh). Installed by deploy/vault-setup.sh.
+[Unit]
+Description=Pull George's brain vault for Sterling
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/git -C %h/brain pull --ff-only --quiet

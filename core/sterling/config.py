@@ -48,6 +48,9 @@ class Settings:
     night_end: str
     data_dir: Path
     web_dir: Path
+    recall: bool = True            # contextual memory: match facts, past chats and the vault to each message
+    vault_dir: Path | None = None  # George's brain vault (markdown), mounted read-only
+    embed_models: str | None = None  # where the embedding model is cached
 
     @property
     def demo(self) -> bool:
@@ -89,4 +92,7 @@ def load_settings() -> Settings:
         night_end=os.getenv("NIGHT_END", "07:00"),
         data_dir=Path(os.getenv("DATA_DIR", root / "data")),
         web_dir=Path(os.getenv("WEB_DIR", root / "web")),
+        recall=os.getenv("RECALL", "on").strip().lower() not in ("off", "0", "no", "false"),
+        vault_dir=Path(os.environ["VAULT_DIR"]) if os.getenv("VAULT_DIR", "").strip() else None,
+        embed_models=os.getenv("EMBED_MODELS", "").strip() or None,
     )
