@@ -22,6 +22,8 @@ NONE_OF = {"light": "There's no light connected, so I can't do that.",
 # The "last command" label on a speaker tile. It's what Sterling sent, not what the speaker is doing
 # (HomePod status isn't read back), and it goes once the speaker has had no commands for an hour.
 MUSIC_IDLE = 3600
+WAKE_KELVIN = 2700   # the wake-up light: warm white,
+WAKE_FADE = 60       # fading up to bright over this many seconds
 MUSIC_WORDS = {"play": "play", "pause": "pause", "next": "next", "previous": "previous",
                "volume_up": "volume up", "volume_down": "volume down"}
 
@@ -454,6 +456,35 @@ class Actions:
         when = f" at {fmt_due(due)}" if due else ""
         return Result(f"Saved: {text}{when}.", REMIND, changed=True)
 
+    async def wake_light(self) -> Result:
+        """George's alarm went off: the lights come on dim and warm, then fade up to bright over a minute."""
+        kelvin = WAKE_KELVIN if any(d.whites for d in self.room.of("light")) else None
+        r = await self.lights(True, 1, kelvin=kelvin)
+        return await self.lights(True, 100, kelvin=kelvin, transition=WAKE_FADE) if r.ok else r
+
+    def set_wake_time(self, when: str) -> Result:
+        """The fixed wake time for the wake-up light ("07:00"), or "off". Used when the phone's alarm isn't in Home Assistant."""
+        when = str(when or "").strip().lower()
+        if when in ("off", "none", ""):
+            self.mem.set("wake_time", "")
+            return Result("Wake-up light off.", ["Wake light"], changed=True)
+        m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", when)
+        if not m or int(m[1]) > 23 or int(m[2]) > 59:
+            return fail("Give the wake time as HH:MM, e.g. 07:00.")
+        hm = f"{int(m[1]):02d}:{m[2]}"
+        self.mem.set("wake_time", hm)
+        return Result(f"The lights will fade up at {hm} every day.", ["Wake light"], changed=True)
+
+    def wake_status(self) -> str:
+        """For Claude: what the wake-up light follows."""
+        r, fixed = self.room, self.mem.get("wake_time", "") or ""
+        if getattr(r, "alarm_entity", ""):
+            return (f"Wake-up light: follows the alarm on George's phone ({r.alarm_entity}); "
+                    + (f"next alarm {fmt_time(dt.datetime.fromisoformat(r.next_alarm).timestamp())}." if r.next_alarm else "no alarm set."))
+        return ("Wake-up light: the phone's alarm isn't in Home Assistant (in the Home Assistant companion app on Android, turn on "
+                "Settings > Companion app > Manage sensors > Next alarm; the iPhone app doesn't have it). "
+                + (f"Fixed wake time {fixed}." if fixed else "No fixed wake time set (set_wake_time)."))
+
     def list_reminders(self) -> Result:
         """George's open reminders, numbered in the order the phone shows them."""
         rems = self.mem.reminders()
@@ -588,6 +619,11 @@ class Actions:
             parts.append(f"Weather outside now: {r.weather}.")
         if getattr(r, "presence", ""):
             parts.append(f"George's phone says he is {'at home' if r.presence == 'home' else 'out'}.")
+        if r.of("light"):
+            try:
+                parts.append(self.wake_status())
+            except ValueError:   # an odd alarm time from Home Assistant
+                pass
         rems = self.mem.reminders()
         if rems:
             parts.append("Reminders: " + "; ".join(x["text"] + (f" ({fmt_time(x['due'])})" if x["due"] else "") for x in rems[:8]))

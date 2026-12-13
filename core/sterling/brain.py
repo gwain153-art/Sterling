@@ -218,6 +218,11 @@ def tools_for(room, upgrades: bool = True, web: bool = False) -> list[dict]:
         tools.append({"name": "set_lights", "description": "Change a light: on or off, brightness, colour, white tone, effect and fade time, in any combination. "
                       "What each light can do is in the room list. Lights: " + ", ".join(d.name for d in lights) + ".",
                       "input_schema": {"type": "object", "properties": props, "required": ["on"]}})
+        tools.append({"name": "set_wake_time", "description": "Set the fixed time the wake-up light fades the lights up every day "
+                      "(dim warm to bright over a minute), or turn it off. Only needed while his phone's alarm isn't in Home Assistant; "
+                      "the room list says which applies.",
+                      "input_schema": {"type": "object", "properties": {"time": {"type": "string", "description": "HH:MM (24-hour), or 'off'."}},
+                                       "required": ["time"]}})
     if heat:
         tools.append({"name": "set_heating", "description": "Set a heating target temperature in Celsius. Heating: " + ", ".join(d.name for d in heat) + ".",
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(heat), "temperature": {"type": "number"}}, "required": ["temperature"]}})
@@ -357,6 +362,8 @@ class Brain:
         if name == "set_lights":
             return await self.a.lights(bool(args.get("on")), args.get("brightness"), target=dev, rgb=args.get("rgb"),
                                        kelvin=args.get("kelvin"), effect=args.get("effect"), transition=args.get("transition"))
+        if name == "set_wake_time":
+            return self.a.set_wake_time(args.get("time", ""))
         if name == "set_heating":
             return await self.a.heating(temp=float(args["temperature"]), target=dev)
         if name == "music":

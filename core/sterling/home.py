@@ -67,6 +67,8 @@ class Room:
     weather_entity: str = ""
     presence: str = ""         # "home" or "away" from George's phone (Home Assistant iPhone app); "" if unknown
     presence_entity: str = ""
+    next_alarm: str = ""       # ISO time of the next alarm set on George's phone (companion app's Next alarm sensor)
+    alarm_entity: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -143,6 +145,16 @@ def presence_of(states: dict, configured: str = "") -> tuple[str, str]:
     for e in sorted(states):
         if e.startswith("device_tracker.") and states[e].get("attributes", {}).get("source_type") == "gps" and state(e):
             return e, state(e)
+    return "", ""
+
+
+def alarm_of(states: dict) -> tuple[str, str]:
+    """The phone's next alarm from the Home Assistant companion app (sensor.<phone>_next_alarm, a timestamp).
+    Returns (entity, ISO time); the time is "" when no alarm is set, and both are "" if there's no such sensor."""
+    for e in sorted(states):
+        if e.startswith("sensor.") and e.endswith("next_alarm"):
+            v = states[e].get("state", "")
+            return e, "" if v in GONE or not v else v
     return "", ""
 
 
@@ -280,6 +292,7 @@ class HomeAssistant:
             room.weather = st["state"].replace("partlycloudy", "partly cloudy").replace("clear-night", "clear") + (f", {t:g}{unit}" if isinstance(t, (int, float)) else "")
             room.weather_entity = weather
         room.presence_entity, room.presence = presence_of(states, getattr(self.s, "presence_entity", ""))
+        room.alarm_entity, room.next_alarm = alarm_of(states)
         self.room = room
         return room
 

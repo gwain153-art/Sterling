@@ -32,6 +32,7 @@ from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
+WAKE_WINDOW = 600           # the wake-up light still comes on this long after the alarm time (e.g. after a restart)
 _ids = itertools.count(1)
 
 
@@ -75,6 +76,7 @@ class Hub:
         self.version = version
         self._upgrades_seen: list | None = None
         self._labels_seen: dict = {}
+        self._alarm_seen: dt.datetime | None = None   # the phone's next alarm at the last tick
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.recall = None
@@ -432,6 +434,9 @@ class Hub:
         if await self.check_upgrades():
             changed = True
 
+        if await self.check_wake():
+            changed = True
+
         try:
             await self.proactive.tick()
         except Exception:
@@ -479,6 +484,34 @@ class Hub:
         moved = self._upgrades_seen is not None and seen != self._upgrades_seen
         self._upgrades_seen = seen
         return moved
+
+    async def check_wake(self, now: dt.datetime | None = None) -> bool:
+        """The wake-up light, once per alarm: when the alarm on George's phone goes off (or, without that sensor
+        in Home Assistant, at his fixed wake time), the lights fade up. Not if his phone says he's out."""
+        now = now or dt.datetime.now().astimezone()
+        room = self.home.room
+        times = []
+        if getattr(room, "alarm_entity", ""):
+            try:
+                t = dt.datetime.fromisoformat(room.next_alarm) if room.next_alarm else None
+                t = t if t is None or t.tzinfo else t.astimezone()
+            except ValueError:
+                t = None
+            # The phone moves the sensor on to the next alarm as this one rings, so the one seen last time counts too.
+            times, self._alarm_seen = [x for x in (self._alarm_seen, t) if x], t
+        elif fixed := self.mem.get("wake_time", ""):
+            times = [now.replace(hour=_hm(fixed).hour, minute=_hm(fixed).minute, second=0, microsecond=0)]
+        for t in times:
+            key = t.isoformat()
+            if t <= now < t + dt.timedelta(seconds=WAKE_WINDOW) and self.mem.get("wake_done", "") != key:
+                self.mem.set("wake_done", key)
+                if getattr(room, "presence", "") == "away" or not room.of("light"):
+                    return False
+                r = await self.actions.wake_light()
+                if not r.ok:
+                    log.warning("wake-up light: %s", r.reply)
+                return r.ok
+        return False
 
     async def _notify(self, text: str) -> None:
         try:
