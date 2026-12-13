@@ -156,6 +156,11 @@ def sort_devices(devs: list[Device]) -> list[Device]:
     return sorted(devs, key=lambda d: (KIND_ORDER[d.kind], d.name.lower(), d.id))
 
 
+# Spotify allows one stream per account: when a new song starts, Music Assistant waits up to 15 s for the
+# old stream to let go before it answers, so play and skip can take far longer than a light switch.
+MUSIC_TIMEOUT = 30
+
+
 class HomeError(Exception):
     """Home Assistant refused or could not be reached."""
 
@@ -181,9 +186,10 @@ class HomeAssistant:
             raise HomeError(f"GET {path} -> {r.status_code}")
         return r.json()
 
-    async def _call(self, domain: str, service: str, data: dict) -> None:
+    async def _call(self, domain: str, service: str, data: dict, timeout: float | None = None) -> None:
         try:
-            r = await self.client.post(f"/api/services/{domain}/{service}", json=data)
+            kw = {"timeout": timeout} if timeout else {}
+            r = await self.client.post(f"/api/services/{domain}/{service}", json=data, **kw)
         except httpx.HTTPError as e:  # e.g. Home Assistant waiting on a bulb that dropped off the network
             raise HomeError(f"{domain}.{service}: {type(e).__name__}") from e
         if r.status_code >= 400:
@@ -350,7 +356,7 @@ class HomeAssistant:
     async def music(self, entity: str, action: str) -> None:
         services = {"play": "media_play", "pause": "media_pause", "next": "media_next_track", "previous": "media_previous_track",
                     "volume_up": "volume_up", "volume_down": "volume_down"}
-        await self._call("media_player", services[action], {"entity_id": entity})
+        await self._call("media_player", services[action], {"entity_id": entity}, timeout=MUSIC_TIMEOUT)
         if action in ("play", "pause") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"
 
@@ -363,7 +369,7 @@ class HomeAssistant:
             data["media_type"] = media_type
         if radio:
             data["radio_mode"] = True
-        await self._call("music_assistant", "play_media", data)
+        await self._call("music_assistant", "play_media", data, timeout=MUSIC_TIMEOUT)
         if enqueue == "replace" and (d := self.room.find(entity, "media")):
             d.playing = True
 
