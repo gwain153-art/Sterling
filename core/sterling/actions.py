@@ -29,7 +29,10 @@ NONE_OF = {"light": "There's no light connected, so I can't do that.",
 MUSIC_IDLE = 3600
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
-ALARM_WINDOW = 600   # an alarm still goes off this long after its time (e.g. after a restart); later, it's missed
+# The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
+CYCLE_COLOURS = [[255, 0, 0], [255, 120, 0], [255, 230, 0], [0, 255, 0], [0, 60, 255], [140, 0, 255], [255, 0, 150]]
+CYCLE_SPEED = (1, 60, 5)   # seconds to fade from one colour to the next: fastest, slowest, default
+ALARM_WINDOW = 600  # an alarm still goes off this long after its time (e.g. after a restart); later, it's missed
 ALARM_MUSIC = "Morning Motivation"   # what an alarm plays until George picks his own default
 ALARM_VOLUME = (5, 40)   # the alarm music starts quiet and ramps up to this,
 ALARM_RAMP, ALARM_STEPS = 60, 6   # over this many seconds, in this many steps
@@ -166,6 +169,7 @@ class Actions:
         self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
         self.gmail = None                  # George's Google account: Gmail and Calendar (gmail.Gmail), set by the hub
         self.on_calendar = lambda: None    # the hub refreshes the wall's calendar panel after an edit
+        self.cycle: dict | None = None     # the colour cycle running now: {"task", "ids", "seconds"}, in memory only
 
     @property
     def room(self):
@@ -238,11 +242,59 @@ class Actions:
             if effect:
                 bits.append("effect off" if effect == "off" else f"{effect} effect")
             msg = f"{names(devs)} {', '.join(bits) if bits else 'on'}."
+        self._stop_cycle([d.id for d in devs])   # any other change (a colour, off, the wake-up light) ends the cycle
         calls = []
         for d in devs:
             k = kelvin if kelvin is None or not d.kelvin_range else max(d.kelvin_range[0], min(d.kelvin_range[1], kelvin))
             calls.append(self.home.set_light(d.id, on, brightness, rgb, k, effect, transition))
         return await self._do(calls, route, msg)
+
+    def _stop_cycle(self, ids: list[str] | None = None) -> bool:
+        """End the colour cycle (if it's on any of these lights, or any at all). True if one was running."""
+        c = self.cycle
+        if not c or (ids is not None and not set(ids) & set(c["ids"])):
+            return False
+        self.cycle = None
+        if not c["task"].done():
+            c["task"].cancel()
+        return True
+
+    async def colour_cycle(self, on: bool, brightness: int | None = None, seconds: float | None = None,
+                           target: str | None = None, sleep=asyncio.sleep) -> Result:
+        """Fade a light through the colours and back, over and over, until stopped or the light is changed."""
+        if not on:
+            return Result("Colour cycle stopped.", [HA], changed=True) if self._stop_cycle() else fail("No colour cycle is running.")
+        devs, err = self._pick("light", target, default_all=True)
+        if err:
+            return err
+        if not any(d.colour for d in devs):
+            return fail(f"{names(devs)} can't do colours, so there's nothing to cycle.")
+        devs = [d for d in devs if d.colour]
+        lo, hi, default = CYCLE_SPEED
+        seconds = default if seconds is None else max(lo, min(hi, float(seconds)))
+        brightness = None if brightness is None else max(1, min(100, int(brightness)))
+        self._stop_cycle()
+        r = await self._do([self.home.set_light(d.id, True, brightness, CYCLE_COLOURS[0], None, None, 0) for d in devs],
+                           [HA] + [d.name for d in devs],
+                           f"{names(devs)} fading through colours{f' at {brightness}%' if brightness else ''}, {seconds:g}s per colour.")
+        if r.ok:
+            ids = [d.id for d in devs]
+            task = asyncio.get_running_loop().create_task(self._run_cycle(ids, brightness, seconds, sleep))
+            self.cycle = {"task": task, "ids": ids, "seconds": seconds}
+        return r
+
+    async def _run_cycle(self, ids: list[str], brightness: int | None, seconds: float, sleep) -> None:
+        """Each colour fades into the next over `seconds`; stops if Home Assistant can't be reached."""
+        i = 0
+        try:
+            while True:
+                i = (i + 1) % len(CYCLE_COLOURS)
+                for e in ids:
+                    await self.home.set_light(e, True, brightness, CYCLE_COLOURS[i], None, None, seconds)
+                await sleep(seconds)
+        except HomeError:
+            if self.cycle and self.cycle["task"] is asyncio.current_task():
+                self.cycle = None
 
     async def heating(self, temp: float | None = None, delta: float | None = None, target: str | None = None) -> Result:
         devs, err = self._pick("heating", target, default_all=False)
@@ -1109,7 +1161,8 @@ class Actions:
                                            (f"white {d.kelvin_range[0]}-{d.kelvin_range[1]}K" if d.kelvin_range else "warm/cool white", d.whites),
                                            ("effects: " + ", ".join(d.effects), d.effects)) if ok]
                     now = [f"{d.brightness}%"] + ([f"rgb {d.rgb}"] if d.rgb else []) + ([f"{d.kelvin}K"] if d.kelvin else []) \
-                        + ([f"effect {d.effect}"] if d.effect else [])
+                        + ([f"effect {d.effect}"] if d.effect else []) \
+                        + ([f"colour cycle running, {self.cycle['seconds']:g}s per colour"] if self.cycle and d.id in self.cycle["ids"] else [])
                     parts.append(f"- {d.name} (light{'; can do ' + ', '.join(can) if can else ''}): "
                                  + ("on, " + ", ".join(now) if d.on else "off"))
                 elif d.kind == "heating":

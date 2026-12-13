@@ -222,6 +222,17 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         tools.append({"name": "set_lights", "description": "Change a light: on or off, brightness, colour, white tone, effect and fade time, in any combination. "
                       "What each light can do is in the room list. Lights: " + ", ".join(d.name for d in lights) + ".",
                       "input_schema": {"type": "object", "properties": props, "required": ["on"]}})
+        colour = [d for d in lights if d.colour]
+        if colour:
+            tools.append({"name": "colour_cycle", "description": "Start a continuous loop that fades a light smoothly through red, orange, "
+                          "yellow, green, blue, purple, pink and back, or stop it (on false). It also stops when the light is changed "
+                          "with set_lights or turned off. Lights that can: " + ", ".join(d.name for d in colour) + ".",
+                          "input_schema": {"type": "object", "properties": {
+                              "on": {"type": "boolean"}, "device": _device_prop(colour),
+                              "brightness": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Percent."},
+                              "seconds": {"type": "number", "minimum": 1, "maximum": 60,
+                                          "description": "Seconds to fade from one colour to the next (default 5): lower is faster."}},
+                              "required": ["on"]}})
         tools.append({"name": "set_wake_time", "description": "Set the fixed time the wake-up light fades the lights up every day "
                       "(dim warm to bright over a minute), or turn it off. Only needed while his phone's alarm isn't in Home Assistant; "
                       "the room list says which applies.",
@@ -431,6 +442,8 @@ class Brain:
         if name == "set_lights":
             return await self.a.lights(bool(args.get("on")), args.get("brightness"), target=dev, rgb=args.get("rgb"),
                                        kelvin=args.get("kelvin"), effect=args.get("effect"), transition=args.get("transition"))
+        if name == "colour_cycle":
+            return await self.a.colour_cycle(args.get("on") is not False, args.get("brightness"), args.get("seconds"), target=dev)
         if name == "mute_jabra":
             return await self.a.jabra_mic(args.get("muted") is not False)
         if name == "set_voice_volume":
