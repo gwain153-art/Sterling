@@ -330,7 +330,8 @@ class Actions:
         if not cur:
             return Result(f"Nothing is queued on {d.name}.", [HA, d.name])
         pos, dur = q.get("elapsed_time"), cur.get("duration")
-        at = f" ({_mmss(pos)} of {_mmss(dur)})" if isinstance(pos, (int, float)) and dur else ""
+        # Music Assistant's elapsed time can lag behind a track change; only trust it when it fits the track.
+        at = f" ({_mmss(pos)} of {_mmss(dur)})" if isinstance(pos, (int, float)) and dur and 0 <= pos <= dur else ""
         parts = [f"On {d.name}: {_item(cur.get('media_item') or cur)}{at}{'' if d.playing else ', paused'}."]
         if nxt:
             parts.append(f"Next: {_item(nxt.get('media_item') or nxt)}.")
