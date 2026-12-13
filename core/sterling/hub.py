@@ -146,6 +146,9 @@ class Hub:
             "version": self.version,
             "area": self.s.area.replace("_", " "),
             "jabra": {"on": self.voice_on(), "muted": self.actions.jabra_muted()},
+            # The two sliders: the music (the Soundbar's own volume, in room) and Sterling's speaking voice.
+            "volume": {"music": music.id if (music := self.actions.music_speaker()) else None,
+                       "voice": self.actions.voice_volume()},
         }
 
     def nodes(self) -> dict:
@@ -177,6 +180,7 @@ class Hub:
             self.think_up_ideas()
         if c.kind == "voice":
             await self._send(c, {"t": "mic", "muted": self.actions.jabra_muted()})  # a mute lasts through restarts
+            await self._send(c, {"t": "voice_volume", "percent": self.actions.voice_volume()})  # so does the voice volume
             await self.push_state()  # the orb gains its Voice node
         else:
             await self._send(c, self.snapshot())
@@ -253,6 +257,8 @@ class Hub:
             muted = bool(msg.get("muted"))
             await self.say(c, "Mute Jabra" if muted else "Unmute Jabra", False,
                            intent=fastlane.Intent("jabra", {"muted": muted}), tap=True)
+        elif kind == "volume" and c.kind in ("wall", "phone"):  # the music and voice sliders
+            await self.volume(c, str(msg.get("which", "")), msg.get("percent"))
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
@@ -287,6 +293,19 @@ class Hub:
         else:
             return
         await self.say(c, text, False, intent=intent, target=d.id, tap=True)
+
+    async def volume(self, c: Client, which: str, percent) -> None:
+        """A slider let go on the phone or the wall: the music (the Soundbar) or Sterling's own voice."""
+        try:
+            percent = max(0, min(100, int(percent)))
+        except (TypeError, ValueError):
+            return
+        F = fastlane.Intent
+        if which == "voice":
+            await self.say(c, f"Voice volume {percent}%", False, intent=F("voice_volume", {"percent": percent}), tap=True)
+        elif which == "music" and (d := self.actions.music_speaker()) is not None:
+            await self.say(c, f"{d.name} volume {percent}%", False, intent=F("set_volume", {"percent": percent}),
+                           target=d.id, tap=True)
 
     async def say(self, c: Client, text: str, private: bool = False, intent: fastlane.Intent | None = None,
                   target: str | None = None, tap: bool = False) -> None:
@@ -374,6 +393,10 @@ class Hub:
             return await self.actions.music(a["action"], target=target or a.get("target"))
         if n == "jabra":
             return await self.actions.jabra_mic(a["muted"])
+        if n == "voice_volume":
+            return await self.actions.set_voice_volume(a["percent"])
+        if n == "set_volume":
+            return await self.actions.set_volume(a["percent"], target=target)
         return Result("Not sure what you meant.", [])
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:

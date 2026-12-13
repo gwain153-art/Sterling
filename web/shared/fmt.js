@@ -63,6 +63,27 @@ export function devColour(d) {
 // The label above a meter.
 export const devMeterLabel = (d) => (d.kind === "light" ? "Brightness" : d.kind === "media" ? "Volume" : d.kind === "heating" ? "Room" : "");
 
+// The two volume sliders (the same on the phone and the wall): the music on the Soundbar, and Sterling's own
+// voice. Each row is [data-which] with an <input type=range> and a <b> for the number. A slider being dragged
+// isn't moved by an update; it's sent once, when let go.
+export function renderVolume(box, s) {
+  const v = s.volume || {}, d = s.room.devices.find((x) => x.id === v.music);
+  const vals = {music: d && d.volume != null ? d.volume : null, voice: v.voice ?? null};
+  box.querySelectorAll("[data-which]").forEach((row) => {
+    const val = vals[row.dataset.which], inp = row.querySelector("input");
+    row.hidden = val == null;
+    if (val != null && !inp.matches(":active")) { inp.value = val; row.querySelector("b").textContent = `${Math.round(val)}%`; }
+  });
+  box.hidden = [...box.querySelectorAll("[data-which]")].every((r) => r.hidden);
+}
+export function bindVolume(box, send) {
+  box.addEventListener("input", (e) => { const r = e.target.closest("[data-which]"); if (r) r.querySelector("b").textContent = `${e.target.value}%`; });
+  box.addEventListener("change", (e) => {
+    const r = e.target.closest("[data-which]");
+    if (r) send({t: "volume", which: r.dataset.which, percent: Number(e.target.value)});
+  });
+}
+
 /** How long a caption stays up: long enough to read it, at about the pace Sterling speaks. */
 export function readMs(text, min = 10000) {
   return Math.min(90000, Math.max(min, (text || "").length * 75));

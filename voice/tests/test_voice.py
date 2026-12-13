@@ -144,6 +144,22 @@ def test_core_mutes_and_unmutes_the_jabra_mic():
     assert svc.mic.off is False
 
 
+def test_voice_volume_turns_only_sterlings_speech_down():
+    from sterling_voice.audio import Speaker
+    svc, _ = make(FakeHearing())
+    svc.speaker = Speaker("Jabra", "soundbar")
+    loud = np.full(4, 0.8, dtype=np.float32)
+    full = np.frombuffer(svc.speaker.pcm_bytes(loud), "<i2")
+    svc.on_message({"t": "voice_volume", "percent": 40})
+    assert svc.speaker.volume == 0.4
+    quiet = np.frombuffer(svc.speaker.pcm_bytes(loud), "<i2")
+    assert abs(int(quiet[0]) - round(int(full[0]) * 0.4)) <= 1
+    assert np.frombuffer(svc.speaker.pcm_bytes(np.full(2, 20000, np.int16)), "<i2")[0] in range(7990, 8010)
+    svc.on_message({"t": "voice_volume", "percent": "nonsense"})
+    svc.on_message({"t": "voice_volume", "percent": 250})
+    assert svc.speaker.volume == 1.0
+
+
 def test_muted_mic_drops_every_frame(monkeypatch):
     import sterling_voice.audio as audio
     switched = []

@@ -466,6 +466,30 @@ class Actions:
                           ["Jabra"], changed=True)
         return Result("Jabra mic on.", ["Jabra"], changed=True)
 
+    def voice_volume(self) -> int:
+        """How loud Sterling's own voice is, 0-100. Separate from the music: the voice service turns its speech
+        up or down itself, so the Soundbar's music volume never changes."""
+        try:
+            return max(0, min(100, int(self.mem.get("voice_volume", "") or 100)))
+        except ValueError:
+            return 100
+
+    async def set_voice_volume(self, percent: int) -> Result:
+        """Remembered, and sent to the voice service now (if it's connected) and again on every reconnect."""
+        try:
+            percent = max(0, min(100, int(percent)))
+        except (TypeError, ValueError):
+            return fail("What voice volume, as a percentage?")
+        self.mem.set("voice_volume", str(percent))
+        if self.to_voice is not None and self.voice_on():
+            await self.to_voice({"t": "voice_volume", "percent": percent})
+        return Result(f"Voice volume {percent}%.", ["Voice"], changed=True)
+
+    def music_speaker(self):
+        """The speaker the music volume slider controls: the Soundbar, or the first speaker if none is called that."""
+        media = self.room.of("media")
+        return next((d for d in media if "soundbar" in d.name.lower()), media[0] if media else None)
+
     async def remind(self, text: str, due: float | None) -> Result:
         text = text.strip().rstrip(".")
         if not text:
@@ -694,6 +718,7 @@ class Actions:
             parts.append(f"Weather outside now: {r.weather}.")
         if self.voice_on():
             parts.append(f"Jabra speakerphone mic: {'muted (only the wall or phone can unmute it)' if self.jabra_muted() else 'on'}.")
+            parts.append(f"Your speaking voice volume: {self.voice_volume()}% (separate from the music volume).")
         if getattr(r, "presence", ""):
             parts.append(f"George's phone says he is {'at home' if r.presence == 'home' else 'out'}.")
         if r.of("light"):

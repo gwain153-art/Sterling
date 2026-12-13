@@ -30,7 +30,7 @@ def clean(text: str) -> str:
 
 
 # Each kind of command needs this kind of device connected; without one the words go to Claude.
-NEEDS = {"lights": "light", "heating": "heating", "music": "media"}
+NEEDS = {"lights": "light", "heating": "heating", "music": "media", "set_volume": "media"}
 
 _RULES: list[tuple[str, str, dict]] = [
     (r"(?:turn |switch )?(?:the )?lights? (?:off|out)|(?:turn|switch) (?:the )?lights? off|(?:turn|switch) off (?:the )?lights?|kill (?:the )?lights?|lights out", "lights", {"on": False}),
@@ -56,6 +56,7 @@ EXAMPLES = {
     "heating": ["heating to 21", "heating up"],
     "music": ["pause", "play", "next track", "previous track", "volume up", "volume down"],
     "jabra": ["mute Jabra", "unmute Jabra"],
+    "voice_volume": ["voice volume 40"],
 }
 
 _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]
@@ -63,6 +64,9 @@ _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]
 _BRIGHT = re.compile(r"(?:set |turn )?(?:the )?lights? (?:to |at )?(\d{1,3}) ?(?:%|percent)?|(?:set |dim )?(?:the )?lights? to (\d{1,3})")
 _HEAT = re.compile(r"(?:set |turn )?(?:the )?heating (?:to |at |up to |down to )?(\d{1,2}(?:\.5)?)(?: ?degrees|°)?")
 _SPEAKER = re.compile(r"(play|pause) (.+)")
+# Sterling's own speaking volume, not the music's: "voice volume 40", "set your voice volume to 40%".
+# ("Sterling's voice..." arrives as "'s voice...": clean() has already taken off "sterling".)
+_VOICE = re.compile(r"(?:set |turn )?(?:'s |your |the )?(?:speaking )?voice volume (?:to |at )?(\d{1,3}) ?(?:%|percent)?")
 _IN = re.compile(r"\bin (\d+|an?|half an) ?(minutes?|mins?|hours?|hrs?)\b")
 _AT = re.compile(r"\b(?:(tomorrow|tonight) )?at (\d{1,2})(?::(\d{2}))? ?(am|pm)?\b(?: (tomorrow|tonight))?")
 _TOMORROW = re.compile(r"\btomorrow\b")
@@ -122,6 +126,9 @@ def parse(text: str, speakers: dict[str, str] | None = None) -> Intent | None:
     m = _HEAT.fullmatch(t)
     if m:
         return Intent("heating", {"temp": float(m.group(1))})
+    m = _VOICE.fullmatch(t)
+    if m:
+        return Intent("voice_volume", {"percent": min(100, int(m.group(1)))})
     for rx, name, args in _RULES_C:
         if rx.fullmatch(t):
             return Intent(name, dict(args))

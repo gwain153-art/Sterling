@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons, statusText, devLevel, devColour, devMeterLabel, readMs, roll} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, volButtons, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -183,7 +183,9 @@ function renderInbox() {
   const o = state.night_override;
   const choice = o === true ? "on" : o === false ? "off" : "auto";
   document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
+  renderVolume($("vol"), state);
 }
+bindVolume($("vol"), (m) => link.send(m));  // music on the Soundbar, and Sterling's own voice
 // Ideas: Sterling's own suggestions for upgrades. "Ask for this" turns one into a normal approval.
 function renderIdeas() {
   const ideas = state.ideas || [], busy = !!state.ideas_busy;

@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons, devLevel, devColour, devMeterLabel, readMs, roll} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, volButtons, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -86,6 +86,7 @@ function speak(text) {
   if (!synth || !synth.getVoices().length) return false;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "en-GB";
+  u.volume = (last?.volume?.voice ?? 100) / 100;  // Sterling's voice volume, without the voice service too
   u.onend = () => mode === "speaking" && setState("idle");
   synth.cancel();
   synth.speak(u);
@@ -115,6 +116,7 @@ function render(s) {
   const r = s.room;
   orb.setNodes(s.nodes);
   renderDevices(r);
+  renderVolume($("w-vol"), s);
   $("w-next").hidden = !r.calendar;
   $("next").textContent = r.next_event || "Nothing booked";
   $("nextWhen").textContent = r.next_event ? when(r.next_event_when) : "";
@@ -195,6 +197,7 @@ $("devs").addEventListener("click", (e) => {
   if (d) link.send({t: "device", ...tapAction(d, e.target)});
 });
 $("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted
+bindVolume($("w-vol"), (m) => link.send(m));  // music on the Soundbar, and Sterling's own voice
 $("appr").addEventListener("click", openApprovals);
 $("apprClose").addEventListener("click", closeApprovals);
 $("apprSheet").addEventListener("click", (e) => {

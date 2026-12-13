@@ -81,6 +81,10 @@ body.pointer .tile{cursor:pointer}
 .up.busy{border-left-color:var(--ice)}.up.busy small i{animation:beat 1.4s infinite}
 .up.bad{border-left-color:var(--red)}.up.bad small i{color:var(--red)}
 .up.done small i{color:var(--ink)}
+.vrow{display:flex;align-items:center;gap:14px;font:400 13px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--mute);margin-top:6px}
+.vrow[hidden]{display:none}
+.vrow span{width:64px}.vrow b{font-weight:500;color:var(--ink);min-width:46px;text-align:right}
+.vrow input{flex:1;height:36px;accent-color:var(--ice);cursor:pointer}
 .rem{font-size:23px;line-height:1.2;padding-left:14px;border-left:2px solid var(--ice2)}
 .rem small{display:block;font:400 13px var(--mono);color:var(--mute);margin-top:3px;letter-spacing:.06em}
 .rems .none{font:400 14px var(--mono);color:#3f5961;letter-spacing:.16em}

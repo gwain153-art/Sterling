@@ -98,6 +98,12 @@ class Service:
         elif t == "mic":                         # "mute Jabra" / "unmute Jabra"
             self.mic.set_off(bool(m.get("muted")))
             log.info("microphone %s", "muted" if m.get("muted") else "on")
+        elif t == "voice_volume":                # "voice volume 40": only Sterling's speech, never the music
+            try:
+                self.speaker.volume = max(0, min(100, int(m.get("percent", 100)))) / 100
+            except (TypeError, ValueError):
+                return
+            log.info("voice volume %d%%", round(self.speaker.volume * 100))
         elif t == "reminder" and not self.night:
             self.speak_later(f"Reminder: {m.get('text', '')}")
 

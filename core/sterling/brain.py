@@ -296,6 +296,10 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         tools.append({"name": "mute_jabra", "description": "Mute or unmute the microphone of the Jabra speakerphone in George's room "
                       "(not a speaker's sound). While muted you can't hear him through it, so it can only be unmuted from the wall or his phone.",
                       "input_schema": {"type": "object", "properties": {"muted": {"type": "boolean"}}, "required": ["muted"]}})
+        tools.append({"name": "set_voice_volume", "description": "Set how loud your own spoken voice is, as a percentage. "
+                      "Separate from the music: it never changes a speaker's volume (use set_volume for the music).",
+                      "input_schema": {"type": "object", "properties": {"percent": {"type": "integer", "minimum": 0, "maximum": 100}},
+                                       "required": ["percent"]}})
     tools += MEMORY_TOOLS
     if upgrades:
         tools.append({"name": "request_change", "description": "Propose ONE upgrade to yourself (a feature, a setting, a fix) because George asked for it in this chat. It goes to his inbox as one approval; only if he approves it does Claude Code build, test and deploy it. One call per upgrade, never several changes in one.",
@@ -377,6 +381,8 @@ class Brain:
                                        kelvin=args.get("kelvin"), effect=args.get("effect"), transition=args.get("transition"))
         if name == "mute_jabra":
             return await self.a.jabra_mic(args.get("muted") is not False)
+        if name == "set_voice_volume":
+            return await self.a.set_voice_volume(args.get("percent"))
         if name == "set_wake_time":
             return self.a.set_wake_time(args.get("time", ""))
         if name == "set_heating":

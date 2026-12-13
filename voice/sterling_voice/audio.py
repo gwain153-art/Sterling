@@ -151,11 +151,18 @@ class Ring:
 
 class Speaker:
     """Plays 16-bit mono PCM through the speakerphone, or through `device` (an ALSA device name such as
-    "soundbar", from /etc/asound.conf) when one is given. One sound at a time."""
+    "soundbar", from /etc/asound.conf) when one is given. One sound at a time.
+    `volume` (0-1) is Sterling's own voice level: a gain on what it plays, so the music's volume never moves."""
 
     def __init__(self, card: str, device: str | None = None):
         self.card, self.device = card, device
         self.lock = threading.Lock()
+        self.volume = 1.0
+
+    def pcm_bytes(self, pcm: np.ndarray) -> bytes:
+        """16-bit PCM at the voice volume."""
+        x = pcm.astype(np.float32) / 32768 if pcm.dtype == np.int16 else pcm
+        return (np.clip(x * self.volume, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
     def play(self, pcm: np.ndarray, rate: int) -> None:
         if self.device:
@@ -165,7 +172,7 @@ class Speaker:
         else:
             log.warning("no sound card matching %r; can't speak", self.card)
             return
-        data = (np.clip(pcm, -1.0, 1.0) * 32767).astype("<i2").tobytes() if pcm.dtype != np.int16 else pcm.tobytes()
+        data = self.pcm_bytes(pcm)
         cmd = ["aplay", "-q", "-D", dev, "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "raw"]
         r = subprocess.run(cmd, input=data, capture_output=True)
         if r.returncode:

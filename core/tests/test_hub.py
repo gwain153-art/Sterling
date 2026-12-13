@@ -354,11 +354,43 @@ async def test_mute_and_unmute_the_jabra_mic():
     assert not hub.actions.jabra_muted()
 
 
+@pytest.mark.asyncio
+async def test_voice_volume_is_separate_from_the_music_and_lasts_through_restarts():
+    hub = make()
+    wall, phone = Client(FakeWS(), "wall"), Client(FakeWS(), "phone")
+    await hub.join(wall); await hub.join(phone)
+    speaker = hub.actions.music_speaker()
+    assert wall.ws.of("state")[-1]["volume"] == {"music": speaker.id, "voice": 100}
+    music_before = speaker.volume
+    await hub.say(phone, "voice volume 40")             # by chat, through the fast lane, no voice service yet
+    assert phone.ws.of("msg")[-1]["text"] == "Voice volume 40%." and hub.actions.voice_volume() == 40
+    assert speaker.volume == music_before and not any(c[0] == "set_volume" for c in hub.home.calls)
+    voice = Client(FakeWS(), "voice"); await hub.join(voice)   # the voice service (re)starts: it gets the level
+    assert voice.ws.of("voice_volume") == [{"t": "voice_volume", "percent": 40}]
+    await hub.say(voice, "Set your voice volume to 25%.")
+    assert voice.ws.of("voice_volume")[-1] == {"t": "voice_volume", "percent": 25}
+    await hub.handle(wall, {"t": "volume", "which": "voice", "percent": 70})   # the wall's voice slider
+    assert voice.ws.of("voice_volume")[-1]["percent"] == 70 and wall.ws.of("state")[-1]["volume"]["voice"] == 70
+    assert wall.ws.of("msg")[-1]["speak"] is False and not voice.ws.of("speak")   # a slider is never spoken
+    await hub.handle(phone, {"t": "volume", "which": "music", "percent": 35})  # the music slider: the speaker only
+    assert ("set_volume", speaker.id, 35) in hub.home.calls and hub.actions.voice_volume() == 70
+    await hub.handle(voice, {"t": "volume", "which": "voice", "percent": 5})   # only the screens have sliders
+    assert hub.actions.voice_volume() == 70
+    assert "voice volume: 70%" in hub.actions.snapshot()
+
+
+def test_voice_volume_phrases():
+    from sterling.fastlane import Intent, parse
+    for said in ("voice volume 40", "Sterling's voice volume to 40%", "set your voice volume to 40 percent"):
+        assert parse(said) == Intent("voice_volume", {"percent": 40}), said
+    assert parse("volume 40") is None and parse("voice volume up") is None
+
+
 def test_jabra_tool_only_when_the_voice_service_is_connected():
     from sterling.brain import tools_for
     hub = make()
     assert "mute_jabra" not in [t["name"] for t in tools_for(hub.home.room)]
-    assert "mute_jabra" in [t["name"] for t in tools_for(hub.home.room, jabra=True)]
+    assert {"mute_jabra", "set_voice_volume"} <= {t["name"] for t in tools_for(hub.home.room, jabra=True)}
     assert "Jabra" not in hub.actions.snapshot()
     hub.clients.append(Client(FakeWS(), "voice"))
     assert "Jabra speakerphone mic: on." in hub.actions.snapshot()

@@ -129,6 +129,10 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .st-failed,.st-rolled_back,.st-blocked{color:var(--red)!important}
 .st-done{color:var(--ice)!important}
 .ver{font:400 10px var(--mono);letter-spacing:.1em;color:#3f5961;text-align:center;margin:12px 0 0}
+.vrow{display:flex;align-items:center;gap:12px;font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);min-height:44px}
+.vrow[hidden]{display:none}
+.vrow span{width:56px}.vrow b{font-weight:500;color:var(--ink);min-width:42px;text-align:right}
+.vrow input{flex:1;height:36px;accent-color:var(--ice)}
 .seg{display:flex;border:1px solid var(--dim);padding:3px}
 .seg button{flex:1;height:40px;font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
 .seg button[aria-pressed=true]{background:rgba(111,227,255,.16);color:var(--ice)}
