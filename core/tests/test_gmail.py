@@ -179,3 +179,102 @@ def test_tools_only_when_connected():
     assert not [t for t in tools_for(room) if t["name"].startswith("email_")]
     names = [t["name"] for t in tools_for(room, gmail=True)]
     assert {"email_search", "email_read", "email_draft", "email_send"} <= set(names)
+
+
+# ---------- Google Calendar ----------
+class GoogleCal(Google):
+    def __init__(self):
+        super().__init__()
+        self.events = {"e1": {"id": "e1", "summary": "Dentist", "start": {"dateTime": "2026-12-14T09:00:00+00:00"},
+                              "end": {"dateTime": "2026-12-14T09:45:00+00:00"}, "location": "High St"}}
+        self.calls = []
+
+    def __call__(self, req):
+        if "calendar/v3" not in str(req.url):
+            return super().__call__(req)
+        self.calls.append((req.method, req.url.path, dict(req.url.params)))
+        eid = req.url.path.rsplit("/events", 1)[1].strip("/")
+        if req.method == "GET" and not eid:
+            return httpx.Response(200, json={"items": list(self.events.values())})
+        if req.method == "GET":
+            return httpx.Response(200, json=self.events[eid]) if eid in self.events else httpx.Response(404)
+        if req.method == "POST":
+            e = {"id": "new1", **json.loads(req.content)}
+            self.events["new1"] = e
+            return httpx.Response(200, json=e)
+        if req.method == "PATCH":
+            self.events[eid] = {**self.events[eid], **json.loads(req.content)}
+            return httpx.Response(200, json=self.events[eid])
+        if req.method == "DELETE":
+            self.events.pop(eid)
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+
+def cal_hub(tmp_path):
+    google = GoogleCal()
+    g, _ = connected(tmp_path, google)
+    hub = make()
+    hub.actions.gmail = g
+    return hub, google
+
+
+@pytest.mark.asyncio
+async def test_calendar_find_gives_ids(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_find("dentist", "2026-12-14", 3)
+    assert r.ok and "[e1]" in r.reply and "Dentist" in r.reply and "@ High St" in r.reply
+    assert google.calls[-1][2]["q"] == "dentist" and google.calls[-1][2]["singleEvents"] == "true"
+
+
+@pytest.mark.asyncio
+async def test_calendar_add_in_london_time_and_wall_refreshes(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    refreshed = []
+    hub.actions.on_calendar = lambda: refreshed.append(1)
+    r = await hub.actions.cal_add("Pub with Dan", "2026-12-15T20:00")
+    e = google.events["new1"]
+    assert r.ok and "Pub with Dan" in r.reply and refreshed
+    assert e["start"] == {"dateTime": "2026-12-15T20:00:00", "timeZone": "Europe/London"}
+    assert e["end"] == {"dateTime": "2026-12-15T21:00:00", "timeZone": "Europe/London"}  # an hour by default
+    await hub.actions.cal_add("Holiday", "2026-12-24", all_day=True)
+    assert google.events["new1"]["start"] == {"date": "2026-12-24"} and google.events["new1"]["end"] == {"date": "2026-12-25"}
+    assert not (await hub.actions.cal_add("x", "next tuesday")).ok
+
+
+@pytest.mark.asyncio
+async def test_moving_an_event_keeps_its_length(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_change("e1", start="2026-12-15T11:00")
+    e = google.events["e1"]
+    assert r.ok and r.reply.startswith('Changed "Dentist"')
+    assert e["start"]["dateTime"] == "2026-12-15T11:00:00" and e["end"]["dateTime"] == "2026-12-15T11:45:00"
+    await hub.actions.cal_change("e1", title="Dentist (check-up)")
+    assert google.events["e1"]["summary"] == "Dentist (check-up)" and google.events["e1"]["location"] == "High St"
+
+
+@pytest.mark.asyncio
+async def test_delete_says_what_went(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_delete("e1")
+    assert r.ok and "Deleted" in r.reply and "Dentist" in r.reply and "e1" not in google.events
+    assert not (await hub.actions.cal_delete("nope")).ok
+
+
+@pytest.mark.asyncio
+async def test_wall_agenda_comes_from_google_when_connected(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    await hub.refresh_feeds()
+    st = wall.ws.of("state")[-1]
+    assert st["calendar_on"] and st["agenda"][0]["summary"] == "Dentist"
+    assert st["mail"]["status"] == "connected" and st["mail"]["items"][0] == {
+        "from": "Smile Dental", "subject": "Your appointment", "when": "2026-12-13T09:00:00+00:00", "unread": True}
+
+
+def test_calendar_editing_tools_replace_the_read_only_one():
+    from types import SimpleNamespace as NS
+    room = NS(of=lambda k: [], calendar=True, weather_entity="")
+    assert "calendar" in [t["name"] for t in tools_for(room)]
+    names = [t["name"] for t in tools_for(room, gmail=True)]
+    assert "calendar" not in names and {"calendar_find", "calendar_add", "calendar_change", "calendar_delete"} <= set(names)

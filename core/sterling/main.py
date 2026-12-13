@@ -107,7 +107,7 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
         if not local_request(request):
             return HTMLResponse(page("Open this on the Sterling box itself", "Use the browser on the mini PC: http://localhost:8000/gmail/connect"), 403)
         if not gmail.configured:
-            return HTMLResponse(page("Gmail isn't set up", "Save the client file from Google Cloud as ~/sterling/data/gmail_client.json first."), 400)
+            return HTMLResponse(page("Google isn't set up", "Save the client file from Google Cloud as ~/sterling/data/gmail_client.json first."), 400)
         if request.url.hostname != "localhost":
             return RedirectResponse(f"http://localhost:{request.url.port or 8000}/gmail/connect")
         return RedirectResponse(gmail.auth_url(redirect(request)))
@@ -117,13 +117,13 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
         if not local_request(request):
             return HTMLResponse(page("Not here", "Gmail is only connected from the box itself."), 403)
         if error or not code:
-            return HTMLResponse(page("Gmail wasn't connected", f"Google said: {html.escape(error or 'no code')}. Try again: /gmail/connect"), 400)
+            return HTMLResponse(page("Google wasn't connected", f"Google said: {html.escape(error or 'no code')}. Try again: /gmail/connect"), 400)
         try:
             await gmail.finish(code, state, redirect(request))
         except Exception as e:
-            return HTMLResponse(page("Gmail wasn't connected", html.escape(str(e))), 400)
-        await hub.push_state()
-        return HTMLResponse(page("Gmail connected", "Sterling can read your mail and write drafts now. Sending always waits for your OK. You can close this tab."))
+            return HTMLResponse(page("Google wasn't connected", html.escape(str(e))), 400)
+        await hub.refresh_feeds()   # the wall's mail panel fills straight away
+        return HTMLResponse(page("Google connected", "Sterling can now read your mail, write drafts and edit your calendar. Sending an email always waits for your OK. You can close this tab."))
 
     @app.get("/api/health")
     def health():

@@ -93,13 +93,38 @@ function speak(text) {
   return true;
 }
 
+// ---------- calendar and mail panels ----------
+function evWhen(e) {
+  const w = when(e.start);  // "Today 19:00", "Tomorrow", "Tue 15 Dec 09:30"
+  return e.all_day ? `${w} · all day` : w;
+}
+function renderAgenda(on, items) {
+  $("w-cal").hidden = !on;
+  $("agenda").innerHTML = items.length
+    ? items.map((e, i) => `<div class="ev${i ? "" : " first"}"><small>${esc(evWhen(e))}</small><b>${esc(e.summary || "Busy")}</b></div>`).join("")
+    : `<div class="none">Nothing in the next 3 days</div>`;
+}
+function mailWhen(iso) {
+  if (!iso) return "";
+  const t = new Date(iso), today = new Date();
+  return t.toDateString() === today.toDateString()
+    ? t.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})
+    : t.toLocaleDateString("en-GB", {day: "numeric", month: "short"});
+}
+function renderMail(m) {
+  $("w-mail").hidden = m.status === "not set up" && !m.items.length;
+  $("mail").innerHTML = m.status === "needs connecting" ? `<div class="none">Gmail needs connecting: localhost:8000/gmail/connect</div>`
+    : m.items.length ? m.items.map((x) => `<div class="ml${x.unread ? " unread" : ""}"><b><span class="who">${esc(x.from)}</span><i>${esc(mailWhen(x.when))}</i></b><span class="subj">${esc(x.subject)}</span></div>`).join("")
+    : `<div class="none">Inbox clear</div>`;
+}
+
 // ---------- live data ----------
 // The right column holds one tile per discovered device. Nothing that isn't connected is shown.
 let last = null, loadedVersion = null, reloading = false, liveReply = "";
 function renderDevices(r) {
   const box = $("devs");
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
-  box.className = `col right n${Math.min(r.devices.length, 9)}`;
+  box.className = `devs n${Math.min(r.devices.length, 9)}`;
   box.innerHTML = r.devices.map((d) => {
     const sub = devSub(d), lvl = devLevel(d), sw = devColour(d);
     const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
@@ -117,13 +142,13 @@ function render(s) {
   orb.setNodes(s.nodes);
   renderDevices(r);
   renderVolume($("w-vol"), s);
-  $("w-next").hidden = !r.calendar;
-  $("next").textContent = r.next_event || "Nothing booked";
-  $("nextWhen").textContent = r.next_event ? when(r.next_event_when) : "";
-  $("rems").innerHTML = s.reminders.length
-    ? s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join("")
-    : `<div class="none">None</div>`;
-  const ups = (s.upgrades || []).slice(0, 3);
+  renderAgenda(s.calendar_on ?? r.calendar, s.agenda || []);
+  renderMail(s.mail || {status: "not set up", items: []});
+  $("w-rem").hidden = !s.reminders.length;  // no empty panel
+  $("rems").innerHTML = s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join("");
+  // Upgrades: only while one is going, or finished in the last 12 hours; at most two.
+  const recent = Date.now() / 1000 - 12 * 3600;
+  const ups = (s.upgrades || []).filter((u) => BUSY.has(u.status) || (u.updated || 0) > recent).slice(0, 2);
   $("w-up").hidden = !ups.length;
   $("ups").innerHTML = ups.map((u) => {
     const cls = BUSY.has(u.status) ? "busy" : BAD.has(u.status) ? "bad" : u.status === "done" ? "done" : "";
@@ -208,7 +233,6 @@ $("apprSheet").addEventListener("click", (e) => {
   link.send({t: "approve", id: Number(b.dataset.a), ok: b.dataset.ok === "1"});
   if (approvals.length <= 1) setTimeout(closeApprovals, 400);  // that was the last one
 });
-$("w-next").addEventListener("click", () => link.send({t: "say", text: "what's next"}));
 
 // Pointer: hidden until the mouse moves, hidden again after a few idle seconds.
 let pointerTimer;

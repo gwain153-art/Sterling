@@ -48,9 +48,32 @@ body.pointer .tile{cursor:pointer}
 .v{font-size:34px;font-weight:500;line-height:1.1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sub{font:400 14px/1.3 var(--mono);color:var(--mute);margin-top:6px;letter-spacing:.04em}
 
-.col{z-index:3;position:absolute;top:96px;bottom:150px;width:350px;display:flex;flex-direction:column;gap:22px}
+.col{z-index:3;position:absolute;top:96px;bottom:70px;width:350px;display:flex;flex-direction:column;gap:20px}
+.col>*{flex:none}
 .left{left:72px;overflow:hidden}
 .right{right:72px;overflow:hidden}
+.devs{display:flex;flex-direction:column;gap:16px}
+.devs .tile{padding:12px 18px 14px}.devs .tile .v{font-size:30px}.devs .tile .k{margin-bottom:6px}
+/* mail takes whatever room is left in the right column */
+#w-mail{flex:1 1 auto;min-height:0;overflow:hidden}
+/* calendar: day, time, what; the first (soonest) one in white */
+.agenda{display:flex;flex-direction:column;gap:12px}
+.agenda{gap:10px}
+.ev{display:flex;align-items:baseline;gap:14px;min-width:0}
+.ev small{flex:none;width:132px;font:400 12px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ice);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev b{flex:1;font-size:20px;font-weight:500;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mute)}
+.ev.first b{color:var(--ink)}
+.agenda .none,.mail .none{font:400 14px var(--mono);color:#3f5961;letter-spacing:.16em}
+/* mail: sender and subject only, unread marked */
+.mail{display:flex;flex-direction:column;gap:12px}
+.ml{padding-left:14px;border-left:2px solid var(--dim)}
+.ml.unread{border-left-color:var(--ice)}
+.ml b{display:flex;justify-content:space-between;gap:12px;font:400 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
+.ml.unread b{color:var(--ice)}
+.ml b i{font-style:normal;opacity:.8;white-space:nowrap}
+.ml .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ml .subj{display:block;font-size:20px;font-weight:500;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
+.ml:not(.unread) .subj{color:var(--mute)}
 
 .clock{padding:0 4px 6px}
 .time{font-size:118px;font-weight:300;line-height:.9;letter-spacing:.01em;font-variant-numeric:tabular-nums;text-shadow:0 0 28px rgba(111,227,255,.25)}
@@ -117,12 +140,12 @@ body.pointer .tile:hover,.tile:focus-visible{background:rgba(111,227,255,.12)}
 .meter .fill{height:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 10px rgba(111,227,255,.5);transition:width .6s}
 .meter b{font-weight:500;color:var(--ink);min-width:38px;text-align:right}
 
-.right.n4,.right.n5{gap:16px}
-.right.n4 .v,.right.n5 .v{font-size:28px}
-.right.n6,.right.n7,.right.n8,.right.n9{gap:10px}
-.right.n6 .tile,.right.n7 .tile,.right.n8 .tile,.right.n9 .tile{padding:10px 16px 12px}
-.right.n6 .v,.right.n7 .v,.right.n8 .v,.right.n9 .v{font-size:22px}
-.right.n6 .sub,.right.n7 .sub,.right.n8 .sub,.right.n9 .sub,.right.n6 .meter,.right.n7 .meter,.right.n8 .meter,.right.n9 .meter{display:none}
+.devs.n4,.devs.n5{gap:16px}
+.devs.n4 .v,.devs.n5 .v{font-size:28px}
+.devs.n6,.devs.n7,.devs.n8,.devs.n9{gap:10px}
+.devs.n6 .tile,.devs.n7 .tile,.devs.n8 .tile,.devs.n9 .tile{padding:10px 16px 12px}
+.devs.n6 .v,.devs.n7 .v,.devs.n8 .v,.devs.n9 .v{font-size:22px}
+.devs.n6 .sub,.devs.n7 .sub,.devs.n8 .sub,.devs.n9 .sub,.devs.n6 .meter,.devs.n7 .meter,.devs.n8 .meter,.devs.n9 .meter{display:none}
 
 /* ---------- the core ---------- */
 #orb{position:absolute;left:390px;top:58px;width:820px;height:700px}

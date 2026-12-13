@@ -120,7 +120,8 @@ class Upgrades:
 
     def list(self, limit: int = 8) -> list[dict]:
         return [{"id": j["id"], "title": j.get("title", ""), "status": j["status"],
-                 "summary": j.get("summary") or j.get("reason") or "", "when": ago(j.get("updated"))}
+                 "summary": j.get("summary") or j.get("reason") or "", "when": ago(j.get("updated")),
+                 "updated": j.get("updated") or 0}
                 for j in self.jobs()[:limit]]
 
     @staticmethod

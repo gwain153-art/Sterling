@@ -1,4 +1,5 @@
-"""George's Gmail: read, draft, and send (sending only after he approves it, see Actions.email_send).
+"""George's Google account: Gmail (read, draft, and send only after he approves it, see Actions.email_send) and his
+Google Calendar (read, add, change, delete events). One sign-in covers both.
 
 Sign-in is Google's OAuth for a "Desktop app" client from George's own Google Cloud project:
 - data/gmail_client.json: the client file downloaded from Google Cloud (client id and secret);
@@ -28,7 +29,10 @@ import httpx
 
 log = logging.getLogger("sterling.gmail")
 
-SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose"]
+SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose",
+          "https://www.googleapis.com/auth/calendar.events"]
+CAL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+TZ = "Europe/London"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -192,19 +196,22 @@ class Gmail:
         self._access = (d["access_token"], self.clock() + int(d.get("expires_in", 3600)) - 60)
         return d["access_token"]
 
-    async def _api(self, method: str, path: str, **kw) -> dict:
+    async def _api(self, method: str, path: str, base: str = API, **kw) -> dict:
         tok = await self._token()
         async with self._http() as h:
-            r = await h.request(method, API + path, headers={"Authorization": f"Bearer {tok}"}, **kw)
+            r = await h.request(method, base + path, headers={"Authorization": f"Bearer {tok}"}, **kw)
         if r.status_code == 401:
             self._access = None
-            raise GmailError("Gmail refused the request; try again.")
+            raise GmailError("Google refused the request; try again.")
+        if r.status_code == 403 and base == CAL and "insufficient" in r.text.lower():
+            self.expired = True
+            raise NeedsSignIn("Sterling's Google sign-in doesn't include the calendar yet.")
         if r.status_code >= 400:
             try:
                 why = r.json().get("error", {}).get("message", "")
             except ValueError:
                 why = ""
-            raise GmailError(f"Gmail said no ({r.status_code}{': ' + why if why else ''}).")
+            raise GmailError(f"Google said no ({r.status_code}{': ' + why if why else ''}).")
         return r.json() if r.content else {}
 
     async def search(self, query: str, limit: int = 10) -> list[dict]:
@@ -260,6 +267,37 @@ class Gmail:
         message, to = await self._compose(to, subject, body, reply_to)
         await self._api("POST", "/messages/send", json=message)
         return to
+
+
+    # ---------- Google Calendar (his primary calendar) ----------
+    async def events(self, start: str, end: str, query: str = "", limit: int = 25) -> list[dict]:
+        """Events between two RFC 3339 times, repeating ones expanded, soonest first."""
+        params = {"timeMin": start, "timeMax": end, "singleEvents": "true", "orderBy": "startTime",
+                  "maxResults": max(1, min(100, int(limit))), "timeZone": TZ}
+        if query:
+            params["q"] = query
+        d = await self._api("GET", "", base=CAL, params=params)
+        return [cal_event(e) for e in d.get("items", []) if e.get("status") != "cancelled"]
+
+    async def add_event(self, body: dict) -> dict:
+        return cal_event(await self._api("POST", "", base=CAL, json=body))
+
+    async def change_event(self, event_id: str, body: dict) -> dict:
+        return cal_event(await self._api("PATCH", f"/{event_id}", base=CAL, json=body))
+
+    async def get_event(self, event_id: str) -> dict:
+        return cal_event(await self._api("GET", f"/{event_id}", base=CAL))
+
+    async def delete_event(self, event_id: str) -> None:
+        await self._api("DELETE", f"/{event_id}", base=CAL)
+
+
+def cal_event(e: dict) -> dict:
+    s, en = e.get("start", {}), e.get("end", {})
+    return {"id": e.get("id", ""), "summary": e.get("summary", "") or "(no title)", "start": s.get("dateTime") or s.get("date") or "",
+            "end": en.get("dateTime") or en.get("date") or "", "all_day": "dateTime" not in s and bool(s),
+            "location": e.get("location", ""), "notes": (e.get("description") or "")[:500],
+            "repeating": bool(e.get("recurringEventId"))}
 
 
 def fmt_list(items: list[dict]) -> str:

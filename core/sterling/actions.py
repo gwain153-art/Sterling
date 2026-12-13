@@ -12,7 +12,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from .gmail import CONNECT_PATH, UNTRUSTED, GmailError, NeedsSignIn, valid_addresses
+from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, valid_addresses
 from .gmail import fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list
 from .fastlane import NEEDS
 from .home import HomeError
@@ -152,7 +152,8 @@ class Actions:
         self.voice_on = lambda: False
         self.to_voice = None
         self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
-        self.gmail = None                  # George's Gmail (gmail.Gmail), set by the hub
+        self.gmail = None                  # George's Google account: Gmail and Calendar (gmail.Gmail), set by the hub
+        self.on_calendar = lambda: None    # the hub refreshes the wall's calendar panel after an edit
 
     @property
     def room(self):
@@ -930,6 +931,100 @@ class Actions:
         return Result("Waiting for George's OK: the email is in his approvals (phone Inbox or the wall). It hasn't been sent.",
                       ["Gmail", "Approvals"], changed=True)
 
+    # ---------- Google Calendar (through the same Google sign-in) ----------
+    @staticmethod
+    def _cal_time(value: str, all_day: bool) -> dict:
+        """'2026-12-14T19:00' or '2026-12-14' (London time) as a Google Calendar start or end."""
+        v = (value or "").strip()
+        if all_day:
+            return {"date": dt.date.fromisoformat(v[:10]).isoformat()}
+        t = dt.datetime.fromisoformat(v)
+        if t.tzinfo is not None:
+            return {"dateTime": t.isoformat()}
+        return {"dateTime": t.replace(second=0, microsecond=0).isoformat(), "timeZone": GOOGLE_TZ}
+
+    @staticmethod
+    def _plus(value: str, all_day: bool, delta: dt.timedelta) -> str:
+        if all_day:
+            return (dt.date.fromisoformat(value[:10]) + (delta if delta.days else dt.timedelta(days=1))).isoformat()
+        return (dt.datetime.fromisoformat(value) + delta).isoformat()
+
+    def _cal_done(self, text: str) -> Result:
+        self.on_calendar()
+        return Result(text, ["Google Calendar"], changed=True)
+
+    async def cal_find(self, query: str = "", start: str | None = None, days: int = 7) -> Result:
+        now = dt.datetime.now().astimezone()
+        try:
+            t0 = dt.datetime.fromisoformat(start).astimezone() if start and "T" in start else \
+                (dt.datetime.combine(dt.date.fromisoformat(start[:10]), dt.time()).astimezone() if start else now)
+        except ValueError:
+            return fail("I couldn't read that date. Use YYYY-MM-DD.")
+        t1 = t0 + dt.timedelta(days=max(1, min(366, int(days or 7))))
+        def show(evs):
+            if not evs:
+                return Result("No events found.", ["Google Calendar"])
+            lines = [f"- [{e['id']}] {fmt_cal(e)}" + (f" @ {e['location']}" if e['location'] else "") + (" (repeating)" if e['repeating'] else "")
+                     for e in evs]
+            return Result("His calendar (event ids in brackets, for changes):\n" + "\n".join(lines), ["Google Calendar"])
+        return await self._gmail(lambda: self.gmail.events(t0.isoformat(), t1.isoformat(), query, 50), show)
+
+    async def cal_add(self, title: str, start: str, end: str | None = None, all_day: bool = False,
+                      location: str = "", notes: str = "") -> Result:
+        if not title or not start:
+            return fail("An event needs a title and a start.")
+        try:
+            end = end or self._plus(start, all_day, dt.timedelta(hours=1))
+            body = {"summary": title, "start": self._cal_time(start, all_day), "end": self._cal_time(end, all_day)}
+        except ValueError:
+            return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
+        if location:
+            body["location"] = location
+        if notes:
+            body["description"] = notes
+        return await self._gmail(lambda: self.gmail.add_event(body), lambda e: self._cal_done(f"Added to his calendar: {fmt_cal(e)}."))
+
+    async def cal_change(self, event_id: str, title: str | None = None, start: str | None = None, end: str | None = None,
+                         all_day: bool | None = None, location: str | None = None, notes: str | None = None) -> Result:
+        async def work():
+            old = await self.gmail.get_event(event_id)
+            body: dict = {}
+            if title:
+                body["summary"] = title
+            if location is not None:
+                body["location"] = location
+            if notes is not None:
+                body["description"] = notes
+            whole = old["all_day"] if all_day is None else all_day
+            if start or end or all_day is not None:
+                s = start or old["start"]
+                if end:
+                    e = end
+                else:  # keep the event's length when only the start moves
+                    try:
+                        length = (dt.datetime.fromisoformat(old["end"]) - dt.datetime.fromisoformat(old["start"])) if not old["all_day"] \
+                            else dt.timedelta(days=(dt.date.fromisoformat(old["end"][:10]) - dt.date.fromisoformat(old["start"][:10])).days)
+                    except ValueError:
+                        length = dt.timedelta(hours=1)
+                    if whole != old["all_day"]:
+                        length = dt.timedelta(days=1) if whole else dt.timedelta(hours=1)
+                    e = self._plus(s, whole, length)
+                body["start"], body["end"] = self._cal_time(s, whole), self._cal_time(e, whole)
+            if not body:
+                raise GmailError("Nothing to change.")
+            return old, await self.gmail.change_event(event_id, body)
+        try:
+            return await self._gmail(work, lambda pair: self._cal_done(f"Changed \"{pair[0]['summary']}\": now {fmt_cal(pair[1])}."))
+        except ValueError:
+            return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
+
+    async def cal_delete(self, event_id: str) -> Result:
+        async def work():
+            ev = await self.gmail.get_event(event_id)
+            await self.gmail.delete_event(event_id)
+            return ev
+        return await self._gmail(work, lambda ev: self._cal_done(f"Deleted from his calendar: {fmt_cal(ev)}."))
+
     async def run_approved(self, action: dict, approval_id: int | None = None) -> Result:
         kind = action.get("kind")
         if kind == "email":
@@ -984,8 +1079,10 @@ class Actions:
             parts.append(f"Your speaking voice volume: {self.voice_volume()}% (separate from the music volume).")
         if self.gmail is not None and self.gmail.configured:
             st = self.gmail.status()
-            parts.append("George's Gmail: connected (search, read, draft; sending needs his approval)." if st == "connected"
-                         else f"George's Gmail needs connecting again: http://localhost:8000{CONNECT_PATH} on the box.")
+            parts.append("George's Google account: connected. Gmail (search, read, draft; sending needs his approval) and his "
+                         "Google Calendar (find, add, change, delete)." if st == "connected"
+                         else f"George's Google account (Gmail and calendar editing) needs connecting again: http://localhost:8000{CONNECT_PATH} on the box."
+                         " Until then you can only read his calendar.")
         if getattr(r, "presence", ""):
             parts.append(f"George's phone says he is {'at home' if r.presence == 'home' else 'out'}.")
         if r.of("light"):

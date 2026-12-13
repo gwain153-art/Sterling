@@ -10,6 +10,7 @@ Routing rules:
 """
 from __future__ import annotations
 
+from email.utils import parseaddr, parsedate_to_datetime
 import asyncio
 import datetime as dt
 import itertools
@@ -31,6 +32,8 @@ from .gmail import Gmail
 from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
+FEEDS_EVERY = 120           # seconds between refreshes of the wall's calendar and mail panels
+AGENDA_ITEMS, MAIL_ITEMS = 4, 4
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
 WAKE_WINDOW = 600           # the wake-up light still comes on this long after the alarm time (e.g. after a restart)
 _ids = itertools.count(1)
@@ -61,6 +64,20 @@ def music_caption(action: str, devices: list[str]) -> str:
             "volume_down": f"Volume down on {n}"}[action]
 
 
+DEMO_MAIL = [{"from": "Smile Dental", "subject": "Your appointment on Friday", "when": "", "unread": True},
+             {"from": "Dan", "subject": "Pub at 8?", "when": "", "unread": False}]
+
+
+def mail_item(m: dict) -> dict:
+    """What the wall shows of an email: who it's from, the subject, when, read or not. Never the body."""
+    try:
+        when = parsedate_to_datetime(m["date"]).isoformat()
+    except (TypeError, ValueError):
+        when = ""
+    return {"from": parseaddr(m["from"])[0] or parseaddr(m["from"])[1] or m["from"], "subject": m["subject"],
+            "when": when, "unread": m["unread"]}
+
+
 class Hub:
     def __init__(self, settings, home, memory, brain: Brain | None = None, version: str = "dev",
                  upgrades: Upgrades | None = None):
@@ -69,6 +86,7 @@ class Hub:
         self.actions = Actions(home, memory, settings, self.upgrades)
         self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
         self.actions.gmail = Gmail(settings.data_dir)
+        self.actions.on_calendar = lambda: self._background(self.refresh_feeds())
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
         self.night_override: bool | None = None
@@ -86,6 +104,10 @@ class Hub:
             self.recall = Recall(memory, Embedder(settings.embed_models), settings.vault_dir)
             self.brain.recall = self.recall
         self._recall_next = 0.0      # monotonic time of the next index refresh
+        self.agenda: list[dict] = []  # the wall's calendar panel: the next few events
+        self.mail: list[dict] = []    # the wall's mail panel: the newest inbox emails (sender and subject only)
+        self._feeds_next = 0.0
+        self._mail_status = ""
         self.proactive = Proactive(self)
         self._tasks: set = set()
 
@@ -144,6 +166,10 @@ class Hub:
             "version": self.version,
             "area": self.s.area.replace("_", " "),
             "jabra": {"on": self.voice_on(), "muted": self.actions.jabra_muted()},
+            "agenda": self.agenda,
+            "calendar_on": self.home.room.calendar or bool(self.actions.gmail and self.actions.gmail.connected),
+            "mail": {"status": self.actions.gmail.status() if self.actions.gmail else "not set up",
+                     "items": self.mail if self.actions.gmail and self.actions.gmail.connected else DEMO_MAIL if self.s.demo else []},
             # The two sliders: the music (the Soundbar's own volume, in room) and Sterling's speaking voice.
             "volume": {"music": music.id if (music := self.actions.music_speaker()) else None,
                        "voice": self.actions.voice_volume()},
@@ -504,6 +530,10 @@ class Hub:
         except Exception:
             log.exception("proactive tick failed")
 
+        if time.monotonic() >= self._feeds_next:
+            self._feeds_next = time.monotonic() + FEEDS_EVERY
+            self._background(self.refresh_feeds())
+
         if self.recall is not None and time.monotonic() >= self._recall_next:
             self._recall_next = time.monotonic() + RECALL_EVERY
             async def index():
@@ -596,6 +626,31 @@ class Hub:
             await self.home.notify(text)
         except Exception as e:
             log.warning("notify failed: %s", e)
+
+    async def refresh_feeds(self) -> None:
+        """The calendar and mail panels on the wall. Each fails on its own: a broken one keeps its last list."""
+        agenda, mail = self.agenda, self.mail
+        g = self.actions.gmail
+        google = g is not None and g.connected
+        if google or self.home.room.calendar:
+            try:
+                if google:  # straight from Google, so Sterling's own edits show at once
+                    now = dt.datetime.now().astimezone()
+                    evs = await g.events(now.isoformat(), (now + dt.timedelta(days=3)).isoformat(), limit=AGENDA_ITEMS)
+                else:
+                    evs = await self.home.events(3)
+                agenda = [{"summary": e["summary"], "start": e["start"], "all_day": e["all_day"]} for e in evs[:AGENDA_ITEMS]]
+            except Exception as e:
+                log.warning("calendar panel: %s", e)
+        if g is not None and g.connected:
+            try:
+                mail = [mail_item(m) for m in await g.search("in:inbox category:primary", MAIL_ITEMS)]
+            except Exception as e:
+                log.warning("mail panel: %s", e)
+        status = g.status() if g is not None else ""
+        if (agenda, mail, status) != (self.agenda, self.mail, self._mail_status):
+            self.agenda, self.mail, self._mail_status = agenda, mail, status
+            await self.push_state()
 
     async def run_forever(self, every: float = 10) -> None:
         while True:

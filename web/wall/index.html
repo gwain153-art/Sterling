@@ -27,16 +27,19 @@
       <div class="date" id="date"></div>
       <div class="wx" id="wx" hidden></div>
     </div>
-    <button class="panel tile" id="w-next" hidden><div class="k">Next up</div><div class="v" id="next">–</div><div class="sub" id="nextWhen"></div></button>
+    <div class="panel" id="w-cal" hidden><div class="k">Calendar</div><div id="agenda" class="agenda"></div></div>
     <div class="panel" id="w-rem"><div class="k">Reminders</div><div id="rems" class="rems"></div></div>
     <div class="panel" id="w-vol" hidden><div class="k">Volume</div>
       <div class="vrow" data-which="music" hidden><span>Music</span><div class="slider" role="slider" tabindex="0" aria-label="Music volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></div><b></b></div>
       <div class="vrow" data-which="voice" hidden><span>Voice</span><div class="slider" role="slider" tabindex="0" aria-label="Sterling's voice volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></div><b></b></div>
     </div>
-    <div class="panel" id="w-up" hidden><div class="k">Upgrades</div><div id="ups" class="ups"></div></div>
   </aside>
 
-  <aside class="col right" id="devs"></aside>
+  <aside class="col right">
+    <div class="devs" id="devs"></div>
+    <div class="panel" id="w-mail" hidden><div class="k">Mail</div><div id="mail" class="mail"></div></div>
+    <div class="panel" id="w-up" hidden><div class="k">Upgrades</div><div id="ups" class="ups"></div></div>
+  </aside>
 
   <div class="caps">
     <div class="state" id="state"><span class="blip"></span><span id="stateT">Idle</span></div>
