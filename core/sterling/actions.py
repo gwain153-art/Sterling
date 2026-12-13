@@ -5,7 +5,9 @@ if the room has none of a kind, the action says so and changes nothing.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -25,6 +27,13 @@ NONE_OF = {"light": "There's no light connected, so I can't do that.",
 MUSIC_IDLE = 3600
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
+ALARM_WINDOW = 600   # an alarm still goes off this long after its time (e.g. after a restart); later, it's missed
+ALARM_MUSIC = "Morning Motivation"   # what an alarm plays until George picks his own default
+ALARM_VOLUME = (5, 40)   # the alarm music starts quiet and ramps up to this,
+ALARM_RAMP, ALARM_STEPS = 60, 6   # over this many seconds, in this many steps
+SNOOZE = 9           # minutes
+ALARM_RINGING = 3600  # "stop" means the alarm for this long after it went off
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 MUSIC_WORDS = {"play": "play", "pause": "pause", "next": "next", "previous": "previous",
                "volume_up": "volume up", "volume_down": "volume down"}
 
@@ -140,6 +149,7 @@ class Actions:
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
         self.to_voice = None
+        self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
 
     @property
     def room(self):
@@ -527,6 +537,206 @@ class Actions:
                 "Settings > Companion app > Manage sensors > Next alarm; the iPhone app doesn't have it). "
                 + (f"Fixed wake time {fixed}." if fixed else "No fixed wake time set (set_wake_time)."))
 
+    # ---------- alarms: sound and light, kept in memory so they last through restarts ----------
+    def alarms(self) -> list[dict]:
+        """Each alarm is one-off {"id", "at": timestamp} or repeating {"id", "time": "HH:MM", "days": [0-6, Monday 0]},
+        with "music" (empty: the default) and, for repeating ones, "last": the date it last went off."""
+        try:
+            return json.loads(self.mem.get("alarms", "[]") or "[]")
+        except ValueError:
+            return []
+
+    def _save_alarms(self, alarms: list[dict]) -> None:
+        self.mem.set("alarms", json.dumps(alarms))
+
+    def alarm_music(self) -> str:
+        return self.mem.get("alarm_music", "") or ALARM_MUSIC
+
+    @staticmethod
+    def _days_words(days: list[int]) -> str:
+        if len(days) == 7:
+            return "every day"
+        if days == [0, 1, 2, 3, 4]:
+            return "every weekday"
+        if days == [5, 6]:
+            return "every weekend day"
+        return "every " + _and([DAYS[d].title() for d in days])
+
+    def _alarm_when(self, a: dict) -> str:
+        if "at" in a:
+            t = dt.datetime.fromtimestamp(a["at"]).astimezone()
+            when = fmt_due(a["at"])
+            return when + (f" ({t:%a %d %b})" if when.endswith(("today", "tomorrow")) else "")
+        return f"{a['time']} {self._days_words(a['days'])}"
+
+    def _next_ring(self, a: dict, now: dt.datetime) -> dt.datetime:
+        if "at" in a:
+            return dt.datetime.fromtimestamp(a["at"]).astimezone()
+        h, m = (int(x) for x in a["time"].split(":"))
+        for i in range(8):
+            t = (now + dt.timedelta(days=i)).replace(hour=h, minute=m, second=0, microsecond=0)
+            if t.weekday() in a["days"] and t > now:
+                return t
+        return now + dt.timedelta(days=8)
+
+    def _alarm_does(self, music: str) -> str:
+        lights, d = self.room.of("light"), self.music_speaker()
+        bits = [f"{names(lights)} fade{'s' if len(lights) == 1 else ''} up"] if lights else []
+        if d is not None:
+            bits.append(f"{music} plays on {d.name}" if d.search else f"the music resumes on {d.name}")
+        return _and(bits)
+
+    def set_alarm(self, when: str, date: str | None = None, days: list | None = None, music: str | None = None,
+                  default: bool = False, now: dt.datetime | None = None) -> Result:
+        """A one-off alarm (the next time it's that time, or on `date`) or a repeating one (on `days`)."""
+        if not self.room.of("light") and self.music_speaker() is None:
+            return fail("There's no light or speaker connected, so an alarm couldn't wake you.")
+        m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", str(when or "").strip())
+        if not m or int(m[1]) > 23 or int(m[2]) > 59:
+            return fail("Give the alarm time as HH:MM, e.g. 07:00.")
+        h, mins = int(m[1]), int(m[2])
+        try:
+            idx = sorted({DAYS.index(str(x).strip().lower()[:3]) for x in days or []})
+        except ValueError:
+            return fail("Give the days as mon, tue, wed, thu, fri, sat or sun.")
+        music = " ".join(str(music or "").split())[:200]
+        if default and music:
+            self.mem.set("alarm_music", music)
+        now = now or dt.datetime.now().astimezone()
+        alarms = self.alarms()
+        a = {"id": max([x["id"] for x in alarms], default=0) + 1, "music": music}
+        t = now.replace(hour=h, minute=mins, second=0, microsecond=0)
+        if idx:
+            a["time"], a["days"] = f"{h:02d}:{mins:02d}", idx
+            if t <= now:
+                a["last"] = now.date().isoformat()   # today's has passed: don't go off straight away
+        else:
+            if date:
+                try:
+                    t = dt.datetime.combine(dt.date.fromisoformat(date), dt.time(h, mins)).astimezone()
+                except ValueError:
+                    return fail("Give the date as YYYY-MM-DD.")
+                if t <= now:
+                    return fail("That time has already gone.")
+            elif t <= now:
+                t += dt.timedelta(days=1)
+            a["at"] = t.timestamp()
+        self._save_alarms(alarms + [a])
+        return Result(f"Alarm set for {self._alarm_when(a)}: {self._alarm_does(music or self.alarm_music())}.",
+                      ["Alarm"], changed=True)
+
+    def list_alarms(self, now: dt.datetime | None = None) -> Result:
+        """George's alarms, numbered soonest first."""
+        now = now or dt.datetime.now().astimezone()
+        alarms = sorted(self.alarms(), key=lambda a: self._next_ring(a, now))
+        if not alarms:
+            return Result("No alarms set.", ["Alarm"])
+        return Result("\n".join(f"{i}. {self._alarm_when(a)}{' (snoozed)' if a.get('snooze') else ''}, "
+                                f"playing {a.get('music') or self.alarm_music()}" for i, a in enumerate(alarms, 1)), ["Alarm"])
+
+    def cancel_alarm(self, which: str, now: dt.datetime | None = None) -> Result:
+        """Cancel one alarm by its number in list_alarms or its time (HH:MM), or "all"."""
+        now = now or dt.datetime.now().astimezone()
+        which = str(which or "").strip().rstrip(".").lower()
+        alarms = sorted(self.alarms(), key=lambda a: self._next_ring(a, now))
+        if not which:
+            return fail("Which alarm? Give its number or time.")
+        if which == "all":
+            self._save_alarms([])
+            return Result(f"Cancelled all {len(alarms)} alarms." if alarms else "There were no alarms set.", ["Alarm"], changed=bool(alarms))
+        if which.isdigit():
+            n = int(which)
+            if not 1 <= n <= len(alarms):
+                return fail(f"There's no alarm {n}." + ("" if alarms else " There are no alarms set."))
+            hits = [alarms[n - 1]]
+        else:
+            m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", which)
+            hm = f"{int(m[1]):02d}:{m[2]}" if m else which
+            hits = [a for a in alarms if self._next_ring(a, now).strftime("%H:%M") == hm]
+        if not hits:
+            return fail(f"There's no alarm at {which}.")
+        if len(hits) > 1:
+            return fail("More than one alarm matches: " + "; ".join(self._alarm_when(a) for a in hits) + ". Which one?")
+        self._save_alarms([a for a in self.alarms() if a["id"] != hits[0]["id"]])
+        return Result(f"Cancelled the alarm for {self._alarm_when(hits[0])}.", ["Alarm"], changed=True)
+
+    def due_alarms(self, now: dt.datetime) -> list[dict]:
+        """The alarms going off now, each once. One-off alarms are removed when they go off, or once missed."""
+        alarms, keep, due = self.alarms(), [], []
+        for a in alarms:
+            if "at" in a:
+                late = now.timestamp() - a["at"]
+                if late >= 0:
+                    due += [a] if late < ALARM_WINDOW else []
+                    continue
+            else:
+                h, m = (int(x) for x in a["time"].split(":"))
+                t = now.replace(hour=h, minute=m, second=0, microsecond=0)
+                if now.weekday() in a["days"] and t <= now < t + dt.timedelta(seconds=ALARM_WINDOW) \
+                        and a.get("last") != now.date().isoformat():
+                    a["last"] = now.date().isoformat()
+                    due.append(a)
+            keep.append(a)
+        if keep != alarms or due:
+            self._save_alarms(keep)
+        return due
+
+    def alarm_ringing(self) -> dict | None:
+        r = self.ringing
+        return r if r and time.time() - r["since"] < ALARM_RINGING else None
+
+    async def ring_alarm(self, a: dict) -> Result:
+        """The alarm goes off: the wake-up light (not again for a snooze) and the music, starting quiet.
+        The hub then runs ramp_alarm to turn it up."""
+        done = []
+        if self.room.of("light") and not a.get("snooze"):
+            r = await self.wake_light()
+            done += [r.reply] if r.ok else []
+        d = self.music_speaker()
+        self.ringing = {"id": a["id"], "speaker": d.id if d else None, "since": time.time(), "music": a.get("music", "")}
+        if d is not None:
+            try:
+                await self.home.set_volume(d.id, ALARM_VOLUME[0])
+            except HomeError:
+                pass
+            r = await (self.play_music(a.get("music") or self.alarm_music(), target=d.id) if d.search
+                       else self.music("play", target=d.id))
+            done += [r.reply] if r.ok else []
+        return Result(" ".join(done), ["Alarm"], changed=bool(done), ok=bool(done))
+
+    async def ramp_alarm(self, sleep=asyncio.sleep) -> None:
+        """Turn the alarm music up gently, until it's stopped or snoozed."""
+        r = self.ringing
+        if not r or not r["speaker"]:
+            return
+        lo, hi = ALARM_VOLUME
+        for i in range(1, ALARM_STEPS + 1):
+            await sleep(ALARM_RAMP / ALARM_STEPS)
+            if self.ringing is not r:
+                return
+            try:
+                await self.home.set_volume(r["speaker"], lo + (hi - lo) * i // ALARM_STEPS)
+            except HomeError:
+                return
+
+    async def stop_alarm(self, snooze: bool = False) -> Result:
+        """Stop the alarm that's going off (the music pauses; the lights stay up), or snooze it for SNOOZE minutes."""
+        r = self.alarm_ringing()
+        if not r:
+            return fail("No alarm is going off right now.", ["Alarm"])
+        self.ringing = None
+        if r["speaker"]:
+            try:
+                await self.home.music(r["speaker"], "pause")
+            except HomeError:
+                pass
+        if not snooze:
+            return Result("Alarm off.", ["Alarm"], changed=True)
+        alarms = self.alarms()
+        at = time.time() + SNOOZE * 60
+        self._save_alarms(alarms + [{"id": max([x["id"] for x in alarms] + [r["id"]]) + 1, "at": at, "music": r["music"], "snooze": True}])
+        return Result(f"Snoozed until {dt.datetime.fromtimestamp(at).astimezone():%H:%M}.", ["Alarm"], changed=True)
+
     def list_reminders(self) -> Result:
         """George's open reminders, numbered in the order the phone shows them."""
         rems = self.mem.reminders()
@@ -726,6 +936,12 @@ class Actions:
                 parts.append(self.wake_status())
             except ValueError:   # an odd alarm time from Home Assistant
                 pass
+        if self.alarm_ringing():
+            parts.append("An alarm is going off right now (stop_alarm stops or snoozes it).")
+        if alarms := self.alarms():
+            now = dt.datetime.now().astimezone()
+            parts.append("Alarms: " + "; ".join(self._alarm_when(a) for a in sorted(alarms, key=lambda a: self._next_ring(a, now))[:8])
+                         + f". Default alarm music: {self.alarm_music()}.")
         rems = self.mem.reminders()
         if rems:
             parts.append("Reminders: " + "; ".join(x["text"] + (f" ({fmt_time(x['due'])})" if x["due"] else "") for x in rems[:8]))

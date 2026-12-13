@@ -327,6 +327,11 @@ class Hub:
 
             if intent is None:
                 intent = fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
+                ringing = self.actions.alarm_ringing()
+                if intent and ringing and intent.name == "music" and intent.args.get("bare"):
+                    intent = fastlane.Intent("alarm", {"action": "stop"})   # "stop" while the alarm goes off
+                elif intent and intent.name == "alarm" and not ringing:
+                    intent = None   # Claude answers (he may mean cancel one)
                 if intent and not self.actions.connected(intent.name):
                     if not private:  # remembered in the phone inbox as something George wanted
                         self.mem.add_missed(text)
@@ -397,6 +402,8 @@ class Hub:
             return await self.actions.set_voice_volume(a["percent"])
         if n == "set_volume":
             return await self.actions.set_volume(a["percent"], target=target)
+        if n == "alarm":
+            return await self.actions.stop_alarm(snooze=a["action"] == "snooze")
         return Result("Not sure what you meant.", [])
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:
@@ -476,6 +483,9 @@ class Hub:
         if await self.check_wake():
             changed = True
 
+        if await self.check_alarms():
+            changed = True
+
         try:
             await self.proactive.tick()
         except Exception:
@@ -551,6 +561,22 @@ class Hub:
                     log.warning("wake-up light: %s", r.reply)
                 return r.ok
         return False
+
+    async def check_alarms(self, now: dt.datetime | None = None) -> bool:
+        """Sterling's own alarms (set by chat): lights fade up and the music plays, getting louder until George
+        says stop or snooze. Not if his phone says he's out."""
+        now = now or dt.datetime.now().astimezone()
+        due = self.actions.due_alarms(now)
+        if not due:
+            return False
+        if getattr(self.home.room, "presence", "") == "away":
+            return True
+        r = await self.actions.ring_alarm(due[0])
+        if not r.ok:
+            log.warning("alarm: nothing came on")
+        await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze."})
+        self._background(self.actions.ramp_alarm())
+        return True
 
     async def _notify(self, text: str) -> None:
         try:

@@ -277,6 +277,25 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
             props["repeat"] = {"type": "string", "enum": ["off", "all", "one"], "description": "all: the queue; one: this track."}
         tools.append({"name": "shuffle_repeat", "description": "Turn shuffle and/or repeat on or off on a speaker. Speakers that can: "
                       + ", ".join(d.name for d in mode) + ".", "input_schema": {"type": "object", "properties": props}})
+    if lights or media:
+        does = (["the room fades up from dim warm to bright"] if lights else []) + (["music plays, getting louder"] if media else [])
+        tools.append({"name": "set_alarm", "description": "Set an alarm: at that time " + " and ".join(does) + ". One-off (leave out days; with no date it's the next time it's that time) "
+                      "or repeating on days. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
+                      "input_schema": {"type": "object", "properties": {
+                          "time": {"type": "string", "description": "HH:MM (24-hour)."},
+                          "date": {"type": "string", "description": "YYYY-MM-DD, for a one-off alarm on a set day."},
+                          "days": {"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+                                   "description": "For a repeating alarm, e.g. every weekday = mon to fri."},
+                          "music": {"type": "string", "description": "A Spotify song or playlist to wake to. Leave out for the default alarm music."},
+                          "default": {"type": "boolean", "description": "Also make this music the default for alarms."}},
+                          "required": ["time"]}})
+        tools.append({"name": "list_alarms", "description": "List George's alarms, numbered soonest first.",
+                      "input_schema": {"type": "object", "properties": {}}})
+        tools.append({"name": "cancel_alarm", "description": "Cancel one alarm, by its number from list_alarms or its time, or 'all'.",
+                      "input_schema": {"type": "object", "properties": {"alarm": {"type": "string", "description": "E.g. '2', '07:00' or 'all'."}},
+                                       "required": ["alarm"]}})
+        tools.append({"name": "stop_alarm", "description": "Stop the alarm that's going off now, or snooze it for nine minutes.",
+                      "input_schema": {"type": "object", "properties": {"snooze": {"type": "boolean"}}}})
     tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
                   "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}})
     tools.append({"name": "list_reminders", "description": "List George's saved reminders, numbered, with the time each is set for.",
@@ -385,6 +404,16 @@ class Brain:
             return await self.a.set_voice_volume(args.get("percent"))
         if name == "set_wake_time":
             return self.a.set_wake_time(args.get("time", ""))
+        if name == "set_alarm":
+            days = args.get("days")
+            return self.a.set_alarm(args.get("time", ""), args.get("date") or None, days if isinstance(days, list) else None,
+                                    args.get("music"), args.get("default") is True)
+        if name == "list_alarms":
+            return self.a.list_alarms()
+        if name == "cancel_alarm":
+            return self.a.cancel_alarm(args.get("alarm", ""))
+        if name == "stop_alarm":
+            return await self.a.stop_alarm(snooze=args.get("snooze") is True)
         if name == "set_heating":
             return await self.a.heating(temp=float(args["temperature"]), target=dev)
         if name == "music":
@@ -563,7 +592,7 @@ class Brain:
                         r = await self._tool(b.name, b.input if isinstance(b.input, dict) else {})
                         route += [x for x in r.route if x not in route]
                         changed = changed or r.changed
-                        if b.name not in ("recall", "calendar", "weather_forecast", "upgrade_status", "list_reminders") or not r.ok:
+                        if b.name not in ("recall", "calendar", "weather_forecast", "upgrade_status", "list_reminders", "list_alarms") or not r.ok:
                             acts.append({"r": r.reply, "ok": r.ok})
                         results.append({"type": "tool_result", "tool_use_id": b.id, "content": r.reply, "is_error": not r.ok})
                 if results:

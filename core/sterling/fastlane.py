@@ -37,6 +37,9 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"(?:turn |switch )?(?:the )?lights? on|(?:turn|switch) on (?:the )?lights?", "lights", {"on": True}),
     (r"dim (?:the )?lights?", "lights", {"on": True, "brightness": 30}),
     (r"(?:brighten (?:the )?lights?|lights? (?:to )?full(?: brightness)?)", "lights", {"on": True, "brightness": 100}),
+    # Only while an alarm is going off (the hub checks); a bare "stop" then means the alarm too.
+    (r"(?:stop|turn off|switch off) (?:the )?alarm|alarm off", "alarm", {"action": "stop"}),
+    (r"snooze(?: (?:the )?alarm)?", "alarm", {"action": "snooze"}),
     (r"pause(?: (?:the )?music)?|stop (?:the )?music", "music", {"action": "pause"}),
     (r"stop", "music", {"action": "pause", "bare": True}),  # only when something is playing
     (r"(?:play|resume)(?: (?:the |some )?music)?", "music", {"action": "play"}),
