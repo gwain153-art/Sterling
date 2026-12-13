@@ -62,12 +62,11 @@ About yourself (say it plainly if asked)
 
 STYLE = {
     "wall": "George is at the wall screen in his room and your reply will be spoken aloud. Keep it short and speakable: "
-            "usually one or two sentences, no lists, no links, numbers said the way you'd say them. If there's more he might "
-            "want, offer it in a few words.",
+            "usually one or two sentences, no lists, no links, numbers said the way you'd say them. Don't end by offering more or telling him what he could say or ask next; if he wants more, he'll ask.",
     "voice": "George is speaking to you out loud in his room and your reply will be spoken. Keep it short and speakable: "
-             "usually one or two sentences, no lists, no links. If there's more he might want, offer it in a few words.",
+             "usually one or two sentences, no lists, no links. Don't end by offering more or telling him what he could say or ask next; if he wants more, he'll ask.",
     "phone": "George is typing on his phone. Answer at the length the question deserves, like a sharp person texting back: "
-             "a line for small things, a few short paragraphs for real questions. Plain text; simple line breaks are fine.",
+             "a line for small things, a few short paragraphs for real questions. Plain text; simple line breaks are fine. Don't end by offering more or telling him what he could say or ask next; if he wants more, he'll ask.",
 }
 
 RULE_HINT = re.compile(r"\b(from now on|from today|going forward|always|never|stop (?:doing|saying|telling|being|using|"

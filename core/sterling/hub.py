@@ -251,8 +251,7 @@ class Hub:
                 await self.to("wall", {"t": "mode", "mode": m})
         elif kind == "jabra" and c.kind in ("wall", "phone"):  # the mic button (muted, it can't hear "unmute")
             muted = bool(msg.get("muted"))
-            await self.say(c, "Mute Jabra" if muted else "Unmute Jabra", False,
-                           intent=fastlane.Intent("jabra", {"muted": muted}), tap=True)
+            await self.press(c, fastlane.Intent("jabra", {"muted": muted}))
         elif kind == "volume" and c.kind in ("wall", "phone"):  # the music and voice sliders
             await self.volume(c, str(msg.get("which", "")), msg.get("percent"))
         elif kind == "night":
@@ -288,7 +287,7 @@ class Hub:
             intent, text = F("heating", {"delta": delta}), f"{d.name} {'down' if delta < 0 else 'up'}"
         else:
             return
-        await self.say(c, text, False, intent=intent, target=d.id, tap=True)
+        await self.press(c, intent, target=d.id)
 
     async def volume(self, c: Client, which: str, percent) -> None:
         """A slider let go on the phone or the wall: the music (the Soundbar) or Sterling's own voice."""
@@ -298,14 +297,30 @@ class Hub:
             return
         F = fastlane.Intent
         if which == "voice":
-            await self.say(c, f"Voice volume {percent}%", False, intent=F("voice_volume", {"percent": percent}), tap=True)
+            await self.press(c, F("voice_volume", {"percent": percent}))
         elif which == "music" and (d := self.actions.music_speaker()) is not None:
-            await self.say(c, f"{d.name} volume {percent}%", False, intent=F("set_volume", {"percent": percent}),
-                           target=d.id, tap=True)
+            await self.press(c, F("set_volume", {"percent": percent}), target=d.id)
+
+    async def press(self, c: Client, intent: fastlane.Intent, target: str | None = None) -> None:
+        """A button, tile or slider on a screen: do it and show the result. It isn't a message: nothing goes in
+        the chat or Sterling's conversation memory, nothing is said, and no phrase is shown. Only a failure gets
+        a line on that screen, so George knows it didn't work."""
+        async with self.lock:
+            result = await self.run(intent, target)
+            await self._send(c, {"t": "route", "labels": result.route})
+            if not result.ok:
+                await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": [], "speak": False})
+            elif intent.name == "music":
+                await self.to("wall", {"t": "music", "text": music_caption(intent.args["action"], result.route[1:])})
+            await self._send(c, {"t": "mode", "mode": "idle"})
+            if "Memory" in result.route:
+                await self.push_memory()
+            await self.push_state()
+        if c.kind == "wall":
+            self.proactive.seen("at the wall screen")
 
     async def say(self, c: Client, text: str, private: bool = False, intent: fastlane.Intent | None = None,
-                  target: str | None = None, tap: bool = False) -> None:
-        """tap: a button pressed on a tile. The screen shows what happened; nothing is said out loud."""
+                  target: str | None = None) -> None:
         text = text.strip()
         if not text:
             return
@@ -351,9 +366,9 @@ class Hub:
                 await self._send(x, {"t": "route", "labels": result.route})
             self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions)
             # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser.
-            speaker = voices[:1] if c.kind in ("wall", "voice") and not tap else []
+            speaker = voices[:1] if c.kind in ("wall", "voice") else []
             await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips,
-                                 "speak": not tap and (c.kind == "voice" or (c.kind == "wall" and not voices))})
+                                 "speak": c.kind == "voice" or (c.kind == "wall" and not voices)})
             for w in room:
                 await self._send(w, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "speak": False})
             if c.kind == "wall":

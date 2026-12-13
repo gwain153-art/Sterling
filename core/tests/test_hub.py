@@ -116,7 +116,7 @@ async def test_tile_tap_acts_on_that_device_only():
     wall = Client(FakeWS(), "wall"); await hub.join(wall)
     await hub.handle(wall, {"t": "device", "id": "light.b", "action": "toggle"})
     assert hub.home.calls == [("light", "light.b", False, None)]
-    assert wall.ws.of("msg")[-1]["text"] == "Ceiling off." and wall.ws.of("msg")[-1]["speak"] is False  # taps are silent
+    assert not wall.ws.of("msg") and hub.mem.recent(5) == []  # a tap isn't a message: no chat, no phrase
     await hub.handle(wall, {"t": "device", "id": "light.gone", "action": "toggle"})
     assert "isn't connected" in wall.ws.of("msg")[-1]["text"] and len(hub.home.calls) == 1
 
@@ -349,7 +349,7 @@ async def test_mute_and_unmute_the_jabra_mic():
     assert voice.ws.of("mic") == [{"t": "mic", "muted": True}]
     await hub.handle(wall, {"t": "jabra", "muted": False})   # the wall's button
     assert voice.ws.of("mic")[-1] == {"t": "mic", "muted": False} and not hub.actions.jabra_muted()
-    assert wall.ws.of("msg")[-1]["text"] == "Jabra mic on." and wall.ws.of("msg")[-1]["speak"] is False
+    assert wall.ws.of("state")[-1]["jabra"] == {"on": True, "muted": False}
     await hub.handle(voice, {"t": "jabra", "muted": True})   # only the screens have the button
     assert not hub.actions.jabra_muted()
 
@@ -405,10 +405,10 @@ async def test_tile_buttons_are_never_spoken():
     wall, voice = Client(FakeWS(), "wall"), Client(FakeWS(), "voice")
     await hub.join(wall)
     await hub.handle(wall, {"t": "device", "id": "media.bedroom", "action": "volume_up"})
-    assert wall.ws.of("msg")[-1]["speak"] is False  # no voice service: the browser stays quiet too
+    assert not wall.ws.of("msg")  # nothing to speak, nothing in the chat
     await hub.join(voice)
     await hub.handle(wall, {"t": "device", "id": "media.bedroom", "action": "volume_down"})
-    assert wall.ws.of("msg")[-1]["speak"] is False and not voice.ws.of("speak")
+    assert not wall.ws.of("msg") and not voice.ws.of("speak") and not voice.ws.of("msg")
     assert wall.ws.of("music")[-1]["text"] == "Volume down on Soundbar"  # the wall still shows it
     await hub.say(wall, "lights off")  # typed or spoken requests are still answered aloud
     assert voice.ws.of("speak")
@@ -427,4 +427,19 @@ async def test_music_slider_shows_new_volume_at_once():
     await hub.handle(wall, {"t": "volume", "which": "music", "percent": 40})
     assert ("set_volume", "media.sb", 40) in hub.home.calls
     sb = [d for d in wall.ws.of("state")[-1]["room"]["devices"] if d["id"] == "media.sb"][0]
-    assert sb["volume"] == 40 and wall.ws.of("msg")[-1]["speak"] is False
+    assert sb["volume"] == 40 and not wall.ws.of("msg") and hub.mem.recent(5) == []  # no "Soundbar volume 40%" phrase
+
+
+@pytest.mark.asyncio
+async def test_a_tap_that_fails_says_so_on_that_screen():
+    from sterling.home import Device, HomeError
+    hub = make()
+    hub.home.room.devices = [Device("light.a", "light", "Desk lamp", on=True, brightness=50)]
+    async def down(*a, **k):
+        raise HomeError("down")
+    hub.home.set_light = down
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    await hub.handle(phone, {"t": "device", "id": "light.a", "action": "toggle"})
+    m = phone.ws.of("msg")[-1]
+    assert m["role"] == "sterling" and m["speak"] is False and "couldn't" in m["text"]
+    assert hub.mem.recent(5) == []
