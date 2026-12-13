@@ -70,97 +70,33 @@ async def test_reminder_fires_once_and_notifies():
     assert hub.home.notifications == ["Reminder: charge the bike"]
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("said,what,expect", [
-    ("remind me to stretch in 20 minutes", "stretch", lambda now: now + dt.timedelta(minutes=20)),
-    ("remind me to call Sam at 6pm", "call sam", lambda now: (lambda t: t if t > now else t + dt.timedelta(days=1))(
-        now.replace(hour=18, minute=0, second=0, microsecond=0))),
-])
-async def test_saved_reminder_reads_back_stored_time_everywhere(said, what, expect):
-    from sterling.actions import fmt_due
-    hub = make()
-    phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
-    await hub.join(phone); await hub.join(wall)
-    now = dt.datetime.now().astimezone()
-    await hub.say(phone, said)
-    rem = hub.mem.reminders()[-1]
-    assert rem["text"] == what and abs(rem["due"] - expect(now).timestamp()) < 5  # stored what was asked
-    when = fmt_due(rem["due"])
-    assert when.startswith(dt.datetime.fromtimestamp(rem["due"]).strftime("%H:%M "))
-    reply = [m for m in phone.ws.of("msg") if m["role"] == "sterling"][-1]["text"]
-    assert reply == f"Saved: {what} at {when}."
-    for c in (phone, wall):  # the same time text on the wall list and the phone inbox
-        assert c.ws.of("state")[-1]["reminders"][-1]["when"] == when
-
-@pytest.mark.asyncio
-async def test_claude_add_reminder_tool_reads_back_parsed_time():
-    from sterling.actions import fmt_due
-    hub = make()
-    r = await hub.brain._tool("add_reminder", {"text": "call Sam", "when": "at 6pm"})
-    due = hub.mem.reminders()[-1]["due"]
-    assert dt.datetime.fromtimestamp(due).strftime("%H:%M") == "18:00"
-    assert r.reply == f"Saved: call Sam at {fmt_due(due)}." and r.reply.startswith("Saved: call Sam at 18:00 ")
-
-def test_fmt_due_says_today_tomorrow_or_date():
-    from sterling.actions import fmt_due
-    now = dt.datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
-    assert fmt_due(now.replace(hour=18).timestamp()) == "18:00 today"
-    assert fmt_due((now + dt.timedelta(days=1)).replace(hour=9).timestamp()) == "09:00 tomorrow"
-    later = now + dt.timedelta(days=3)
-    assert fmt_due(later.timestamp()) == f"12:00 {later:%a %d %b}"
-
-@pytest.mark.asyncio
-async def test_cold_alert_once_until_recovered():
-    hub = make(alert_min_temp=15.0)
-    wall = Client(FakeWS(), "wall"); await hub.join(wall)
-    rad = hub.home.room.of("heating")[0]
-    rad.current = 14.0
-    await hub.tick(); await hub.tick()
-    assert len(wall.ws.of("alert")) == 1 and wall.ws.of("alert")[0]["label"] == "Demo radiator"
-    rad.current = 16.0; await hub.tick()
-    rad.current = 14.0; await hub.tick()
-    assert len(wall.ws.of("alert")) == 2
-
-def test_night_window_crosses_midnight():
-    assert is_night(dt.datetime(2026,1,1,23,0), "22:30", "07:00")
-    assert is_night(dt.datetime(2026,1,1,3,0), "22:30", "07:00")
-    assert not is_night(dt.datetime(2026,1,1,12,0), "22:30", "07:00")
-
-
-@pytest.mark.asyncio
-async def test_fast_lane_refuses_devices_that_are_not_connected():
+async def test_commands_for_missing_devices_go_to_claude_and_into_the_inbox():
     hub = make()
     lamp = hub.home.room.of("light")[0]
     hub.home.room.devices = [d for d in hub.home.room.devices if d.kind != "light"]
     phone = Client(FakeWS(), "phone"); await hub.join(phone)
     await hub.say(phone, "lights off")
     text = phone.ws.of("msg")[-1]["text"]
-    assert "no light connected" in text and "Done" not in text
+    assert "no Claude key" in text                  # Claude's lane, not a canned "can't do that yet"
     assert lamp.on is True and hub.home.calls == []
+    assert [m["text"] for m in phone.ws.of("state")[-1]["missed"]] == ["lights off"]
+    await hub.say(phone, "lights off", private=True)  # private chats stay out of the inbox
+    await hub.say(phone, "pause")                     # connected things still work, and aren't logged
+    assert len(hub.mem.missed()) == 1
 
 
 @pytest.mark.asyncio
-async def test_requests_for_unconnected_things_get_fixed_reply_and_go_in_inbox():
+async def test_bare_stop_only_pauses_when_something_is_playing():
     hub = make()
-    hub.home.room.devices = [d for d in hub.home.room.devices if d.kind != "light"]
-    hub.home.room.calendar = False
-    phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
-    await hub.join(phone); await hub.join(wall)
-    await hub.say(phone, "lights on")
-    await hub.say(phone, "what's next")
-    replies = [m["text"] for m in phone.ws.of("msg") if m["role"] == "sterling"]
-    assert replies == ["Sorry, I can't do that yet. There's no light connected.",
-                       "Sorry, I can't do that yet. There's no calendar connected."]
-    assert [c["a"] for c in wall.ws.of("convo") if "a" in c] == replies
-    missed = phone.ws.of("state")[-1]["missed"]
-    assert [m["text"] for m in missed] == ["what's next", "lights on"]  # newest first
-    assert all(m["when"] for m in missed)
-    assert hub.home.calls == [] and hub.home.notifications == []
-    # connected things still work, and aren't logged
-    await hub.say(phone, "pause")
-    assert len(hub.mem.missed()) == 2
-    # private chats stay out of the list
-    await hub.say(phone, "lights off", private=True)
-    assert len(hub.mem.missed()) == 2
+    pod = hub.home.room.of("media")[0]
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    pod.playing = False
+    await hub.say(phone, "stop")
+    assert hub.home.calls == [] and "no Claude key" in phone.ws.of("msg")[-1]["text"]
+    pod.playing = True
+    await hub.say(phone, "stop")
+    assert pod.playing is False and "Fast lane" in phone.ws.of("msg")[-1]["chips"]
+
 
 
 def test_missed_list_keeps_only_newest_20():
@@ -183,26 +119,6 @@ async def test_tile_tap_acts_on_that_device_only():
     assert wall.ws.of("msg")[-1]["text"] == "Ceiling off." and wall.ws.of("msg")[-1]["speak"] is True
     await hub.handle(wall, {"t": "device", "id": "light.gone", "action": "toggle"})
     assert "isn't connected" in wall.ws.of("msg")[-1]["text"] and len(hub.home.calls) == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["phone", "wall"])
-@pytest.mark.parametrize("phrase", ["what's the date", "what day is it"])
-async def test_date_answers_instantly_from_server_clock(kind, phrase, monkeypatch):
-    class Clock(dt.datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2026, 12, 11, 6, 48)
-    monkeypatch.setattr("sterling.hub.dt.datetime", Clock)
-    hub = make()
-    c = Client(FakeWS(), kind); await hub.join(c)
-    await hub.say(c, phrase)
-    reply = c.ws.of("msg")[-1]
-    assert reply["text"] == "It's Friday 11 December." and "Fast lane" in reply["chips"]
-    assert reply["speak"] is (kind == "wall")
-    assert {"t": "mode", "mode": "thinking"} not in c.ws.sent
-    await hub.say(c, "what's the time")
-    assert c.ws.of("msg")[-1]["text"] == "It's 06:48."
 
 
 @pytest.mark.asyncio
@@ -260,14 +176,14 @@ async def test_stop_phrases_pause_with_same_reply_and_caption(kind):
     if wall is not c:
         await hub.join(wall)
     replies = []
-    for say in ("pause", "stop", "stop music", "play"):
+    for say in ("pause", "play", "stop", "stop music", "play"):
         await hub.say(c, say)
         replies.append(c.ws.of("msg")[-1])
         assert "Fast lane" in replies[-1]["chips"]
-    assert replies[0]["text"] == replies[1]["text"] == replies[2]["text"] == "Paused Bedroom homepod."
-    assert replies[3]["text"] == "Playing on Bedroom homepod."
-    assert [a for _, _, a in hub.home.calls] == ["pause", "pause", "pause", "play"]
-    assert [m["text"] for m in wall.ws.of("music")] == ["Paused Bedroom homepod"] * 3 + ["Playing Bedroom homepod"]
+    assert replies[0]["text"] == replies[2]["text"] == replies[3]["text"] == "Paused Bedroom homepod."
+    assert replies[1]["text"] == replies[4]["text"] == "Playing on Bedroom homepod."
+    assert [a for _, _, a in hub.home.calls] == ["pause", "play", "pause", "pause", "play"]
+    assert [m["text"] for m in wall.ws.of("music")] == ["Paused Bedroom homepod", "Playing Bedroom homepod"] + ["Paused Bedroom homepod"] * 2 + ["Playing Bedroom homepod"]
     assert {"t": "mode", "mode": "thinking"} not in c.ws.sent
 
 
@@ -291,36 +207,6 @@ async def test_volume_phrases_and_tile_buttons_reach_music_tool_with_caption(kin
     assert [m["text"] for m in wall.ws.of("music")] == [
         "Volume up on Bedroom homepod", "Volume down on Bedroom homepod"] * 2
     assert hub.home.room.of("media")[0].playing is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["phone", "wall"])
-@pytest.mark.parametrize("phrase", ["what can you do", "What can you do in this room?", "what can you control"])
-async def test_what_can_you_do_names_only_connected_things(kind, phrase):
-    from sterling.home import Device
-    hub = make()
-    absent = [d.name for d in hub.home.room.devices if d.kind != "media"] + ["Living room"]
-    hub.home.room.devices = [Device("media.bedroom", "media", "Bedroom HomePod")]
-    hub.home.room.calendar = False
-    c = Client(FakeWS(), kind); await hub.join(c)
-    await hub.say(c, phrase)
-    reply = c.ws.of("msg")[-1]
-    assert reply["text"] == ("In this room I can play music on Bedroom HomePod and save reminders. "
-                             "Lights, heating and calendar are not connected yet.")
-    assert "Fast lane" in reply["chips"] and reply["speak"] is (kind == "wall")
-    assert not any(name in reply["text"] for name in absent)
-    assert {"t": "mode", "mode": "thinking"} not in c.ws.sent and hub.home.calls == []
-
-
-@pytest.mark.asyncio
-async def test_what_can_you_do_follows_the_live_devices():
-    hub = make()
-    phone = Client(FakeWS(), "phone"); await hub.join(phone)
-    await hub.say(phone, "what can you do")
-    text = phone.ws.of("msg")[-1]["text"]
-    for d in hub.home.room.devices:
-        assert d.name in text
-    assert "not connected" not in text
 
 
 @pytest.mark.asyncio

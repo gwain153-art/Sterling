@@ -80,7 +80,7 @@ def load_settings() -> Settings:
         proactive=os.getenv("PROACTIVE", "on").strip().lower() in ("on", "1", "yes", "true"),
         proactive_per_hour=_int("PROACTIVE_PER_HOUR", 3),
         # Upgrade ideas only when George taps "New ideas" (off: never suggested by themselves).
-        ideas_auto=os.getenv("IDEAS_AUTO", "off").strip().lower() in ("on", "1", "yes", "true"),
+        ideas_auto=os.getenv("IDEAS_AUTO", "on").strip().lower() in ("on", "1", "yes", "true"),
         monthly_token_cap=_int("MONTHLY_TOKEN_CAP", 3_000_000),
         pin=os.getenv("STERLING_PIN", ""),
         alert_min_temp=_float("ALERT_MIN_TEMP", 15.0),

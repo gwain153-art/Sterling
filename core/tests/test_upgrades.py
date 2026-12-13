@@ -169,18 +169,6 @@ async def test_at_night_only_the_phone_hears_about_it(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_hows_my_upgrade_going(tmp_path):
-    assert parse("how's my upgrade going?").name == "upgrades"
-    assert parse("Hey Sterling, how is the upgrade doing").name == "upgrades"
-    s = settings(data_dir=tmp_path)
-    hub = Hub(s, FakeHome(s), Memory(":memory:"))
-    phone = Client(FakeWS(), "phone"); await hub.join(phone)
-    hub.upgrades.queue("Weather tile", "x")
-    await hub.say(phone, "how's my upgrade going")
-    assert phone.ws.of("msg")[-1]["text"] == 'Upgrade "Weather tile" is queued.'
-
-
-@pytest.mark.asyncio
 async def test_upgrades_only_proposed_from_georges_own_chat(tmp_path):
     from sterling.home import Room
     s = settings(data_dir=tmp_path)

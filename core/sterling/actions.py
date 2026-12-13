@@ -9,6 +9,7 @@ import datetime as dt
 import time
 from dataclasses import dataclass, field
 
+from .fastlane import NEEDS
 from .home import HomeError
 
 REMIND = ["Reminders", "Phone"]
@@ -17,12 +18,6 @@ HA = "Home Assistant"
 NONE_OF = {"light": "There's no light connected, so I can't do that.",
            "heating": "There's no heating connected, so I can't do that.",
            "media": "There's no speaker connected, so I can't do that."}
-# Fixed-phrase commands and what each needs connected, with the fixed reply when it isn't.
-NEEDS = {"lights": "light", "heating": "heating", "music": "media", "calendar": "calendar"}
-NOT_YET = {"light": "Sorry, I can't do that yet. There's no light connected.",
-           "heating": "Sorry, I can't do that yet. There's no heating connected.",
-           "media": "Sorry, I can't do that yet. There's no speaker connected.",
-           "calendar": "Sorry, I can't do that yet. There's no calendar connected."}
 # The "last command" label on a speaker tile. It's what Sterling sent, not what the speaker is doing
 # (HomePod status isn't read back), and it goes once the speaker has had no commands for an hour.
 MUSIC_IDLE = 3600
@@ -235,16 +230,10 @@ class Actions:
         when = f" at {fmt_due(due)}" if due else ""
         return Result(f"Saved: {text}{when}.", REMIND, changed=True)
 
-    def not_connected(self, intent_name: str) -> str | None:
-        """The fixed "can't do that yet" reply if this command needs something that isn't connected, else None."""
-        kind = NEEDS.get(intent_name)
-        if kind is None:
-            return None
-        there = self.room.calendar if kind == "calendar" else self.room.of(kind)
-        return None if there else NOT_YET[kind]
-
-    def calendar(self) -> Result:
-        return Result(fmt_event(self.room), CAL if self.room.calendar else [])
+    def connected(self, intent: str) -> bool:
+        """Whether the device a fast-lane command needs is connected."""
+        kind = NEEDS.get(intent)
+        return kind is None or bool(self.room.of(kind))
 
     async def calendar_events(self, start: str | None = None, days: int = 1) -> Result:
         """Claude's calendar tool: every event in a range, read live from Home Assistant."""
@@ -274,31 +263,6 @@ class Actions:
             f"{d['date']}: {d['condition']}, high {d['high']}, low {d['low']}" + (f", rain {d['rain_mm']} mm" if d.get("rain_mm") else "")
             for d in days]
         return Result("\n".join(lines), ["Weather"])
-
-    def abilities(self, tools: list[dict]) -> Result:
-        """"What can you do": built from Claude's live tool list, so it only names connected devices."""
-        have = {t["name"] for t in tools}
-        r = self.room
-        can, missing = [], []
-        for tool, kind, label, verb in (("set_lights", "light", "lights", "control"),
-                                        ("set_heating", "heating", "heating", "set"),
-                                        ("music", "media", "speakers", "play music on")):
-            devs = r.of(kind)
-            if tool in have and devs:
-                can.append(f"{verb} {names(devs)}")
-            else:
-                missing.append(label)
-        if "add_reminder" in have:
-            can.append("save reminders")
-        if r.calendar:
-            can.append("tell you what's next in your calendar")
-        else:
-            missing.append("calendar")
-        reply = f"In this room I can {_and(can)}." if can else "There's nothing I can control in this room yet."
-        if missing:
-            gap = _and(missing)
-            reply += f" {gap[0].upper()}{gap[1:]} {'are' if len(missing) > 1 else 'is'} not connected yet."
-        return Result(reply, [])
 
     def request_change(self, title: str, details: str) -> Result:
         """One upgrade = one approval. Nothing runs until George taps Approve on that item."""

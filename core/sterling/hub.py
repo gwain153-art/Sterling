@@ -281,7 +281,14 @@ class Hub:
             if mirror:
                 await self.to("wall", {"t": "convo", "from": "phone", "q": text})
 
-            intent = intent or fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
+            if intent is None:
+                intent = fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
+                if intent and not self.actions.connected(intent.name):
+                    if not private:  # remembered in the phone inbox as something George wanted
+                        self.mem.add_missed(text)
+                    intent = None   # Claude answers instead, knowing what is and isn't there
+                elif intent and intent.args.pop("bare", False) and not any(d.playing for d in self.home.room.of("media")):
+                    intent = None   # "stop" with nothing playing isn't about the music
             audience = [c] + (walls if mirror else room)
             if intent is None:
                 for x in audience:
@@ -289,10 +296,6 @@ class Hub:
                 # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
                 result = await self.brain.respond(text, from_george=c.kind != "voice", device=c.kind,
                                                   on_text=self._streamer(c, text, room, mirror))
-            elif missing := self.actions.not_connected(intent.name):
-                result = Result(missing, [], ok=False, kind="error")
-                if not private:  # private chats stay out of the inbox list too
-                    self.mem.add_missed(text)
             else:
                 result = await self.run(intent, target)
                 if result.kind == "chat":  # a command Sterling carried out (or tried to): Claude sees it later
@@ -344,19 +347,6 @@ class Hub:
             return await self.actions.heating(a.get("temp"), a.get("delta"), target=target)
         if n == "music":
             return await self.actions.music(a["action"], target=target or a.get("target"))
-        if n == "remind":
-            return await self.actions.remind(a["text"], a["due"])
-        if n == "calendar":
-            return self.actions.calendar()
-        if n == "upgrades":
-            return Result(self.upgrades.status_text(), ["Claude Code"])
-        if n == "abilities":
-            return self.actions.abilities(tools_for(self.home.room, upgrades=False))
-        if n == "time":
-            return Result(dt.datetime.now().strftime("It's %H:%M."), [])
-        if n == "date":
-            now = dt.datetime.now()
-            return Result(f"It's {now:%A} {now.day} {now:%B}.", [])
         return Result("Not sure what you meant.", [])
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:

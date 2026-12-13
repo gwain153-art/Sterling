@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 
+from . import costs
 from .actions import Result, fail
-from .fastlane import EXAMPLES
 
 log = logging.getLogger("sterling.ideas")
 
@@ -26,8 +27,8 @@ MAX_TOKENS = 4000
 MIN_GOOD = 2            # fewer good ideas than this and the batch is thrown away
 
 SYSTEM = f"""You suggest upgrades to Sterling, George's home assistant. If George approves one, Claude Code builds it
-in Sterling's own code: a Python (FastAPI) core with Sterling's tools and fixed phrases, plus the phone app and
-the wall screen web pages.
+in Sterling's own code: a Python (FastAPI) core with Sterling's tools for Claude, plus the phone app and the wall
+screen web pages.
 
 Suggest exactly {COUNT} ideas that would genuinely help George, based only on the facts you're given: what is
 connected, what Sterling can do now, what George has asked for (especially anything Sterling couldn't do) and
@@ -37,6 +38,9 @@ Each idea must be buildable as a code change alone. It must not need new hardwar
 software packages, changes to settings, Docker or deploy files, or anything that sends, buys or posts outside
 the house. Never suggest controlling a device that isn't listed as connected. Don't repeat or overlap anything
 under "Already done, proposed or turned down". Prefer small, useful changes over big ones.
+Never suggest fixed phrases, canned or hard-coded replies, keyword shortcuts or anything else that answers George
+without Claude thinking about it. That is deliberate: instant fixed commands are only for devices, and Claude
+handles every question and conversation. Good ideas give Claude a new ability (a tool), or improve the screens.
 Older replies from Sterling may come from earlier versions of it. When they disagree with "What Sterling can do
 now", trust the tool list and don't suggest fixing something that is already right.
 
@@ -64,8 +68,9 @@ APP = """Built into the app already:
   night dimming that wakes for 60 seconds on any input, captions for reminders and finished upgrades.
 - Self-upgrades: Sterling proposes, George approves, Claude Code builds, tests and deploys, and Sterling reports back."""
 
-# Fixed phrases only count when the thing they control is connected.
-NEEDS = {"lights": "light", "heating": "heating", "music": "media"}
+# Ideas that would add canned answers. Thrown away whatever the prompt says.
+CANNED = re.compile(r"fixed[- ](?:phrase|answer|reply|replies|response)|canned|hard[- ]?coded|pre-?written (?:answer|reply)"
+                    r"|without (?:ai|claude|an ai call|calling claude)|keyword shortcut|fast[- ]lane", re.I)
 
 # Sterling's replies that mean it couldn't do what George asked: the best hints for useful upgrades.
 COULD_NOT = ("i don't know how", "i can't", "i couldn't", "there's no ", "i can't see anything called",
@@ -107,11 +112,6 @@ class Ideas:
         for t in tools_for(room, upgrades=False):
             opts = [f"{k}: {'/'.join(map(str, v['enum']))}" for k, v in t["input_schema"].get("properties", {}).items() if "enum" in v]
             lines.append(f"- {t['name']}: {t['description']}" + (f" Options: {'; '.join(opts)}." if opts else ""))
-        lines.append("\nFixed phrases that work instantly without AI:")
-        for kind, phrases in EXAMPLES.items():
-            if kind in NEEDS and not room.of(NEEDS[kind]) or kind == "calendar" and not room.calendar:
-                continue
-            lines.append(f"- {kind}: " + ", ".join(f'"{p}"' for p in phrases))
         lines.append("\n" + APP)
 
         now = time.time()
@@ -155,7 +155,7 @@ class Ideas:
                     model=self.s.model, max_tokens=MAX_TOKENS, system=SYSTEM,
                     messages=[{"role": "user", "content": facts}],
                     output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}})
-                self.mem.add_tokens(resp.usage.input_tokens + resp.usage.output_tokens)
+                costs.charge(self.mem, self.s.model, resp.usage)
                 text = "".join(b.text for b in resp.content if b.type == "text")
                 if resp.stop_reason != "end_turn" or not text:
                     log.warning("ideas attempt %d stopped early: %s", attempt, resp.stop_reason)
@@ -195,6 +195,8 @@ def ago(seconds: float) -> str:
 
 def good(title: str, why: str, details: str) -> bool:
     """Reject junk like a one-word title or "x" as details: an idea must be readable and buildable."""
+    if CANNED.search(f"{title} {why} {details}"):
+        return False
     return (len(title) >= 8 and len(title.split()) >= 2 and len(why) >= 20 and len(why.split()) >= 4
             and len(details) >= 80 and len(details.split()) >= 15)
 

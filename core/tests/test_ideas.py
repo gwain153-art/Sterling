@@ -31,7 +31,7 @@ def reply(ideas, stop="end_turn"):
 def idea(title):
     return {"title": title, "why": f"It would make {title.lower()} quicker for George every day.",
             "details": f"Build {title.lower()} in the core and show it on the phone and the wall screen. "
-                       "Add a fixed phrase for it and a test that sends the phrase and checks the reply."}
+                       "Add a tool for Claude and a test that asks for it and checks the reply."}
 
 
 IDEAS = [idea(f"Idea number {n}") for n in range(1, 4)]
@@ -167,6 +167,14 @@ def test_ideas_chip_only_without_approvals():
     assert "2 upgrade ideas" not in labels
 
 
+def test_ideas_for_canned_answers_are_thrown_away():
+    from sterling.ideas import good
+    detail = "Build it in the core and show it on the phone and the wall screen, with a test that checks the reply carefully."
+    assert good("Weather on the wall", "So you can see the rain coming before heading out.", detail)
+    for bad in ("Add a fixed phrase for the weather", "Canned answer for the weather", "Answer the date without calling Claude"):
+        assert not good(bad, "So you can see the rain coming before heading out.", detail)
+
+
 def test_fast_lane_examples_really_work():
     from sterling.fastlane import EXAMPLES, parse
     for kind, phrases in EXAMPLES.items():
@@ -180,6 +188,6 @@ async def test_facts_cover_what_already_works_for_connected_things_only(tmp_path
     hub = make(tmp_path)
     hub.mem.log("phone", "user", "play")
     facts = hub.ideas.facts()
-    assert "play/pause" in facts and '"how\'s my upgrade going"' in facts and '"pause"' in facts
-    assert '"lights off"' not in facts and '"heating to 21"' not in facts   # no light or heating connected
+    assert "play/pause" in facts and "Bedroom" in facts
+    assert "Fixed phrases" not in facts and '"pause"' not in facts   # never feeds it fixed phrases to copy
     assert "Wall screen:" in facts and "went live" in facts and "min ago" in facts

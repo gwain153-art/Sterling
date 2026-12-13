@@ -8,12 +8,16 @@ George's room assistant. One brain on the Q558 mini PC, two screens:
 ```
 phone ─┐                      ┌─ Home Assistant ── bulb, heating, Spotify, calendar, phone notifications
        ├─ Sterling core :8000 ┤
-wall ──┘   (this repo)        └─ Claude API ── anything the fast lane doesn't know
+wall ──┘   (this repo)        └─ Claude API ── everything that isn't an instant device command
 ```
 
-**Fast lane:** fixed phrases ("lights off", "lights to 30%", "pause", "heating to 21", "remind me to … in 20 minutes", "what's on tomorrow") run instantly with no AI and no cost. Everything else goes to Claude with tools for the room.
+**Fast lane:** short device commands ("lights off", "lights to 30%", "pause", "volume up", "heating to 21") run instantly with no AI and no cost, but only when that device is connected. Everything else, questions, "night", reminders, "what's on", goes to Claude (Sonnet, reasoning on), which streams its answer to the phone and wall.
 
-**Safety rules built in:** phones need the PIN; heating above `HEATING_MAX` waits for your tap; Claude stops at `MONTHLY_TOKEN_CAP` tokens a month.
+**Memory:** tell Sterling something about yourself and it keeps it; say "from now on…", "always…", "never…" or "stop doing…" and it saves a rule that overrides its defaults. Both live in `data/sterling.db` (tables `facts` and `rules`), so they survive rebuilds. See, edit or delete every one on the phone (brain icon, top right). When things go quiet, a background pass files anything it missed and folds old chat into a running summary. It never invents facts about you and never stores passwords, card numbers or codes. Ask "What do you know about me?" for a straight answer.
+
+**Speaking first:** the first time you show up after night mode (open the phone app, touch the wall, or talk to it) before midday, Sterling gives a short spoken briefing: calendar, weather, reminders, overnight upgrades and anything from memory that matters today. Then heads-ups (an event in 15 minutes, time to leave for work) and a welcome when you get home, if Home Assistant knows where your phone is. Nothing at night, at most `PROACTIVE_PER_HOUR` an hour, and "less of that" or "don't tell me about X" becomes a rule. It only ever talks: device changes still need you to ask. `PROACTIVE=off` silences it.
+
+**Safety rules built in:** phones need the PIN; heating above `HEATING_MAX` waits for your tap; Claude stops at `MONTHLY_TOKEN_CAP` tokens a month (cache reads count a twentieth, as they cost a twentieth).
 
 **Voice:** say "Hey Sterling" to the Jabra speakerphone, then the request, in one breath or after the chime. It shows on the wall and Sterling answers out loud. All offline on the box (see [Voice](#voice)).
 
@@ -142,7 +146,7 @@ Plug the Jabra Speak into the Q558. `docker compose up -d --build` starts the `v
 
 **The wall:** the pointer appears when you move the mouse and hides after a few idle seconds. Tiles can be clicked, just like on the phone. Start typing to open a text box: Enter sends it to Sterling (the reply is spoken and shown on the wall), Esc closes it. At night, any click, key or mouse move brightens the screen for 60 seconds.
 
-Your data (chat log, reminders, approvals, usage) lives in `data/sterling.db`. Home Assistant's lives in `homeassistant/`. Neither is in git.
+Your data (chat log, memory facts and rules, reminders, approvals, usage) lives in `data/sterling.db`. Home Assistant's lives in `homeassistant/`. Neither is in git.
 
 **Away from home:** install Tailscale on the Q558 and your iPhone (`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`), then use the Q558's Tailscale address in place of the Wi-Fi one. Nothing is opened to the internet.
 
@@ -150,9 +154,10 @@ Your data (chat log, reminders, approvals, usage) lives in `data/sterling.db`. H
 
 ## For Claude Code working on this repo
 
-- `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (fixed phrases), `brain.py` (Claude lane + tools), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
+- `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (instant device commands only), `brain.py` (Claude lane: persona, tools, streaming, caching), `memorypass.py` (background memory filing and summary), `proactive.py` (briefing, heads-ups), `privacy.py` (secret filter), `costs.py` (prices), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
 - `web/`: `shared/orb.js` (the orb), `shared/link.js` (WebSocket with reconnect), `wall/`, `phone/`. Three.js 0.160 is vendored in `web/vendor/three`, so the wall works offline.
 - Tests: `cd core && pip install -r requirements-dev.txt && pytest`. Run locally in demo mode: `cd core && uvicorn sterling.main:get_app --factory --port 8000`.
+- **No canned answers.** The fast lane is for device commands only. Questions, small talk and anything needing judgement go to Claude; don't add fixed replies (the idea generator is told the same and filters them out).
 - **No fixed text about the room.** Devices come from the `STERLING_AREA` area (`home.py`, `Room.devices`), and tiles, chips (`suggest.py`), Claude's tools (`brain.tools_for`) and the orb are all built from them. If a device isn't connected, it doesn't exist anywhere.
 - **Upgrades:** approved changes become jobs in `data/upgrades/<id>.json`, run by `deploy/upgrader.py` (see step 9). `data/change-requests.md` is only a log.
 - Tests: `docker build --target test -t sterling-test . && docker run --rm sterling-test`. Browser tests (phone and wall, fake HA): `core/tests/e2e/run.sh`. Upgrader end to end with a fake claude: `core/tests/e2e/upgrader_e2e.sh`.
