@@ -27,6 +27,7 @@ from .memorypass import MemoryPass
 from .recall import Embedder, Recall
 from .privacy import looks_secret
 from .proactive import Proactive
+from .gmail import Gmail
 from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
@@ -67,6 +68,7 @@ class Hub:
         self.upgrades = upgrades if upgrades is not None else Upgrades(settings.data_dir / "upgrades")
         self.actions = Actions(home, memory, settings, self.upgrades)
         self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
+        self.actions.gmail = Gmail(settings.data_dir)
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
         self.night_override: bool | None = None

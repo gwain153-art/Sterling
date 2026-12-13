@@ -12,6 +12,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from .gmail import CONNECT_PATH, UNTRUSTED, GmailError, NeedsSignIn, valid_addresses
+from .gmail import fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list
 from .fastlane import NEEDS
 from .home import HomeError
 from .upgrades import ACTIVE, WORDS
@@ -150,6 +152,7 @@ class Actions:
         self.voice_on = lambda: False
         self.to_voice = None
         self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
+        self.gmail = None                  # George's Gmail (gmail.Gmail), set by the hub
 
     @property
     def room(self):
@@ -882,8 +885,57 @@ class Actions:
                         "Each one runs as a job in data/upgrades/.\n\n")
             f.write(f"- {dt.date.today():%Y-%m-%d} [{job_id}] {action['title']}: {action.get('details', '')[:300]}\n")
 
+    # ---------- Gmail ----------
+    def _gmail_down(self) -> Result | None:
+        if self.gmail is None or not self.gmail.configured:
+            return fail("Gmail isn't set up on this box.")
+        if not self.gmail.connected:
+            return fail(f"Gmail needs connecting again: open http://localhost:8000{CONNECT_PATH} in a browser on the box "
+                        "(Google ends the sign-in every 7 days while the app is in Testing).")
+        return None
+
+    async def _gmail(self, work, ok_text) -> Result:
+        if (err := self._gmail_down()) is not None:
+            return err
+        try:
+            out = await work()
+        except NeedsSignIn:
+            return self._gmail_down() or fail("Gmail needs connecting again.")
+        except GmailError as e:
+            return fail(str(e))
+        return ok_text(out)
+
+    async def email_search(self, query: str, limit: int = 10) -> Result:
+        return await self._gmail(lambda: self.gmail.search(query, limit),
+                                 lambda items: Result(UNTRUSTED + "\n" + gmail_fmt_list(items), ["Gmail"]))
+
+    async def email_read(self, msg_id: str) -> Result:
+        return await self._gmail(lambda: self.gmail.read(str(msg_id)), lambda m: Result(UNTRUSTED + "\n" + gmail_fmt_email(m), ["Gmail"]))
+
+    async def email_draft(self, to: str, subject: str, body: str, reply_to: str | None = None) -> Result:
+        return await self._gmail(lambda: self.gmail.draft(to, subject, body, reply_to or None),
+                                 lambda to_: Result(f"Draft saved in Gmail Drafts, to {to_}: \"{subject or 'reply'}\". Nothing was sent.",
+                                                    ["Gmail"], changed=True))
+
+    async def email_send(self, to: str, subject: str, body: str, reply_to: str | None = None) -> Result:
+        """Never sends: it asks George. The email goes out only when he approves it (run_approved)."""
+        if (err := self._gmail_down()) is not None:
+            return err
+        if not reply_to and not valid_addresses(to):
+            return fail(f"\"{to}\" isn't an email address I can send to.")
+        what = f"reply to message {reply_to}" if reply_to else "new email"
+        detail = f"To: {to or '(the sender of the email being replied to)'}\nSubject: {subject or '(Re: the original)'}\n({what})\n\n{body}"
+        self.mem.add_approval(f"Send email to {to or 'reply'}: {subject or 'reply'}"[:120], detail[:4000],
+                              {"kind": "email", "to": to, "subject": subject, "body": body, "reply_to": reply_to or None})
+        return Result("Waiting for George's OK: the email is in his approvals (phone Inbox or the wall). It hasn't been sent.",
+                      ["Gmail", "Approvals"], changed=True)
+
     async def run_approved(self, action: dict, approval_id: int | None = None) -> Result:
         kind = action.get("kind")
+        if kind == "email":
+            return await self._gmail(lambda: self.gmail.send(action.get("to", ""), action.get("subject", ""), action.get("body", ""),
+                                                             action.get("reply_to")),
+                                     lambda to_: Result(f"Email sent to {to_}.", ["Gmail"], changed=True))
         if kind in ("upgrade", "change"):
             if self.upgrades is None:
                 return fail("Upgrades aren't set up on this box.")
@@ -930,6 +982,10 @@ class Actions:
         if self.voice_on():
             parts.append(f"Jabra speakerphone mic: {'muted (only the wall or phone can unmute it)' if self.jabra_muted() else 'on'}.")
             parts.append(f"Your speaking voice volume: {self.voice_volume()}% (separate from the music volume).")
+        if self.gmail is not None and self.gmail.configured:
+            st = self.gmail.status()
+            parts.append("George's Gmail: connected (search, read, draft; sending needs his approval)." if st == "connected"
+                         else f"George's Gmail needs connecting again: http://localhost:8000{CONNECT_PATH} on the box.")
         if getattr(r, "presence", ""):
             parts.append(f"George's phone says he is {'at home' if r.presence == 'home' else 'out'}.")
         if r.of("light"):

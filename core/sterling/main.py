@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import html
 import logging
 import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import load_settings
@@ -22,6 +23,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname
 logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per HA request every 10 s is just noise
 LOCAL = {"127.0.0.1", "::1", "localhost"}
 PROXY_HEADERS = ("x-forwarded-for", "forwarded", "cf-connecting-ip", "x-real-ip", "tailscale-user-login")
+
+
+def page(title: str, text: str) -> str:
+    """A plain page in the wall's colours, for the Gmail sign-in steps."""
+    return (f"<!DOCTYPE html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>{html.escape(title)}</title>"
+            "<body style='background:#000;color:#EAF8FD;font:18px system-ui;display:grid;place-items:center;min-height:90vh'>"
+            f"<div style='max-width:560px;border:1px solid rgba(111,227,255,.4);padding:28px 32px'><h1 style='color:#6FE3FF;"
+            f"font:500 18px monospace;letter-spacing:.2em;text-transform:uppercase'>{html.escape(title)}</h1><p>{text}</p></div>")
 
 
 def code_version(web_dir: Path) -> str:
@@ -82,6 +91,39 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
     @app.get("/phone")
     def phone():
         return FileResponse(s.web_dir / "phone" / "index.html")
+
+    def local_request(request: Request) -> bool:
+        host = request.client.host if request.client else None
+        if host and host.startswith("::ffff:"):
+            host = host[7:]
+        return host in LOCAL and not any(h in request.headers for h in PROXY_HEADERS)
+
+    gmail = hub.actions.gmail
+    redirect = lambda request: f"http://localhost:{request.url.port or 8000}/gmail/callback"
+
+    @app.get("/gmail/connect")
+    def gmail_connect(request: Request):
+        """Sign Sterling in to George's Gmail. Only from a browser on the box itself (the redirect is localhost)."""
+        if not local_request(request):
+            return HTMLResponse(page("Open this on the Sterling box itself", "Use the browser on the mini PC: http://localhost:8000/gmail/connect"), 403)
+        if not gmail.configured:
+            return HTMLResponse(page("Gmail isn't set up", "Save the client file from Google Cloud as ~/sterling/data/gmail_client.json first."), 400)
+        if request.url.hostname != "localhost":
+            return RedirectResponse(f"http://localhost:{request.url.port or 8000}/gmail/connect")
+        return RedirectResponse(gmail.auth_url(redirect(request)))
+
+    @app.get("/gmail/callback")
+    async def gmail_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+        if not local_request(request):
+            return HTMLResponse(page("Not here", "Gmail is only connected from the box itself."), 403)
+        if error or not code:
+            return HTMLResponse(page("Gmail wasn't connected", f"Google said: {html.escape(error or 'no code')}. Try again: /gmail/connect"), 400)
+        try:
+            await gmail.finish(code, state, redirect(request))
+        except Exception as e:
+            return HTMLResponse(page("Gmail wasn't connected", html.escape(str(e))), 400)
+        await hub.push_state()
+        return HTMLResponse(page("Gmail connected", "Sterling can read your mail and write drafts now. Sending always waits for your OK. You can close this tab."))
 
     @app.get("/api/health")
     def health():
