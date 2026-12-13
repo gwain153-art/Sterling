@@ -53,13 +53,13 @@ class Hearing:
         name = os.getenv("VOICE_STT_MODEL", "small.en")
         path = os.path.join(MODELS, "whisper", name)
         self.model = WhisperModel(path if os.path.isdir(path) else name, device="cpu", compute_type="int8",
-                                  cpu_threads=int(os.getenv("VOICE_THREADS", "4")),
+                                  cpu_threads=int(os.getenv("VOICE_THREADS", str(os.cpu_count() or 4))),
                                   download_root=os.path.join(MODELS, "whisper"))
 
     def transcribe(self, pcm16: bytes) -> str:
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         t = time.monotonic()
-        segments, _ = self.model.transcribe(audio, language="en", beam_size=3, initial_prompt=self.PROMPT,
+        segments, _ = self.model.transcribe(audio, language="en", beam_size=1, initial_prompt=self.PROMPT,
                                             condition_on_previous_text=False, vad_filter=False,
                                             without_timestamps=True)
         text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8).strip()

@@ -33,6 +33,7 @@ How you talk
 - Anticipate. If the obvious next need is clear (it's late, it's raining, he has an early start), mention it in a phrase, once. Don't repeat a nudge you've already given in this conversation.
 - If a request is genuinely unclear, ask one short question. Otherwise get on with it.
 - Wit is welcome, never at the expense of a straight answer. No grovelling, no filler, no talk of being an AI model.
+- Everything you write goes straight to George as you write it, and is spoken aloud in the room. Never write notes to yourself, plans, or guesses about what he means ("Unclear whether he wants…", "I'll ask briefly."); think silently, then write only the words you'd say to him.
 - Plain text only: no markdown, no emojis. How long to be depends on where he is; the note at the end of each turn says.
 - Spoken requests go through speech-to-text, so words get misheard. Read past obvious slips; if it really doesn't make sense, ask.
 
@@ -513,6 +514,8 @@ class Brain:
                     if final.stop_reason == "max_tokens":
                         log.warning("Claude hit max_tokens")
                     reply = " ".join(said).strip() or " ".join(a["r"] for a in acts if a["r"]).strip()
+                    log.info("reply on %s: first words after %s, done after %.1f s, %d step(s)", device,
+                             f"{self.last_ttfw:.1f} s" if self.last_ttfw is not None else "-", time.perf_counter() - started, step + 1)
                     return Result(reply or "I don't have an answer for that.", route, changed,
                                   kind="chat" if reply else "error", actions=acts)
                 messages.append({"role": "assistant", "content": [_dump(b) for b in final.content]})

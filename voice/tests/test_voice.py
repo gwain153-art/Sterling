@@ -186,3 +186,32 @@ def test_quiet_before_the_wake_word_doesnt_end_the_recording():
     svc.turn([QUIET] * 50 + [SPEECH] * 15)
     assert heard and heard[0] >= (50 + 15 + 30) * FRAME_BYTES  # the before-audio plus the whole request
     assert {"t": "say", "text": "lights off"} in sent
+
+
+def test_streamed_reply_is_spoken_sentence_by_sentence_as_it_arrives():
+    svc, sent = make(FakeHearing("Hey Sterling, what's on tomorrow?"), [QUIET] * 40)
+    pieces = ["You've got the dentist at ni", "ne. Then work until five. ", "Anything e", "lse?"]
+    def send(msg):
+        sent.append(msg)
+        if msg["t"] == "say":
+            for p in pieces:
+                svc.on_message({"t": "delta", "text": p})
+            svc.on_message({"t": "msg", "role": "sterling", "text": "".join(pieces), "speak": True})
+        return True
+    svc.send = send
+    svc.ask("what's on tomorrow?")
+    assert svc.voice.said[:3] == ["You've got the dentist at nine.", "Then work until five.", "Anything else?"]
+
+
+def test_sentences_are_made_while_the_one_before_plays():
+    import threading, time as _t
+    svc, _ = make(FakeHearing())
+    events = []
+    class SlowSpeaker:
+        def play(self, pcm, rate): events.append("play start"); _t.sleep(0.2); events.append("play end")
+    class SlowVoice:
+        def say(self, text): events.append(f"make {text}"); _t.sleep(0.05); return np.zeros(10, np.float32), 24000
+    svc.speaker, svc.voice = SlowSpeaker(), SlowVoice()
+    svc.speak("One. Two. Three.")
+    assert events.index("make Two.") < events.index("play end")      # made during the first sentence
+    assert events.count("play start") == 3 and svc.mic.muted == [True, False]

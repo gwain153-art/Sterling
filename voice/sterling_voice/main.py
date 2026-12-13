@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import urllib.parse
@@ -23,6 +24,15 @@ from .text import for_speech, sentences, split_wake, worth_sending
 
 log = logging.getLogger("voice")
 FOLLOW_UPS = 3      # Sterling asked a question: listen again without the wake word, up to this many times
+REPLY_WAIT = 60
+TAIL_MS = 800       # quiet after speech that means George has finished (was 1.2 s: felt slow)     # seconds to wait for Sterling core to start (and keep) answering
+
+
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")   # as text.sentences splits
+
+
+class Final(str):
+    """The finished reply, after the streamed pieces of it."""
 
 
 class Service:
@@ -32,7 +42,7 @@ class Service:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.ws = None
         self.night = False
-        self.replies: queue.Queue[str] = queue.Queue()
+        self.replies: queue.Queue[str] = queue.Queue()   # the reply as it streams: pieces, then a Final
         self.awaiting = False
         self.talk = threading.Lock()   # one utterance at a time
 
@@ -67,16 +77,18 @@ class Service:
             finally:
                 self.ws = None
                 if self.awaiting:  # the reply to a spoken request won't come on a new connection
-                    self.replies.put("Sorry, I lost track of that one.")
+                    self.replies.put(Final("Sorry, I lost track of that one."))
             await asyncio.sleep(3)
 
     def on_message(self, m: dict) -> None:
         t = m.get("t")
         if t == "state":
             self.night = bool(m.get("night"))
+        elif t == "delta" and self.awaiting:     # Claude's reply as it's written: speak it sentence by sentence
+            self.replies.put(m.get("text", ""))
         elif t == "msg" and m.get("role") == "sterling":
             if self.awaiting:
-                self.replies.put(m.get("text", ""))
+                self.replies.put(Final(m.get("text", "")))
             elif m.get("speak"):
                 self.speak_later(m.get("text", ""))
         elif t == "speak":                       # an answer to a question typed on the wall
@@ -89,21 +101,67 @@ class Service:
 
     # ---------- speaking ----------
     def speak(self, text: str) -> None:
-        text = for_speech(text)
-        if not text:
-            return
+        self.say_all(sentences(text))
+
+    def say_all(self, parts) -> None:
+        """Speak each sentence `parts` yields (it may still be arriving). The next sentence is made while the
+        one before plays, so there are no gaps between them. The mic is deaf from the first word to the last."""
         with self.talk:
-            self.mic.mute(True)
-            self.send({"t": "mode", "mode": "speaking"})
+            started = False
+            ready: queue.Queue = queue.Queue(maxsize=3)
+
+            def player():
+                for pcm, rate in iter(ready.get, None):
+                    try:
+                        self.speaker.play(pcm, rate)
+                    except Exception:
+                        log.exception("couldn't play")
+            th = threading.Thread(target=player, name="play", daemon=True)
             try:
-                for s in sentences(text):
-                    pcm, rate = self.voice.say(s)
-                    self.speaker.play(pcm, rate)
-            except Exception:
-                log.exception("couldn't speak %r", text)
+                for part in parts:
+                    part = for_speech(part)
+                    if not part:
+                        continue
+                    try:
+                        pcm, rate = self.voice.say(part)
+                    except Exception:
+                        log.exception("couldn't speak %r", part)
+                        continue
+                    if not started:
+                        started = True
+                        self.mic.mute(True)
+                        self.send({"t": "mode", "mode": "speaking"})
+                        th.start()
+                    ready.put((pcm, rate))
             finally:
-                self.mic.mute(False)
-                self.send({"t": "mode", "mode": "idle"})
+                if started:
+                    ready.put(None)
+                    th.join()
+                    self.mic.mute(False)
+                    self.send({"t": "mode", "mode": "idle"})
+
+    def streamed_reply(self, done: list[str]):
+        """Sentences of Sterling's reply as they stream in. The finished reply ends up in done[0]."""
+        buf, streamed = "", False
+        while True:
+            try:
+                item = self.replies.get(timeout=REPLY_WAIT)
+            except queue.Empty:
+                log.warning("no reply from Sterling core")
+                done.append("Sorry, I lost track of that one.")
+                yield done[0]
+                return
+            if isinstance(item, Final):
+                done.append(str(item))
+                rest = buf if streamed else str(item)
+                yield from sentences(rest)
+                return
+            streamed = True
+            buf += item
+            ends = list(SENTENCE_END.finditer(buf))
+            if ends:                # everything before the last sentence break is complete
+                yield from sentences(buf[:ends[-1].start()])
+                buf = buf[ends[-1].end():]
 
     def ding(self) -> None:
         """The listening chime, unless something is already playing."""
@@ -153,7 +211,7 @@ class Service:
         self.ding()
         # The wake word ends `before`, which may start with silence: keep it as audio, but only let live audio
         # decide when George has finished (a quiet start used to end the recording at once).
-        end, audio = self.capture(Endpointer(self.is_speech, started=True, tail_ms=1200))
+        end, audio = self.capture(Endpointer(self.is_speech, started=True, tail_ms=TAIL_MS))
         audio = b"".join(before) + audio
         found, request = split_wake(self.hearing.transcribe(audio)) if audio else (False, "")
         if not found:  # Vosk woke on something that wasn't "Sterling" (a TV, "darling"...)
@@ -179,18 +237,14 @@ class Service:
             while not self.replies.empty():
                 self.replies.get_nowait()
             self.awaiting = True
+            done: list[str] = []
             try:
                 if not self.send({"t": "say", "text": text}):
                     return
-                try:
-                    reply = self.replies.get(timeout=60)
-                except queue.Empty:
-                    log.warning("no reply from Sterling core")
-                    self.speak("Sorry, I lost track of that one.")
-                    return
+                self.say_all(self.streamed_reply(done))
             finally:
                 self.awaiting = False
-            self.speak(reply)
+            reply = done[0] if done else ""
             if not reply.rstrip().endswith("?"):
                 return
             self.send({"t": "mode", "mode": "listening"})
