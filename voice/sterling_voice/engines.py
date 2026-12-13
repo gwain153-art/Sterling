@@ -42,9 +42,11 @@ class Wake:
 
 
 class Hearing:
-    """faster-whisper. No initial prompt: over music or noise Whisper repeats the prompt back as if it were
-    heard, and a prompt holding "Hey Sterling" would make false wakes look real. The spellings it does use
-    for the wake word are listed in text.WAKE_WORDS."""
+    """faster-whisper. The prompt is only "Hey Sterling." so it spells the wake word right. Over music or noise
+    Whisper can repeat its prompt as if heard, so the prompt holds no commands: a leaked "Hey Sterling" on its
+    own is only a wake word, and a request still has to be really heard after it."""
+
+    PROMPT = "Hey Sterling."
 
     def __init__(self):
         from faster_whisper import WhisperModel
@@ -57,7 +59,7 @@ class Hearing:
     def transcribe(self, pcm16: bytes) -> str:
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         t = time.monotonic()
-        segments, _ = self.model.transcribe(audio, language="en", beam_size=3,
+        segments, _ = self.model.transcribe(audio, language="en", beam_size=3, initial_prompt=self.PROMPT,
                                             condition_on_previous_text=False, vad_filter=False,
                                             without_timestamps=True)
         text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8).strip()

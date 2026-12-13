@@ -1,6 +1,7 @@
 """Pure text helpers for the voice service: finding "Hey Sterling" in a transcript and tidying replies for speech."""
 from __future__ import annotations
 
+import difflib
 import re
 
 # How speech-to-text tends to spell the wake word.
@@ -30,6 +31,25 @@ def split_wake(transcript: str) -> tuple[bool, str]:
             rest = " ".join(tokens[i + 1:])
             return True, rest.lstrip(" ,.!?;:-–—").rstrip(" ,.;:-–—")
         lead = (lead and word in GREETINGS) or tok[-1:] in ".!?"
+    if any(_norm(tok) in WAKE_WORDS for tok in tokens):  # "Sterling" was heard clearly, just not as a wake word
+        return False, transcript.strip()
+    return _fuzzy_wake(tokens, transcript)
+
+
+def _letters(s: str) -> str:
+    return re.sub(r"[^a-z]", "", s.lower())
+
+
+def _fuzzy_wake(tokens: list[str], transcript: str, at_least: float = 0.65) -> tuple[bool, str]:
+    """Whisper sometimes writes "Hey Sterling" as "He's filling" or "He's still in". The wake word detector
+    already heard "Sterling", so a close match in the first one to three words counts."""
+    best, cut = 0.0, 0
+    for n in range(1, min(3, len(tokens)) + 1):
+        r = difflib.SequenceMatcher(None, _letters(" ".join(tokens[:n])), "heysterling").ratio()
+        if r > best:
+            best, cut = r, n
+    if best >= at_least:
+        return True, " ".join(tokens[cut:]).lstrip(" ,.!?;:-–—").rstrip(" ,.;:-–—")
     return False, transcript.strip()
 
 

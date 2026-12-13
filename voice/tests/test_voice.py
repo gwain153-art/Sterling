@@ -22,6 +22,10 @@ is_speech = lambda f: f[:1] == b"S"
     ("I bought sterling silver.", (False, "I bought sterling silver.")),
     ("I think the starling is darling.", (False, "I think the starling is darling.")),
     ("anyway, that's that. Hey Sterling, lights off.", (True, "lights off")),
+    ("He's filling. Lights off.", (True, "Lights off")),
+    ("He's still in, lights off.", (True, "lights off")),
+    ("It's fine, come back later.", (False, "It's fine, come back later.")),
+    ("Change the lights to blue.", (False, "Change the lights to blue.")),
     ("The weather is nice today Sterling", (False, "The weather is nice today Sterling")),
     ("", (False, "")),
 ])
@@ -132,7 +136,7 @@ def test_one_breath_request_is_sent_and_reply_spoken():
 
 
 def test_false_wake_sends_nothing():
-    svc, sent = make(FakeHearing("The darling buds of May"), [QUIET] * 40)
+    svc, sent = make(FakeHearing("It's fine, come back later."), [QUIET] * 40)
     svc.turn([SPEECH] * 20)
     assert not any(m["t"] == "say" for m in sent) and sent[-1] == {"t": "mode", "mode": "idle"}
     assert svc.voice.said == []
@@ -170,3 +174,15 @@ def test_spoken_messages_from_core():
     svc.on_message({"t": "state", "night": True})
     svc.on_message({"t": "reminder", "text": "quiet at night"})
     assert svc.voice.said == ["Lamp at 30 percent.", "Reminder: stretch"]
+
+
+def test_quiet_before_the_wake_word_doesnt_end_the_recording():
+    """The two seconds kept before the wake word can start with silence. Only live audio decides the end."""
+    frames = [SPEECH] * 30 + [QUIET] * 60   # the request, then a pause
+    svc, sent = make(FakeHearing("Hey Sterling, lights off."), frames, ["Bedroom light off."])
+    heard = []
+    real = svc.hearing.transcribe
+    svc.hearing.transcribe = lambda pcm: heard.append(len(pcm)) or real(pcm)
+    svc.turn([QUIET] * 50 + [SPEECH] * 15)
+    assert heard and heard[0] >= (50 + 15 + 30) * FRAME_BYTES  # the before-audio plus the whole request
+    assert {"t": "say", "text": "lights off"} in sent

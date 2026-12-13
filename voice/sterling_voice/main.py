@@ -151,7 +151,10 @@ class Service:
             return
         self.send({"t": "mode", "mode": "listening"})
         self.ding()
-        end, audio = self.capture(Endpointer(self.is_speech, started=True), before)
+        # The wake word ends `before`, which may start with silence: keep it as audio, but only let live audio
+        # decide when George has finished (a quiet start used to end the recording at once).
+        end, audio = self.capture(Endpointer(self.is_speech, started=True, tail_ms=1200))
+        audio = b"".join(before) + audio
         found, request = split_wake(self.hearing.transcribe(audio)) if audio else (False, "")
         if not found:  # Vosk woke on something that wasn't "Sterling" (a TV, "darling"...)
             log.info("false wake")
