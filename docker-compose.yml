@@ -40,3 +40,15 @@ services:
     depends_on:
       - sterling
     restart: unless-stopped
+
+  music-assistant:
+    # Plays Spotify (and more) on the HomePod over AirPlay; Home Assistant and Sterling control it.
+    # Set up at http://sterling.local:8095 (Spotify login, AirPlay speakers).
+    image: ghcr.io/music-assistant/server:latest
+    container_name: music-assistant
+    network_mode: host          # AirPlay and discovery need the local network
+    volumes:
+      - ./music-assistant:/data
+    environment:
+      - TZ=Europe/London
+    restart: unless-stopped
