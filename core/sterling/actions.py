@@ -216,6 +216,28 @@ class Actions:
                 self.last_music[d.id] = (action, time.time())
         return r
 
+    async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
+                         radio: bool = False) -> Result:
+        """Play something by name (Spotify through Music Assistant) on one speaker."""
+        query = " ".join(str(query or "").split())[:200]
+        if not query:
+            return fail("What should I play?")
+        able = [d for d in self.room.of("media") if d.search]
+        if not able:
+            return fail("I can only play, pause and skip for now: Spotify isn't connected to a speaker yet "
+                        "(Music Assistant isn't set up).", [HA])
+        if target:
+            d = self.room.find(target, "media")
+            if d is None or not d.search:
+                return fail(f"I can't play music by name on {target}. I can on: {names(able)}.", [HA])
+        else:
+            d = next((x for x in able if x.playing), able[0])
+        kind = media_type if media_type in ("track", "album", "artist", "playlist", "radio") else None
+        r = await self._do([self.home.play_music(d.id, query, kind, radio)], [HA, d.name], f"Playing {query} on {d.name}.")
+        if r.ok:
+            self.last_music[d.id] = ("play", time.time())
+        return r
+
     def music_labels(self, now: float | None = None) -> dict[str, str]:
         """The "Last sent" label for each speaker, dropping any idle for an hour."""
         now = time.time() if now is None else now

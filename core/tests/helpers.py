@@ -85,6 +85,8 @@ def fake_ha_handler(states: dict, areas: dict, calls: list):
             return httpx.Response(200, json={"message": "API running."})
         if p == "/api/template":
             tpl = json.loads(req.content)["template"]
+            if "integration_entities(" in tpl:  # no Music Assistant unless a test says so
+                return httpx.Response(200, text="[]")
             area = json.loads(tpl.split("area_entities(", 1)[1].split(")", 1)[0])
             return httpx.Response(200, text=json.dumps(areas.get(area, [])))
         if p == "/api/states":

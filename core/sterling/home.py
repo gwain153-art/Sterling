@@ -42,6 +42,7 @@ class Device:
     effect: str = ""               # light, effect running now
     playing: bool = False      # media
     track: str = ""            # media
+    search: bool = False       # media: can play anything by name (a Music Assistant player: Spotify and more)
     current: float | None = None   # heating, °C now
     target: float | None = None    # heating, °C set
 
@@ -168,6 +169,15 @@ class HomeAssistant:
         if r.status_code >= 400:
             raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
 
+    async def _music_players(self) -> set[str]:
+        """Media players that Music Assistant runs, which can play anything by name. Empty if it isn't set up."""
+        try:
+            r = await self.client.post("/api/template", json={"template": "{{ integration_entities('music_assistant') | tojson }}"})
+            ids = json.loads(r.text) if r.status_code < 400 else []
+        except (httpx.HTTPError, ValueError):
+            return set()
+        return {x for x in ids if isinstance(x, str) and x.startswith("media_player.")}
+
     async def _area_entities(self) -> list[str]:
         """Every entity Home Assistant has in STERLING_AREA (by area id or name)."""
         tpl = "{{ area_entities(%s) | tojson }}" % json.dumps(self.s.area)
@@ -200,6 +210,13 @@ class HomeAssistant:
             log.warning("couldn't read devices: %s", e)
             wanted, states = [], {}
         devs = [d for e in wanted if e in states and (d := device_from_state(states[e]))]
+        players = await self._music_players() if any(d.kind == "media" for d in devs) else set()
+        for d in devs:
+            d.search = d.id in players
+        # Music Assistant adds its own copy of a speaker (the HomePod over AirPlay). Keep that one, which can
+        # also play things by name, and drop the plain one with the same name so there is one tile per speaker.
+        named = {d.name.lower() for d in devs if d.search}
+        devs = [d for d in devs if d.kind != "media" or d.search or d.name.lower() not in named]
         room.devices = sort_devices(devs)
 
         live = lambda e: e in states and states[e].get("state") not in GONE
@@ -299,6 +316,17 @@ class HomeAssistant:
         if action in ("play", "pause") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"
 
+    async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False) -> None:
+        """Search and play through Music Assistant: "Arctic Monkeys", "Bohemian Rhapsody by Queen", a playlist..."""
+        data = {"entity_id": entity, "media_id": query, "enqueue": "replace"}
+        if media_type:
+            data["media_type"] = media_type
+        if radio:
+            data["radio_mode"] = True
+        await self._call("music_assistant", "play_media", data)
+        if d := self.room.find(entity, "media"):
+            d.playing = True
+
     async def notify(self, message: str) -> None:
         if not self.s.notify_service:
             return
@@ -315,7 +343,7 @@ class FakeHome:
             devices = [Device("light.demo_lamp", "light", "Demo lamp", on=True, brightness=60, colour=True, whites=True,
                               kelvin_range=(2500, 6500), effects=["Aurora", "Candlelight"]),
                        Device("climate.demo_radiator", "heating", "Demo radiator", current=19.5, target=20.0),
-                       Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats")]
+                       Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats", search=True)]
         tomorrow = dt.datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0) + dt.timedelta(days=1)
         self.room = Room(online=True, devices=devices, calendar=True, next_event="Work", next_event_when=tomorrow.isoformat())
         self.room.weather, self.room.weather_entity = "cloudy, 8°C", "weather.demo"
@@ -379,6 +407,11 @@ class FakeHome:
             d.playing = action == "play"
         elif action == "next":
             d.track = "Next track"
+
+    async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False) -> None:
+        d = self._dev(entity, "media")
+        self.calls.append(("play_music", entity, query, media_type, radio))
+        d.playing, d.track = True, query
 
     async def notify(self, message: str) -> None:
         self.notifications.append(message)

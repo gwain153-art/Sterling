@@ -61,7 +61,7 @@ On the same Wi-Fi, open Safari at the address it printed (like `http://192.168.1
 1. Open `http://<ip>:8123` and make your Home Assistant account.
 2. **Settings > Devices & services > Add integration**:
    - **TP-Link Smart Home** for the Tapo bulb (set the bulb up in the Tapo app first)
-   - **Spotify**
+   - **Spotify:** see [Spotify](#spotify) below. The HomePod is AirPlay only, so Spotify goes through Music Assistant.
    - **Hive** or **Google Nest** for the heating
    - optional **Google Calendar**
 3. Optional notifications: install the **Home Assistant** app on your iPhone and log in. Your phone shows up as `notify.mobile_app_<name>`.
@@ -131,6 +131,18 @@ Plug the Jabra Speak into the Q558. `docker compose up -d --build` starts the `v
 - **Replies** are spoken by Kokoro (`VOICE_NAME`, default `bm_daniel`). While the voice service is running it also speaks answers to questions typed on the wall, and reminders (not at night). Phone chats are never spoken.
 - **Safety:** anyone can talk to the room, so spoken requests can't propose upgrades.
 - Settings (all optional) are in `.env.example` under Voice. Log: `docker logs -f sterling-voice` (shows what it heard and how long each step took).
+
+---
+
+## Spotify
+
+The HomePod can't be a Spotify Connect speaker, so **Music Assistant** (the `music-assistant` container) plays Spotify and streams it to the HomePod over AirPlay. Needs Spotify **Premium**.
+1. Open `http://sterling.local:8095` and finish its first-run screen.
+2. **Settings > Providers > Add > Spotify**: log in with your Spotify account.
+3. **Settings > Players**: the HomePod shows up by itself (AirPlay). If it asks for a code, in the Home app set the HomePod's **Allow Speaker & TV Access** to *Everyone on the same network*.
+4. In Home Assistant: **Settings > Devices & services**: add **Music Assistant** (it's usually discovered already; the address is `http://localhost:8095`). Give its HomePod player the **Bedroom** area.
+
+Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play_music` tool: "play Arctic Monkeys", "play my Discover Weekly", "play something chilled and keep going" (radio). Play, pause and skip still run instantly.
 
 ---
 

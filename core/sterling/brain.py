@@ -217,6 +217,16 @@ def tools_for(room, upgrades: bool = True, web: bool = False) -> list[dict]:
         tools.append({"name": "music", "description": "Control music on a speaker. Speakers: " + ", ".join(d.name for d in media) + ".",
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(media),
                                        "action": {"type": "string", "enum": ["play", "pause", "next", "previous", "volume_up", "volume_down"]}}, "required": ["action"]}})
+    if any(d.search for d in media):
+        able = [d for d in media if d.search]
+        tools.append({"name": "play_music", "description": "Find and play music by name on a speaker, from George's Spotify: a song, "
+                      "album, artist or playlist. Use it for any 'play X'; the music tool only resumes, pauses and skips. "
+                      "Speakers that can: " + ", ".join(d.name for d in able) + ".",
+                      "input_schema": {"type": "object", "properties": {
+                          "query": {"type": "string", "description": "What to search for, e.g. 'Arctic Monkeys', 'Mr Brightside by The Killers', 'Discover Weekly', 'chill lo-fi'."},
+                          "media_type": {"type": "string", "enum": ["track", "album", "artist", "playlist", "radio"], "description": "Leave out if unsure."},
+                          "radio": {"type": "boolean", "description": "Keep playing similar music after it ends."},
+                          "device": _device_prop(able)}, "required": ["query"]}})
     tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
                   "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}})
     if room.calendar:
@@ -296,6 +306,8 @@ class Brain:
             return await self.a.heating(temp=float(args["temperature"]), target=dev)
         if name == "music":
             return await self.a.music(args["action"], target=dev)
+        if name == "play_music":
+            return await self.a.play_music(args.get("query", ""), args.get("media_type"), target=dev, radio=bool(args.get("radio")))
         if name == "request_change":
             if not self._from_george:
                 return Result("Refused: upgrades can only be proposed from George's own chat.", ok=False)

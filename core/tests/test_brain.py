@@ -154,3 +154,29 @@ def test_snapshot_tells_claude_what_each_light_can_do():
     s = settings(); home = FakeHome(s, [COLOUR_LAMP()])
     snap = Actions(home, Memory(":memory:"), s).snapshot()
     assert "any RGB colour" in snap and "2500-6500K" in snap and "Candlelight" in snap
+
+
+def test_play_music_tool_only_with_a_music_assistant_speaker():
+    from sterling.home import Device, Room
+    from sterling.brain import tools_for
+    plain = Room(devices=[Device("media_player.pod", "media", "Bedroom homepod")])
+    assert "play_music" not in [t["name"] for t in tools_for(plain, upgrades=False)]
+    able = Room(devices=[Device("media_player.pod", "media", "Bedroom homepod", search=True)])
+    tool = next(t for t in tools_for(able, upgrades=False) if t["name"] == "play_music")
+    assert tool["input_schema"]["required"] == ["query"] and "Bedroom homepod" in tool["description"]
+
+
+@pytest.mark.asyncio
+async def test_play_music_action():
+    from sterling.actions import Actions
+    from sterling.home import Device, FakeHome
+    from sterling.memory import Memory
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    r = await a.play_music("Arctic Monkeys", "artist")
+    assert r.ok and r.reply == "Playing Arctic Monkeys on Demo speaker." and home.calls[-1] == ("play_music", "media_player.demo_speaker", "Arctic Monkeys", "artist", False)
+    assert not (await a.play_music("")).ok
+    home.room.devices = [Device("media_player.pod", "media", "Bedroom homepod")]
+    r = await a.play_music("Arctic Monkeys")
+    assert not r.ok and "Spotify isn't connected" in r.reply

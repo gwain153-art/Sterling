@@ -122,3 +122,34 @@ async def test_a_timeout_in_home_assistant_is_reported_not_raised():
     await h.refresh()
     r = await Actions(h, Memory(":memory:"), s, None).lights(False)
     assert not r.ok and "couldn't reach Home Assistant" in r.reply
+
+
+@pytest.mark.asyncio
+async def test_music_assistant_speaker_replaces_the_plain_one_and_plays_by_name():
+    """Music Assistant adds its own HomePod (AirPlay). Sterling shows one HomePod, the one that can play by name."""
+    states = dict(STATES)
+    states["media_player.pod_ma"] = {"state": "idle", "attributes": {"friendly_name": "Bedroom homepod"}}
+    areas = {"bedroom": AREAS["bedroom"] + ["media_player.pod_ma"]}
+    calls = []
+    base = fake_ha_handler(states, areas, calls)
+    def handler(req):
+        if req.url.path == "/api/template" and "integration_entities" in json.loads(req.content)["template"]:
+            return httpx.Response(200, text=json.dumps(["media_player.pod_ma"]))
+        return base(req)
+    s = settings(ha_url="http://ha", ha_token="tok", area="bedroom")
+    h = ha(s, handler)
+    r = await h.refresh()
+    media = r.of("media")
+    assert [(d.id, d.search) for d in media] == [("media_player.pod_ma", True)]
+    await h.play_music("media_player.pod_ma", "Arctic Monkeys", "artist")
+    assert calls[-1] == ("/api/services/music_assistant/play_media",
+                         {"entity_id": "media_player.pod_ma", "media_id": "Arctic Monkeys", "enqueue": "replace", "media_type": "artist"})
+
+
+@pytest.mark.asyncio
+async def test_without_music_assistant_speakers_cant_play_by_name():
+    calls = []
+    s = settings(ha_url="http://ha", ha_token="tok", area="bedroom")
+    h = ha(s, fake_ha_handler(STATES, AREAS, calls))  # Music Assistant not set up
+    r = await h.refresh()
+    assert [d.search for d in r.of("media")] == [False]
