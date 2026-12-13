@@ -61,13 +61,13 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
         return resp
 
     def allowed(socket: WebSocket, device: str, token: str) -> bool:
-        """Phones always need the PIN. Only the wall screen on the box itself gets in without it,
-        and never through a proxy or tunnel (those add forwarding headers)."""
+        """Phones always need the PIN. Only the wall screen and the voice service on the box itself get in
+        without it, and never through a proxy or tunnel (those add forwarding headers)."""
         if not s.pin or hmac.compare_digest(token or "", s.pin):
             return True
         host = socket.client.host if socket.client else None
         proxied = any(h in socket.headers for h in PROXY_HEADERS)
-        return device == "wall" and host in LOCAL and not proxied
+        return device in ("wall", "voice") and host in LOCAL and not proxied
 
     @app.get("/")
     def root():
@@ -89,7 +89,7 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
 
     @app.websocket("/ws")
     async def ws(socket: WebSocket, device: str = "phone", token: str = ""):
-        if device not in ("wall", "phone"):
+        if device not in ("wall", "phone", "voice"):
             await socket.close(code=4400)
             return
         if not allowed(socket, device, token):

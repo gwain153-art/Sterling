@@ -15,7 +15,9 @@ wall ──┘   (this repo)        └─ Claude API ── anything the fast l
 
 **Safety rules built in:** phones need the PIN; heating above `HEATING_MAX` waits for your tap; Claude stops at `MONTHLY_TOKEN_CAP` tokens a month.
 
-**Not in this version yet:** voice (Jabra, "Hey Sterling", Kokoro), Spotify playing *from* the box, Gmail, browser control.
+**Voice:** say "Hey Sterling" to the Jabra speakerphone, then the request, in one breath or after the chime. It shows on the wall and Sterling answers out loud. All offline on the box (see [Voice](#voice)).
+
+**Not in this version yet:** Spotify playing *from* the box, Gmail, browser control.
 
 **Self-upgrades work:** ask Sterling for a change from your phone, approve it in the inbox, and Claude Code builds, tests and deploys it.
 
@@ -116,6 +118,18 @@ If you hit the Pro usage limit, the job waits (**waiting**) and retries later. S
 
 ---
 
+## Voice
+
+Plug the Jabra Speak into the Q558. `docker compose up -d --build` starts the `voice` container next to Sterling. It finds the speakerphone by name, so there's nothing to set.
+
+- **Wake word:** "Hey Sterling" (or just "Sterling"). Vosk listens for it all the time with a tiny grammar, then Whisper (`small.en`) transcribes the request and checks the wake word really started a sentence, so "the starling is darling" or a TV doesn't count.
+- **Talking:** "Hey Sterling, lights off" in one go, or "Hey Sterling", wait for the chime, then ask. If Sterling answers with a question, just answer: no wake word needed.
+- **Replies** are spoken by Kokoro (`VOICE_NAME`, default `bm_daniel`). While the voice service is running it also speaks answers to questions typed on the wall, and reminders (not at night). Phone chats are never spoken.
+- **Safety:** anyone can talk to the room, so spoken requests can't propose upgrades.
+- Settings (all optional) are in `.env.example` under Voice. Log: `docker logs -f sterling-voice` (shows what it heard and how long each step took).
+
+---
+
 ## Everyday
 
 | Task | Command |
@@ -142,4 +156,5 @@ Your data (chat log, reminders, approvals, usage) lives in `data/sterling.db`. H
 - **No fixed text about the room.** Devices come from the `STERLING_AREA` area (`home.py`, `Room.devices`), and tiles, chips (`suggest.py`), Claude's tools (`brain.tools_for`) and the orb are all built from them. If a device isn't connected, it doesn't exist anywhere.
 - **Upgrades:** approved changes become jobs in `data/upgrades/<id>.json`, run by `deploy/upgrader.py` (see step 9). `data/change-requests.md` is only a log.
 - Tests: `docker build --target test -t sterling-test . && docker run --rm sterling-test`. Browser tests (phone and wall, fake HA): `core/tests/e2e/run.sh`. Upgrader end to end with a fake claude: `core/tests/e2e/upgrader_e2e.sh`.
-- Rules: replies go back to the device that asked; the room only speaks for the wall (voice); phone chats mirror to the wall silently unless private; anything that spends, sends or goes past a limit goes through approvals.
+- `voice/`: the voice service (`sterling_voice/`: `main.py` turn logic, `audio.py` ALSA, `engines.py` Vosk/Whisper/Kokoro, `text.py`, `listen.py`). It connects to core as device `voice`. Tests: `docker build --target test -t sterling-voice-test voice && docker run --rm sterling-voice-test`.
+- Rules: replies go back to the device that asked; the room only speaks for the wall and the voice service; phone chats mirror to the wall silently unless private; anything that spends, sends or goes past a limit goes through approvals.

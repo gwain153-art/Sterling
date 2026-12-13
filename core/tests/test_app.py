@@ -29,3 +29,11 @@ def test_no_pin_means_open():
     app = create_app(settings(pin=""), memory=Memory(":memory:"), background=False)
     with TestClient(app).websocket_connect("/ws?device=phone") as ws:
         assert ws.receive_json() == {"t": "auth", "ok": True}
+
+def test_voice_needs_pin_when_not_on_the_box_and_unknown_devices_are_refused():
+    app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
+    c = TestClient(app)
+    with c.websocket_connect("/ws?device=voice") as ws:  # TestClient isn't a local address
+        assert ws.receive_json() == {"t": "auth", "ok": False}
+    with c.websocket_connect("/ws?device=voice&token=4321") as ws:
+        assert ws.receive_json() == {"t": "auth", "ok": True}

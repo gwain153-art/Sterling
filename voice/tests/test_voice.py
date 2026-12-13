@@ -1,0 +1,172 @@
+import queue
+
+import numpy as np
+import pytest
+
+from sterling_voice.audio import FRAME_BYTES, chime, parse_cards
+from sterling_voice.listen import Endpointer
+from sterling_voice.main import Service
+from sterling_voice.text import for_speech, sentences, split_wake, worth_sending
+
+SPEECH, QUIET = b"S" * FRAME_BYTES, b"q" * FRAME_BYTES
+is_speech = lambda f: f[:1] == b"S"
+
+
+# ---------- text ----------
+@pytest.mark.parametrize("heard,want", [
+    ("Hey Sterling, turn the lights off.", (True, "turn the lights off")),
+    ("Hey, Stirling. What's the time?", (True, "What's the time?")),
+    ("Sterling?", (True, "")),
+    ("Okay hey Sterling pause", (True, "pause")),
+    ("Starling, lights to 30%.", (True, "lights to 30%")),
+    ("I bought sterling silver.", (False, "I bought sterling silver.")),
+    ("I think the starling is darling.", (False, "I think the starling is darling.")),
+    ("anyway, that's that. Hey Sterling, lights off.", (True, "lights off")),
+    ("The weather is nice today Sterling", (False, "The weather is nice today Sterling")),
+    ("", (False, "")),
+])
+def test_split_wake(heard, want):
+    assert split_wake(heard) == want
+
+
+def test_worth_sending_drops_whisper_noise():
+    assert not worth_sending("Thank you.") and not worth_sending(" you ") and not worth_sending("")
+    assert worth_sending("lights off") and worth_sending("Thank you, that's all for tonight")
+
+
+def test_for_speech_and_sentences():
+    assert for_speech("**Heating** at 21°C, lamp at 30%. See https://x.y/z") == \
+        "Heating at 21 degrees, lamp at 30 percent. See a link"
+    assert sentences("Done. The lamp is off! Anything else? ok") == ["Done.", "The lamp is off!", "Anything else? ok"]
+
+
+# ---------- audio ----------
+def test_parse_cards_finds_the_jabra():
+    text = (" 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n                      HDA Intel PCH at 0x6\n"
+            " 1 [USB            ]: USB-Audio - Jabra SPEAK 510 USB\n                      Jabra SPEAK 510 USB at usb\n")
+    assert parse_cards(text) == [(0, "HDA-Intel - HDA Intel PCH"), (1, "USB-Audio - Jabra SPEAK 510 USB")]
+
+
+def test_chime_is_short_and_quiet():
+    c = chime()
+    assert 0.1 < len(c) / 24000 < 0.3 and np.abs(c).max() < 0.25
+
+
+# ---------- endpointing ----------
+def feed(ep, frames):
+    for i, f in enumerate(frames):
+        if (r := ep.feed(f)) is not None:
+            return r, i + 1
+    return None, len(frames)
+
+
+def test_done_after_quiet_tail():
+    ep = Endpointer(is_speech, tail_ms=300)
+    assert feed(ep, [QUIET] * 5 + [SPEECH] * 10 + [QUIET] * 20) == ("done", 25)
+
+
+def test_nothing_when_no_one_speaks():
+    assert feed(Endpointer(is_speech, wait_ms=600), [QUIET] * 50) == ("nothing", 20)
+    assert feed(Endpointer(is_speech, wait_ms=600), [SPEECH, QUIET] * 50)[0] == "nothing"  # blips aren't talking
+
+
+def test_already_started_ends_on_quiet_and_caps_length():
+    assert feed(Endpointer(is_speech, started=True, tail_ms=300), [QUIET] * 10) == ("done", 10)
+    assert feed(Endpointer(is_speech, started=True, max_ms=900), [SPEECH] * 50) == ("full", 30)
+
+
+# ---------- the service, with fakes for the models, the Jabra and Sterling core ----------
+class FakeMic:
+    def __init__(self, frames=()):
+        self.q, self.muted = queue.Queue(), []
+        for f in frames:
+            self.q.put(f)
+    def read(self, timeout=1.0):
+        try:
+            return self.q.get_nowait()
+        except queue.Empty:
+            return None
+    def mute(self, on, tail=0.35): self.muted.append(on)
+
+
+class FakeSpeaker:
+    def __init__(self): self.played = []
+    def play(self, pcm, rate): self.played.append(len(pcm))
+
+
+class FakeVoice:
+    def __init__(self): self.said = []
+    def say(self, text):
+        self.said.append(text)
+        return np.zeros(10, dtype=np.float32), 24000
+
+
+class FakeHearing:
+    def __init__(self, *texts): self.texts = list(texts)
+    def transcribe(self, pcm): return self.texts.pop(0)
+
+
+def make(hearing, mic_frames=(), replies=()):
+    svc = Service(FakeMic(mic_frames), FakeSpeaker(), None, hearing, FakeVoice(), is_speech, "ws://x")
+    svc.ws = object()
+    sent, replies = [], list(replies)
+    def send(msg):
+        sent.append(msg)
+        if msg["t"] == "say":  # Sterling core answers
+            svc.on_message({"t": "msg", "role": "user", "text": msg["text"]})
+            svc.on_message({"t": "msg", "role": "sterling", "text": replies.pop(0), "speak": True})
+        return True
+    svc.send = send
+    svc.ding = lambda: sent.append({"t": "ding"})
+    return svc, sent
+
+
+def test_one_breath_request_is_sent_and_reply_spoken():
+    svc, sent = make(FakeHearing("Hey Sterling, lights off."), [QUIET] * 40, ["Bedroom light off."])
+    svc.turn([SPEECH] * 20)
+    assert {"t": "say", "text": "lights off"} in sent
+    assert svc.voice.said == ["Bedroom light off."]
+    assert svc.mic.muted == [True, False]  # never hears itself
+    modes = [m["mode"] for m in sent if m["t"] == "mode"]
+    assert modes == ["listening", "speaking", "idle"]
+
+
+def test_false_wake_sends_nothing():
+    svc, sent = make(FakeHearing("The darling buds of May"), [QUIET] * 40)
+    svc.turn([SPEECH] * 20)
+    assert not any(m["t"] == "say" for m in sent) and sent[-1] == {"t": "mode", "mode": "idle"}
+    assert svc.voice.said == []
+
+
+def test_wake_word_alone_then_request():
+    frames = [QUIET] * 40 + [SPEECH] * 20 + [QUIET] * 40
+    svc, sent = make(FakeHearing("Hey Sterling.", "What's the time?"), frames, ["It's 21:04."])
+    svc.turn([SPEECH] * 20)
+    assert {"t": "say", "text": "What's the time?"} in sent and svc.voice.said == ["It's 21:04."]
+
+
+def test_wake_word_alone_then_silence_gives_up():
+    svc, sent = make(FakeHearing("Hey Sterling."), [QUIET] * 300)
+    svc.turn([SPEECH] * 20)
+    assert not any(m["t"] == "say" for m in sent) and sent[-1] == {"t": "mode", "mode": "idle"}
+
+
+def test_question_back_listens_without_wake_word():
+    frames = [QUIET] * 40 + [SPEECH] * 20 + [QUIET] * 40
+    svc, sent = make(FakeHearing("Sterling, set the lights to a colour", "Purple please."), frames,
+                     ["Which colour?", "Bedroom light purple."])
+    svc.turn([SPEECH] * 20)
+    says = [m["text"] for m in sent if m["t"] == "say"]
+    assert says == ["set the lights to a colour", "Purple please."]
+    assert svc.voice.said == ["Which colour?", "Bedroom light purple."]
+
+
+def test_spoken_messages_from_core():
+    svc, _ = make(FakeHearing())
+    svc.speak_later = svc.speak  # run inline
+    svc.on_message({"t": "speak", "text": "Lamp at **30%**."})
+    svc.on_message({"t": "msg", "role": "sterling", "text": "phone reply", "speak": False})
+    svc.on_message({"t": "reminder", "text": "stretch"})
+    svc.on_message({"t": "state", "night": True})
+    svc.on_message({"t": "reminder", "text": "quiet at night"})
+    assert svc.voice.said == ["Lamp at 30 percent.", "Reminder: stretch"]

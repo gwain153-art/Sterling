@@ -22,3 +22,21 @@ services:
     volumes:
       - ./data:/app/data        # chat log, reminders, approvals, usage
     restart: unless-stopped
+
+  voice:
+    build: ./voice
+    container_name: sterling-voice
+    network_mode: host          # reaches Sterling core at localhost:8000 (allowed in without the PIN, like the wall)
+    env_file: .env              # VOICE_* settings (all optional, see .env.example)
+    volumes:
+      - /dev/snd:/dev/snd       # sound devices, kept live so unplugging and replugging the Jabra works
+      - /proc/asound:/host/asound:ro   # the card list (Docker hides /proc/asound), to find the Jabra by name
+    device_cgroup_rules:
+      - "c 116:* rmw"           # ALSA devices
+    group_add:
+      - audio
+    environment:
+      - TZ=Europe/London
+    depends_on:
+      - sterling
+    restart: unless-stopped

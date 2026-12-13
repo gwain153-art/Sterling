@@ -1,0 +1,220 @@
+"""Sterling's voice: "Hey Sterling" on the Jabra speakerphone, the request sent to Sterling core as device
+"voice", and the reply spoken back with Kokoro.
+
+One thread listens (wake word, then the request); the asyncio side keeps the WebSocket to Sterling core
+open and speaks whatever core asks it to: replies to George's spoken requests, answers to questions typed
+on the wall, and reminders (not at night)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import queue
+import threading
+import time
+import urllib.parse
+
+import websockets
+
+from .audio import Mic, Ring, Speaker, chime
+from .listen import Endpointer
+from .text import for_speech, sentences, split_wake, worth_sending
+
+log = logging.getLogger("voice")
+FOLLOW_UPS = 3      # Sterling asked a question: listen again without the wake word, up to this many times
+
+
+class Service:
+    def __init__(self, mic, speaker, wake, hearing, voice, is_speech, url: str):
+        self.mic, self.speaker, self.wake, self.hearing, self.voice = mic, speaker, wake, hearing, voice
+        self.is_speech, self.url = is_speech, url
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.ws = None
+        self.night = False
+        self.replies: queue.Queue[str] = queue.Queue()
+        self.awaiting = False
+        self.talk = threading.Lock()   # one utterance at a time
+
+    # ---------- talking to Sterling core ----------
+    def send(self, msg: dict) -> bool:
+        ws, loop = self.ws, self.loop
+        if ws is None or loop is None:
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(ws.send(json.dumps(msg)), loop).result(5)
+            return True
+        except Exception as e:
+            log.warning("couldn't reach Sterling core: %s", e)
+            return False
+
+    async def connect_forever(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        while True:
+            try:
+                async with websockets.connect(self.url, ping_interval=20, max_size=2**22) as ws:
+                    auth = json.loads(await ws.recv())
+                    if not auth.get("ok"):
+                        log.error("Sterling core refused the voice service (it must run on the box, or set VOICE_TOKEN to the PIN)")
+                        await asyncio.sleep(30)
+                        continue
+                    self.ws = ws
+                    log.info("connected to Sterling core")
+                    async for raw in ws:
+                        self.on_message(json.loads(raw))
+            except (OSError, websockets.WebSocketException) as e:
+                log.info("Sterling core not reachable (%s); retrying", e)
+            finally:
+                self.ws = None
+            await asyncio.sleep(3)
+
+    def on_message(self, m: dict) -> None:
+        t = m.get("t")
+        if t == "state":
+            self.night = bool(m.get("night"))
+        elif t == "msg" and m.get("role") == "sterling":
+            if self.awaiting:
+                self.replies.put(m.get("text", ""))
+            elif m.get("speak"):
+                self.speak_later(m.get("text", ""))
+        elif t == "speak":                       # an answer to a question typed on the wall
+            self.speak_later(m.get("text", ""))
+        elif t == "reminder" and not self.night:
+            self.speak_later(f"Reminder: {m.get('text', '')}")
+
+    def speak_later(self, text: str) -> None:
+        threading.Thread(target=self.speak, args=(text,), daemon=True).start()
+
+    # ---------- speaking ----------
+    def speak(self, text: str) -> None:
+        text = for_speech(text)
+        if not text:
+            return
+        with self.talk:
+            self.mic.mute(True)
+            self.send({"t": "mode", "mode": "speaking"})
+            try:
+                for s in sentences(text):
+                    pcm, rate = self.voice.say(s)
+                    self.speaker.play(pcm, rate)
+            except Exception:
+                log.exception("couldn't speak %r", text)
+            finally:
+                self.mic.mute(False)
+                self.send({"t": "mode", "mode": "idle"})
+
+    def ding(self) -> None:
+        """The listening chime, unless something is already playing."""
+        def go():
+            if self.talk.acquire(blocking=False):
+                try:
+                    self.speaker.play(chime(), 24000)
+                finally:
+                    self.talk.release()
+        threading.Thread(target=go, daemon=True).start()
+
+    # ---------- listening ----------
+    def capture(self, ep: Endpointer, frames: list[bytes] = ()) -> tuple[str, bytes]:
+        """Run frames (any already heard, then the microphone) through the endpointer until it decides."""
+        for f in frames:
+            if (end := ep.feed(f)) is not None:
+                return end, b"".join(ep.frames)
+        while True:
+            f = self.mic.read(timeout=2.0)
+            if f is None:
+                return "nothing", b""
+            if (end := ep.feed(f)) is not None:
+                return end, b"".join(ep.frames)
+
+    def listen_forever(self) -> None:
+        ring = Ring(2.0)
+        log.info("waiting for \"Hey Sterling\"")
+        while True:
+            f = self.mic.read()
+            if f is None:
+                continue
+            ring.add(f)
+            if self.wake.heard(f):
+                try:
+                    self.turn(ring.take())
+                except Exception:
+                    log.exception("voice turn failed")
+                    self.send({"t": "mode", "mode": "idle"})
+                self.wake.reset()
+
+    def turn(self, before: list[bytes]) -> None:
+        """The wake word was (probably) just said. `before` is the last two seconds, which hold it."""
+        if self.ws is None:
+            log.warning("woke, but Sterling core isn't connected")
+            return
+        self.send({"t": "mode", "mode": "listening"})
+        self.ding()
+        end, audio = self.capture(Endpointer(self.is_speech, started=True), before)
+        found, request = split_wake(self.hearing.transcribe(audio)) if audio else (False, "")
+        if not found:  # Vosk woke on something that wasn't "Sterling" (a TV, "darling"...)
+            log.info("false wake")
+            self.send({"t": "mode", "mode": "idle"})
+            return
+        if not worth_sending(request):  # just "Hey Sterling": wait for the request itself
+            request = self.hear_request()
+            if request is None:
+                self.send({"t": "mode", "mode": "idle"})
+                return
+        self.ask(request)
+
+    def hear_request(self, wait_ms: int = 6000) -> str | None:
+        end, audio = self.capture(Endpointer(self.is_speech, wait_ms=wait_ms))
+        if end == "nothing":
+            return None
+        text = self.hearing.transcribe(audio)
+        return text if worth_sending(text) else None
+
+    def ask(self, text: str) -> None:
+        for _ in range(1 + FOLLOW_UPS):
+            while not self.replies.empty():
+                self.replies.get_nowait()
+            self.awaiting = True
+            try:
+                if not self.send({"t": "say", "text": text}):
+                    return
+                try:
+                    reply = self.replies.get(timeout=120)
+                except queue.Empty:
+                    log.warning("no reply from Sterling core")
+                    return
+            finally:
+                self.awaiting = False
+            self.speak(reply)
+            if not reply.rstrip().endswith("?"):
+                return
+            self.send({"t": "mode", "mode": "listening"})
+            self.ding()
+            nxt = self.hear_request()
+            if nxt is None:
+                self.send({"t": "mode", "mode": "idle"})
+                return
+            text = nxt
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    import webrtcvad
+    from .engines import Hearing, Voice, Wake
+
+    card = os.getenv("VOICE_CARD", "Jabra")
+    core = os.getenv("VOICE_CORE", "ws://127.0.0.1:8000/ws")
+    # On the box itself core lets the voice service in without the PIN (and a token in the URL would be logged).
+    q = {"device": "voice"} | ({"token": os.environ["VOICE_TOKEN"]} if os.getenv("VOICE_TOKEN") else {})
+    url = f"{core}?" + urllib.parse.urlencode(q)
+    t = time.monotonic()
+    wake, hearing, voice = Wake(), Hearing(), Voice()
+    log.info("models loaded in %.0f s", time.monotonic() - t)
+    vad = webrtcvad.Vad(int(os.getenv("VOICE_VAD", "2")))
+    svc = Service(Mic(card), Speaker(card), wake, hearing, voice, lambda f: vad.is_speech(f, 16000), url)
+    voice.say("Ready.")  # warm up so the first real reply isn't slow
+    threading.Thread(target=svc.listen_forever, name="listen", daemon=True).start()
+    asyncio.run(svc.connect_forever())
+
+
+if __name__ == "__main__":
+    main()

@@ -2,7 +2,10 @@
 
 Routing rules:
 - A reply always goes back to the device that asked.
-- The room only speaks when the wall asked (voice). Phone chats show on the wall silently.
+- The room only speaks when the wall asked or George spoke to it. Phone chats show on the wall silently.
+- Voice: the voice service (Jabra speakerphone) connects as device "voice". What George says to it shows on
+  the wall as the wall's own question and answer, and the voice service speaks the reply. When it is
+  connected it also speaks the wall's typed answers and reminders (the wall's browser voice is then unused).
 - Private mode on the phone keeps its chats off the wall.
 """
 from __future__ import annotations
@@ -29,7 +32,7 @@ _ids = itertools.count(1)
 @dataclass
 class Client:
     ws: WebSocket
-    kind: str  # "wall" or "phone"
+    kind: str  # "wall", "phone" or "voice"
     id: int = field(default_factory=lambda: next(_ids))
 
 
@@ -130,7 +133,12 @@ class Hub:
             tools.append("Calendar")
         devices = [{"name": d.name, "kind": d.kind} for d in room.devices]
         devices += [{"name": "Phone", "kind": "client"}, {"name": "Wall screen", "kind": "client"}]
+        if self.voice_on():
+            devices.append({"name": "Voice", "kind": "client"})
         return {"tools": tools, "devices": devices}
+
+    def voice_on(self) -> bool:
+        return any(c.kind == "voice" for c in self.clients)
 
     async def push_state(self) -> None:
         await self.everyone(self.snapshot())
@@ -140,7 +148,10 @@ class Hub:
         self.clients.append(c)
         if c.kind == "phone" and self.ideas.stale():
             self.think_up_ideas()
-        await self._send(c, self.snapshot())
+        if c.kind == "voice":
+            await self.push_state()  # the orb gains its Voice node
+        else:
+            await self._send(c, self.snapshot())
         if c.kind == "phone":
             await self._send(c, {"t": "history", "messages": [
                 {"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in self.mem.recent(40)]})
@@ -148,6 +159,17 @@ class Hub:
     def drop(self, c: Client) -> None:
         if c in self.clients:
             self.clients.remove(c)
+            if c.kind == "voice":
+                self._background(self.push_state())  # the orb loses its Voice node
+
+    def _background(self, coro) -> None:
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:  # no event loop (shutting down)
+            coro.close()
+            return
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     # ---------- incoming ----------
     async def handle(self, c: Client, msg: dict) -> None:
@@ -166,6 +188,10 @@ class Hub:
             await self.push_state()
         elif kind == "idea" and c.kind == "phone":
             await self.idea(c, int(msg.get("id", 0)), str(msg.get("action", "")))
+        elif kind == "mode" and c.kind == "voice":  # listening, speaking, or idle again
+            m = msg.get("mode")
+            if m in ("listening", "speaking", "idle"):
+                await self.to("wall", {"t": "mode", "mode": m})
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
@@ -204,17 +230,23 @@ class Hub:
             return
         async with self.lock:  # one conversation turn at a time
             mirror = c.kind == "phone" and not private
+            walls = [w for w in self.clients if w.kind == "wall"]
+            voices = [v for v in self.clients if v.kind == "voice"]
+            # Spoken to the room: the walls show it as their own question and the voice service answers aloud.
+            room = walls if c.kind == "voice" else []
             self.mem.log(c.kind, "user", text, private)
-            await self._send(c, {"t": "msg", "role": "user", "text": text})
+            for x in [c] + room:
+                await self._send(x, {"t": "msg", "role": "user", "text": text})
             if mirror:
                 await self.to("wall", {"t": "convo", "from": "phone", "q": text})
 
             intent = intent or fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
-            audience = [c] + ([w for w in self.clients if w.kind == "wall"] if mirror else [])
+            audience = [c] + (walls if mirror else room)
             if intent is None:
                 for x in audience:
                     await self._send(x, {"t": "mode", "mode": "thinking"})
-                result = await self.brain.respond(text)
+                # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
+                result = await self.brain.respond(text, from_george=c.kind != "voice")
             elif missing := self.actions.not_connected(intent.name):
                 result = Result(missing, [], ok=False)
                 if not private:  # private chats stay out of the inbox list too
@@ -226,8 +258,15 @@ class Hub:
             for x in audience:
                 await self._send(x, {"t": "route", "labels": result.route})
             self.mem.log("sterling", "sterling", result.reply, private)
+            # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser.
+            speaker = voices[:1] if c.kind in ("wall", "voice") else []
             await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips,
-                                 "speak": c.kind == "wall"})
+                                 "speak": c.kind == "voice" or (c.kind == "wall" and not voices)})
+            for w in room:
+                await self._send(w, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "speak": False})
+            if c.kind == "wall":
+                for v in speaker:
+                    await self._send(v, {"t": "speak", "text": result.reply})
             if mirror:
                 await self.to("wall", {"t": "convo", "from": "phone", "q": text, "a": result.reply})
             if intent and intent.name == "music" and result.ok and not private:

@@ -1,0 +1,151 @@
+"""Sound in and out through ALSA (arecord/aplay), so there is no PortAudio or PulseAudio in the container.
+
+The speakerphone is found by name in /proc/asound/cards every time it is opened, so it keeps working if
+the card number changes after a reboot or a replug."""
+from __future__ import annotations
+
+import collections
+import logging
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+log = logging.getLogger("voice.audio")
+
+RATE = 16000                    # what the wake word and speech-to-text models expect
+FRAME_MS = 30                   # webrtcvad accepts 10, 20 or 30 ms
+FRAME_SAMPLES = RATE * FRAME_MS // 1000
+FRAME_BYTES = FRAME_SAMPLES * 2
+
+
+def parse_cards(text: str) -> list[tuple[int, str]]:
+    """/proc/asound/cards -> [(index, description)]."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"\s*(\d+)\s+\[[^\]]*\]:\s*(.+)", line)
+        if m:
+            out.append((int(m.group(1)), m.group(2).strip()))
+    return out
+
+
+def find_card(want: str) -> int | None:
+    """`want` is a card number, or part of its name (case ignored), e.g. "Jabra"."""
+    if want.strip().isdigit():
+        return int(want)
+    try:
+        cards = parse_cards(Path(os.getenv("VOICE_ASOUND", "/host/asound"), "cards").read_text())
+    except OSError:
+        return None
+    for idx, desc in cards:
+        if want.lower() in desc.lower():
+            return idx
+    return None
+
+
+class Mic:
+    """Reads the microphone on a thread into a queue of 30 ms frames (16-bit mono bytes).
+    While muted (Sterling is talking) frames are thrown away, so it never hears itself."""
+
+    def __init__(self, card: str):
+        self.card = card
+        self.frames: queue.Queue[bytes] = queue.Queue(maxsize=400)
+        self.muted_until = 0.0
+        self._stop = False
+        threading.Thread(target=self._run, name="mic", daemon=True).start()
+
+    def mute(self, on: bool, tail: float = 0.35) -> None:
+        self.muted_until = float("inf") if on else time.monotonic() + tail
+
+    def _run(self) -> None:
+        while not self._stop:
+            idx = find_card(self.card)
+            if idx is None:
+                log.warning("no sound card matching %r; retrying in 5 s", self.card)
+                time.sleep(5)
+                continue
+            cmd = ["arecord", "-q", "-D", f"plughw:{idx},0", "-f", "S16_LE", "-r", str(RATE), "-c", "1", "-t", "raw"]
+            log.info("listening on card %d", idx)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                while True:
+                    chunk = proc.stdout.read(FRAME_BYTES)
+                    if len(chunk) < FRAME_BYTES:
+                        break
+                    if time.monotonic() < self.muted_until:
+                        continue
+                    try:
+                        self.frames.put_nowait(chunk)
+                    except queue.Full:  # the listener fell behind (e.g. while transcribing): drop the oldest
+                        try:
+                            self.frames.get_nowait()
+                        except queue.Empty:
+                            pass
+                        self.frames.put_nowait(chunk)
+            finally:
+                proc.kill()
+                err = proc.stderr.read().decode(errors="replace").strip()
+                log.warning("microphone stopped%s; reopening", f": {err}" if err else "")
+                time.sleep(2)
+
+    def flush(self) -> None:
+        while True:
+            try:
+                self.frames.get_nowait()
+            except queue.Empty:
+                return
+
+    def read(self, timeout: float = 1.0) -> bytes | None:
+        try:
+            return self.frames.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
+class Ring:
+    """The last few seconds of frames, so a request said in one breath with "Hey Sterling" isn't lost."""
+
+    def __init__(self, seconds: float):
+        self.buf: collections.deque[bytes] = collections.deque(maxlen=int(seconds * 1000 / FRAME_MS))
+
+    def add(self, frame: bytes) -> None:
+        self.buf.append(frame)
+
+    def take(self) -> list[bytes]:
+        out = list(self.buf)
+        self.buf.clear()
+        return out
+
+
+class Speaker:
+    """Plays 16-bit mono PCM through the speakerphone. One sound at a time."""
+
+    def __init__(self, card: str):
+        self.card = card
+        self.lock = threading.Lock()
+
+    def play(self, pcm: np.ndarray, rate: int) -> None:
+        idx = find_card(self.card)
+        if idx is None:
+            log.warning("no sound card matching %r; can't speak", self.card)
+            return
+        data = (np.clip(pcm, -1.0, 1.0) * 32767).astype("<i2").tobytes() if pcm.dtype != np.int16 else pcm.tobytes()
+        cmd = ["aplay", "-q", "-D", f"plughw:{idx},0", "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "raw"]
+        r = subprocess.run(cmd, input=data, capture_output=True)
+        if r.returncode:
+            log.warning("aplay failed: %s", r.stderr.decode(errors="replace").strip())
+
+
+def chime(rate: int = 24000) -> np.ndarray:
+    """A soft two-note "I'm listening" chime."""
+    out = []
+    for freq, ms in ((880, 70), (1320, 90)):
+        t = np.arange(int(rate * ms / 1000)) / rate
+        env = np.minimum(1, np.minimum(t, t[-1] - t) / 0.01)
+        out.append(0.18 * np.sin(2 * np.pi * freq * t) * env)
+    return np.concatenate(out).astype(np.float32)

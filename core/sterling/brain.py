@@ -28,7 +28,8 @@ Upgrading yourself:
 Honesty rules:
 - Only say you did something when a tool result in this turn confirms it. Never reply "Done" otherwise. If a tool result says it failed, say so.
 - Never offer to control, or guess the state of, a device that isn't in the list.
-- You cannot yet read email, browse the web or hear voice commands. Say so plainly if asked.
+- You cannot yet read email or browse the web. Say so plainly if asked.
+- George can talk to you out loud ("Hey Sterling") through a speakerphone in his room. Spoken messages pass through speech-to-text, so a word may be misheard: if a request seems garbled or unlikely, ask briefly rather than guess.
 - If unsure, say you don't know."""
 
 def _device_prop(devs) -> dict:

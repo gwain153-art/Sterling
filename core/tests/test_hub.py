@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 from types import SimpleNamespace
 from sterling.home import FakeHome
@@ -371,3 +372,73 @@ async def test_speaker_tile_shows_last_command_sent_and_clears_after_idle_hour()
     await hub.tick()
     assert tile(phone)["last_sent"] == tile(wall)["last_sent"] == ""
     assert hub.actions.last_music == {}
+
+
+# ---------- voice (the Jabra speakerphone service) ----------
+@pytest.mark.asyncio
+async def test_voice_question_shows_on_wall_and_voice_speaks_it():
+    hub = make()
+    wall, voice, phone = Client(FakeWS(), "wall"), Client(FakeWS(), "voice"), Client(FakeWS(), "phone")
+    for c in (wall, voice, phone):
+        await hub.join(c)
+    await hub.say(voice, "lights off")
+    assert hub.home.room.of("light")[0].on is False
+    assert voice.ws.of("msg")[-1] == {"t": "msg", "role": "sterling", "text": "Demo lamp off.", "chips": ["Fast lane", "Home Assistant", "Demo lamp"], "speak": True}
+    said = wall.ws.of("msg")
+    assert said[0] == {"t": "msg", "role": "user", "text": "lights off"}
+    assert said[-1]["text"] == "Demo lamp off." and said[-1]["speak"] is False  # the voice service speaks, not the browser
+    assert wall.ws.of("route")[-1]["labels"] == ["Home Assistant", "Demo lamp"]
+    assert not phone.ws.of("msg") and not phone.ws.of("convo")
+    assert hub.mem.recent(2)[0]["role"] in ("user", "sterling")
+
+@pytest.mark.asyncio
+async def test_wall_typed_answer_is_spoken_by_voice_when_connected():
+    hub = make()
+    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    await hub.say(wall, "lights off")
+    assert wall.ws.of("msg")[-1]["speak"] is True  # no voice service: the browser speaks
+    voice = Client(FakeWS(), "voice"); await hub.join(voice)
+    await hub.say(wall, "lights on")
+    assert wall.ws.of("msg")[-1]["speak"] is False
+    assert voice.ws.of("speak") == [{"t": "speak", "text": "Demo lamp on."}]
+
+@pytest.mark.asyncio
+async def test_phone_chat_is_never_spoken_by_voice():
+    hub = make()
+    phone, voice = Client(FakeWS(), "phone"), Client(FakeWS(), "voice")
+    await hub.join(phone); await hub.join(voice)
+    await hub.say(phone, "lights off")
+    assert not voice.ws.of("speak") and not voice.ws.of("msg")
+
+@pytest.mark.asyncio
+async def test_voice_never_proposes_upgrades():
+    seen = []
+    class Brain:
+        available = True
+        async def respond(self, text, from_george=True):
+            seen.append(from_george)
+            from sterling.actions import Result
+            return Result("Certainly.", ["Claude"])
+    s = settings()
+    hub = Hub(s, FakeHome(s), Memory(":memory:"), Brain())
+    voice, wall = Client(FakeWS(), "voice"), Client(FakeWS(), "wall")
+    await hub.join(voice); await hub.join(wall)
+    await hub.say(voice, "add a weather tile to the wall")
+    await hub.say(wall, "add a weather tile to the wall")
+    assert seen == [False, True]
+    assert {"t": "mode", "mode": "thinking"} in wall.ws.sent
+
+@pytest.mark.asyncio
+async def test_voice_modes_reach_the_wall_and_orb_shows_voice():
+    hub = make()
+    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    assert all(d["name"] != "Voice" for d in hub.nodes()["devices"])
+    voice = Client(FakeWS(), "voice"); await hub.join(voice)
+    assert any(d["name"] == "Voice" for d in wall.ws.of("state")[-1]["nodes"]["devices"])
+    await hub.handle(voice, {"t": "mode", "mode": "listening"})
+    await hub.handle(voice, {"t": "mode", "mode": "nonsense"})
+    await hub.handle(wall, {"t": "mode", "mode": "listening"})  # only the voice service sets this
+    assert [m["mode"] for m in wall.ws.of("mode")] == ["listening"]
+    hub.drop(voice)
+    await asyncio.sleep(0)
+    assert all(d["name"] != "Voice" for d in wall.ws.of("state")[-1]["nodes"]["devices"])
