@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, volButtons, devLevel, devColour, devMeterLabel} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -21,15 +21,16 @@ fit();
 function tick() {
   const d = new Date();
   $("time").textContent = d.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+  $("sec").textContent = String(d.getSeconds()).padStart(2, "0");
   $("date").textContent = d.toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
 }
 tick();
-setInterval(tick, 5000);
+setInterval(tick, 1000);
 
 // Orb + labels for whichever nodes are lit.
 let mode = "idle", alertOn = false;
 const orb = mountOrb($("cv"), $("orb"), {
-  zoom: 0.92, maxPixelRatio: 1, labelsEl: $("labels"), labelBase: 0.45,
+  zoom: 1.1, maxPixelRatio: 1, labelsEl: $("labels"), labelBase: 0.45,
   onAlertEnd: () => { alertOn = false; document.querySelectorAll("#devs .red").forEach((t) => t.classList.remove("red")); setState(mode); },
 });
 
@@ -38,7 +39,7 @@ function setState(m, text, red = false) {
   mode = m;
   orb.setMode(m);
   if (alertOn && !red) return;
-  $("state").textContent = text || STATE_TEXT[m] || m;
+  $("stateT").textContent = text || STATE_TEXT[m] || m;
   $("state").classList.toggle("alert", red);
 }
 
@@ -51,6 +52,8 @@ function caption(said, reply, ms = 10000) {
   $("reply").classList.toggle("show", !!reply);
   capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, ms);
 }
+
+if (location.hash === "#debug") window.sterling = {setState: (m, t, r) => setState(m, t, r), caption: (a, b) => caption(a, b), orb: () => orb};
 
 let phoneTimer;
 function phoneCard(q, a) {
@@ -80,8 +83,11 @@ function renderDevices(r) {
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
   box.className = `col right n${Math.min(r.devices.length, 9)}`;
   box.innerHTML = r.devices.map((d) => {
-    const sub = devSub(d);
-    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${volButtons(d)}${esc(d.name)}</div><div class="v">${esc(devText(d))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</button>`;
+    const sub = devSub(d), lvl = devLevel(d), sw = devColour(d);
+    const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
+    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}">${volButtons(d)}<div class="k">${esc(d.name)}</div>`
+      + `<div class="row1"><div class="v">${esc(devText(d))}</div>${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
+      + `${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${meter}</button>`;
   }).join("");
 }
 
@@ -101,6 +107,9 @@ function render(s) {
   $("appr").hidden = !s.approvals.length;
   $("apprN").textContent = s.approvals.length;
   stage.classList.toggle("night", !!s.night);
+  $("wx").hidden = !r.weather;
+  $("wx").textContent = r.weather || "";
+  $("where").textContent = (s.area || "Home").toUpperCase();
   const badge = s.demo ? "Demo mode" : !r.online ? "Home Assistant offline" : "";
   $("badge").hidden = !badge;
   $("badge").textContent = badge;
@@ -108,7 +117,11 @@ function render(s) {
 }
 
 const link = connect("wall", {
-  onStatus: (st) => { $("conn").hidden = st === "online"; },
+  onStatus: (st) => {
+    $("conn").hidden = st === "online";
+    $("link").classList.toggle("off", st !== "online");
+    $("link").textContent = st === "online" ? "LINK" : "OFFLINE";
+  },
 });
 
 link.on("state", render)

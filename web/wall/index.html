@@ -5,35 +5,43 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sterling</title>
 <link rel="icon" href="/s/phone/icon.png">
-<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/s/wall/wall.css">
 <script type="importmap">{"imports":{"three":"/s/vendor/three/three.module.min.js","three/addons/":"/s/vendor/three/addons/"}}</script>
 </head>
 <body>
 <div id="fit"><div id="stage">
-  <aside class="col left">
-    <div><div class="time" id="time">--:--</div><div class="date" id="date"></div></div>
-    <button class="tile" id="w-next" hidden><div class="k">Next up</div><div class="v" id="next">–</div><div class="sub" id="nextWhen"></div></button>
-    <div id="w-rem"><div class="k">Reminders</div><div id="rems" class="rems"></div></div>
-  </aside>
+  <section id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div></section>
 
-  <div class="pill" id="appr" hidden><b id="apprN">0</b> waiting on your phone</div>
-  <div class="badge" id="badge" hidden></div>
+  <!-- frame -->
+  <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+  <header class="bar">
+    <div class="sys"><span class="logo">STERLING</span><span class="sep">//</span><span id="where">BEDROOM</span></div>
+    <div class="badge" id="badge" hidden></div>
+    <div class="sys right"><span class="pill" id="appr" hidden><b id="apprN">0</b> AWAITING APPROVAL</span><span id="link" class="link">LINK</span><span class="ver" id="ver"></span></div>
+  </header>
+
+  <aside class="col left">
+    <div class="clock">
+      <div class="time"><span id="time">--:--</span><span class="sec" id="sec">00</span></div>
+      <div class="date" id="date"></div>
+      <div class="wx" id="wx" hidden></div>
+    </div>
+    <button class="panel tile" id="w-next" hidden><div class="k">Next up</div><div class="v" id="next">–</div><div class="sub" id="nextWhen"></div></button>
+    <div class="panel" id="w-rem"><div class="k">Reminders</div><div id="rems" class="rems"></div></div>
+  </aside>
 
   <aside class="col right" id="devs"></aside>
 
-  <section id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div></section>
-
   <div class="caps">
-    <div class="state" id="state">Idle</div>
+    <div class="state" id="state"><span class="blip"></span><span id="stateT">Idle</span></div>
     <div class="said" id="said"></div>
     <div class="reply" id="reply"></div>
   </div>
 
-  <div class="phone" id="phone"><div class="k"><span>From your phone</span><span>silent</span></div><div class="q" id="pq"></div><div class="a" id="pa"></div></div>
+  <div class="panel phone" id="phone"><div class="k"><span>From your phone</span><span>silent</span></div><div class="q" id="pq"></div><div class="a" id="pa"></div></div>
   <div class="conn" id="conn" hidden>Reconnecting to Sterling…</div>
   <form class="ask" id="ask" hidden autocomplete="off"><input id="askIn" aria-label="Ask Sterling" placeholder="Ask Sterling" spellcheck="false"><span>Enter to send · Esc to close</span></form>
-  <div class="ver" id="ver"></div>
 </div></div>
 <script type="module" src="/s/wall/wall.js"></script>
 </body>

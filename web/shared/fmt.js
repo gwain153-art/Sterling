@@ -44,3 +44,21 @@ export function statusText(link, s) {
   if (!s.room.online) return "Home Assistant offline";
   return "Room online";
 }
+
+// HUD meters: how full a device's bar is (0..1), or null when there's nothing to show.
+// Lights: brightness while on. Speakers: volume. Heating: the room temperature on a 10-30° scale.
+export function devLevel(d) {
+  if (d.kind === "light") return d.on ? Math.max(0, Math.min(1, (d.brightness || 0) / 100)) : 0;
+  if (d.kind === "media") return d.volume == null ? null : Math.max(0, Math.min(1, d.volume / 100));
+  if (d.kind === "heating") return d.current == null ? null : Math.max(0, Math.min(1, (d.current - 10) / 20));
+  return null;
+}
+// The light's colour right now, as CSS, for a small swatch (null when off or unknown).
+export function devColour(d) {
+  if (d.kind !== "light" || !d.on) return null;
+  if (d.rgb && d.rgb.length === 3) return `rgb(${d.rgb.map((x) => Math.round(x)).join(",")})`;
+  if (d.kelvin) return d.kelvin < 3500 ? "#ffd29a" : d.kelvin < 5000 ? "#fff1dc" : "#eaf4ff";
+  return null;
+}
+// The label above a meter.
+export const devMeterLabel = (d) => (d.kind === "light" ? "Brightness" : d.kind === "media" ? "Volume" : d.kind === "heating" ? "Room" : "");

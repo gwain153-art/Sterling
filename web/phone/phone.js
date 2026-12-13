@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons, statusText} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, volButtons, statusText, devLevel, devColour, devMeterLabel} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -13,7 +13,7 @@ try { isPrivate = localStorage.getItem(PRIV_KEY) === "1"; } catch { /* ignore */
 
 // ---------- orb ----------
 const orb = mountOrb($("cv"), $("orb"), {
-  labelsEl: $("labels"), labelPad: 44, labelBase: 0.4,
+  zoom: 1.16, labelsEl: $("labels"), labelPad: 44, labelBase: 0.4,
   onAlertEnd: () => { alertOn = false; document.querySelectorAll(".tile.red").forEach((t) => t.classList.remove("red")); setState(mode); },
 });
 
@@ -123,13 +123,16 @@ $("tiles").addEventListener("click", (e) => {
 
 function renderTiles(s) {
   const r = s.room;
-  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d), vol: volButtons(d)}));
+  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d), vol: volButtons(d),
+    lvl: devLevel(d), sw: devColour(d), ml: devMeterLabel(d)}));
   if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
   const box = $("tiles");
   box.hidden = !tiles.length;
   box.className = `tiles n${Math.min(tiles.length, 9)}${tiles.length % 2 ? " odd" : ""}`;
   const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
-  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : 'data-cal="1"'}><small>${esc(t.k)}</small>${t.vol || ""}<strong>${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}</button>`).join("");
+  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : 'data-cal="1"'}><small>${esc(t.k)}</small>${t.vol || ""}`
+    + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw};color:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
+    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}</button>`).join("");
 }
 
 function renderSugg(s) {

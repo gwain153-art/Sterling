@@ -134,6 +134,7 @@ class Hub:
                                        self.upgrades.list() if self.upgrades else [], self.brain.available,
                                        ideas=len(self.ideas.list())),
             "version": self.version,
+            "area": self.s.area.replace("_", " "),
         }
 
     def nodes(self) -> dict:

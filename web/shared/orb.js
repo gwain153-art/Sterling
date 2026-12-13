@@ -1,5 +1,6 @@
-// Sterling's node-network orb. Memory nodes in the core, tools on the middle shell,
-// devices on the outer shell. setMode / lightRoute / alert drive what lights up.
+// Sterling's core: a node network (memory nodes inside, tools on the middle shell, devices outside)
+// held in a holographic HUD: rotating tick rings, arc segments, a voice ring that moves while Sterling
+// listens or speaks, and a glowing centre. setMode / lightRoute / alert drive what lights up.
 // Tools and devices come from Sterling's state (state.nodes): only what is really connected is drawn.
 // When that set changes, the orb is rebuilt.
 import * as THREE from "three";
@@ -49,6 +50,7 @@ export function mountOrb(canvas, box, opts = {}) {
 export function createOrb(o){
 const {canvas}=o;
 let width=o.width,height=o.height;
+const TINT=o.tint||[.42,.86,1];   // ice blue; alerts blend to red
 const TOOLS=[...new Set(["Claude",...(o.tools||[])])];
 const DEVS=(o.devices||[]).filter(d=>!TOOLS.includes(d.name)).map(d=>[d.kind,d.name]);
 let seed=11;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
@@ -93,7 +95,35 @@ let composer=null,bloom=null;
 if(EffectComposer&&!o.noBloom){composer=new EffectComposer(renderer);composer.addPass(new RenderPass(scene,cam));
   bloom=new UnrealBloomPass(new THREE.Vector2(width,height),.85,.55,.05);composer.addPass(bloom)}
 
-function resize(w,h){width=w;height=h;renderer.setSize(w,h,false);cam.aspect=w/h;cam.position.set(0,0,1.95/(Math.tan(cam.fov*Math.PI/360)*Math.min(1,w/h))*(o.zoom||1));cam.lookAt(0,0,0);cam.updateProjectionMatrix();if(composer){composer.setSize(w,h)}}
+// ---------- the HUD around the network ----------
+const hud=new THREE.Group();hud.rotation.x=-.18;scene.add(hud);
+const hudMats=[];
+const lineMat=(op)=>{const m=new THREE.LineBasicMaterial({color:new THREE.Color(...TINT),transparent:true,opacity:op,blending:THREE.AdditiveBlending,depthWrite:false});m.userData.base=op;hudMats.push(m);return m};
+const arcPts=(r,a0,a1,n)=>{const p=[];for(let k=0;k<=n;k++){const a=a0+(a1-a0)*k/n;p.push(new THREE.Vector3(Math.cos(a)*r,Math.sin(a)*r,0))}return p};
+const ringLine=(r,op)=>new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(arcPts(r,0,Math.PI*2,160).slice(0,-1)),lineMat(op));
+const arcs=(r,list,op)=>{const g=new THREE.Group();list.forEach(([a0,a1])=>g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(arcPts(r,a0*Math.PI/180,a1*Math.PI/180,48)),lineMat(op))));return g};
+function ticks(r,count,len,longEvery,op){const v=[];for(let k=0;k<count;k++){const a=k/count*Math.PI*2,l=k%longEvery===0?len*2.4:len;
+  v.push(Math.cos(a)*r,Math.sin(a)*r,0,Math.cos(a)*(r+l),Math.sin(a)*(r+l),0)}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));return new THREE.LineSegments(g,lineMat(op))}
+const rings=[
+  {o:ticks(1.9,144,.022,6,.55),sp:.05},
+  {o:ringLine(1.88,.22),sp:0},
+  {o:arcs(2.02,[[10,70],[100,160],[190,250],[280,340]],.45),sp:-.09},
+  {o:arcs(1.8,[[-30,95],[150,275]],.35),sp:.22},
+  {o:ticks(2.1,36,.03,9,.3),sp:-.03},
+  {o:arcs(2.16,[[60,120],[240,300]],.6),sp:.14},
+];
+rings.forEach(x=>hud.add(x.o));
+// the voice ring: a waveform circle that breathes while listening and moves with speech
+const VR=200,vrPos=new Float32Array(VR*3),vrGeo=new THREE.BufferGeometry();vrGeo.setAttribute('position',new THREE.BufferAttribute(vrPos,3));
+const vrMat=lineMat(.7);hud.add(new THREE.LineLoop(vrGeo,vrMat));
+// the glowing centre
+const glowTex=(()=>{const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');const gr=g.createRadialGradient(64,64,0,64,64,64);
+  gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(.18,'rgba(170,235,255,.65)');gr.addColorStop(.5,'rgba(60,170,230,.14)');gr.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=gr;g.fillRect(0,0,128,128);return new THREE.CanvasTexture(c)})();
+const glow=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,opacity:.55}));glow.scale.set(1.1,1.1,1);scene.add(glow);
+let energy=0;   // how lively the HUD is: rises with listening, thinking and speaking
+
+function resize(w,h){width=w;height=h;renderer.setSize(w,h,false);cam.aspect=w/h;cam.position.set(0,0,2.25/(Math.tan(cam.fov*Math.PI/360)*Math.min(1,w/h))*(o.zoom||1));cam.lookAt(0,0,0);cam.updateProjectionMatrix();if(composer){composer.setSize(w,h)}}
 resize(width,height);
 
 let mode='idle',alertT=-1,alertD=null,alertNode=-1,tw=0,spin=0;const pulses=[];
@@ -104,7 +134,7 @@ function lightRoute(labels,cb){const c=idx('Claude');const entry=nearest(c,8,n=>
 function alert(label){alertNode=idx(label);if(alertNode<0)return;alertD=new Array(N).fill(99);alertD[alertNode]=0;const q=[alertNode];
   while(q.length){const c=q.shift();for(const n of adj[c])if(alertD[n]===99){alertD[n]=alertD[c]+1;q.push(n)}}alertT=0;
   for(const n of adj[alertNode])pulse(alertNode,n,true,1.4)}
-const base={mem:.13,tool:.3,dev:.26};
+const base={mem:.16,tool:.36,dev:.3};
 const wp=new THREE.Vector3();let last=performance.now(),el=0,running=true;
 function frame(now){if(!running)return;
   const dt=Math.min((now-last)/1000,.05);last=now;el+=dt;
@@ -118,18 +148,32 @@ function frame(now){if(!running)return;
     if(mode==='listening'){wp.copy(n.p).applyMatrix4(group.matrixWorld);if(wp.z>0)b+=(.3+.3*Math.sin(el*9+wp.y*5))*wp.z/1.6}
     if(mode==='speaking')b+=.22*(.5+.5*Math.sin(el*10+i*.7))*(n.kind==='mem'?1:.4);
     let r=0;if(alertT>=0)r=Math.max(0,Math.min(1,alertT*2-alertD[i]))*Math.min(1,(8-alertT)/1.5);
-    b=Math.min(b,1.3);col[i*3]=b*(1-r)+r;col[i*3+1]=b*(1-r)+r*.23;col[i*3+2]=b*(1-r)+r*.19}
+    b=Math.min(b,1.3);const w=Math.min(1,n.act*.8);  // lit nodes run white-hot, resting ones ice blue
+    col[i*3]=b*(TINT[0]*(1-w)+w)*(1-r)+r;col[i*3+1]=b*(TINT[1]*(1-w)+w)*(1-r)+r*.23;col[i*3+2]=b*(TINT[2]*(1-w)+w)*(1-r)+r*.19}
   for(let e=0;e<edges.length;e++){const[a,b]=edges[e];for(let k=0;k<2;k++){const n=k?b:a;lc[e*6+k*3]=col[n*3]*.3;lc[e*6+k*3+1]=col[n*3+1]*.3;lc[e*6+k*3+2]=col[n*3+2]*.3}}
   for(let k=0;k<PUL;k++){const i=N+k,p=pulses[k];
     if(p){p.t+=dt*p.sp;const A=nodes[p.a].p,B=nodes[p.b].p,t=Math.min(p.t,1);pos[i*3]=A.x+(B.x-A.x)*t;pos[i*3+1]=A.y+(B.y-A.y)*t;pos[i*3+2]=A.z+(B.z-A.z)*t;
-      col[i*3]=1;col[i*3+1]=p.red?.25:1;col[i*3+2]=p.red?.2:1;siz[i]=10}else{col[i*3]=col[i*3+1]=col[i*3+2]=0;siz[i]=0}}
+      col[i*3]=p.red?1:.75;col[i*3+1]=p.red?.25:.97;col[i*3+2]=p.red?.2:1;siz[i]=10}else{col[i*3]=col[i*3+1]=col[i*3+2]=0;siz[i]=0}}
   for(let k=pulses.length-1;k>=0;k--)if(pulses[k].t>=1){nodes[pulses[k].b].act=pulses[k].red?.6:1;pulses.splice(k,1)}
   pg.attributes.position.needsUpdate=pg.attributes.aColor.needsUpdate=pg.attributes.aSize.needsUpdate=true;lg.attributes.color.needsUpdate=true;
+  const want=mode==='idle'?0:mode==='listening'?.7:mode==='thinking'?.85:1;energy+=(want-energy)*Math.min(1,dt*3);
+  const red=alertT>=0?Math.max(0,Math.min(1,alertT*2))*Math.min(1,(8-alertT)/1.5):0;
+  const fast=mode==='thinking'?5:1+energy;
+  if(!o.reduce)rings.forEach(x=>{x.o.rotation.z+=x.sp*dt*fast});
+  hudMats.forEach(m=>{m.opacity=m.userData.base*(.7+.5*energy);m.color.setRGB(TINT[0]*(1-red)+red,TINT[1]*(1-red)+red*.23,TINT[2]*(1-red)+red*.19)});
+  for(let k=0;k<VR;k++){const a=k/VR*Math.PI*2;let amp=0;
+    if(mode==='speaking')amp=.05*(Math.sin(a*6+el*9)*.5+Math.sin(a*11-el*13)*.3+Math.sin(a*3+el*5)*.4)*(.6+.4*Math.sin(el*7));
+    else if(mode==='listening')amp=.018*Math.sin(a*8+el*4)+.012*Math.sin(el*3);
+    else if(mode==='thinking')amp=.012*Math.sin(a*24-el*14);
+    const r=1.7+amp;vrPos[k*3]=Math.cos(a)*r;vrPos[k*3+1]=Math.sin(a)*r;vrPos[k*3+2]=0}
+  vrGeo.attributes.position.needsUpdate=true;
+  const g=1+.12*energy*Math.sin(el*(mode==='speaking'?11:3))+(mode==='thinking'?.08*Math.sin(el*20):0);glow.scale.set(1.1*g,1.1*g,1);
+  glow.material.opacity=.45+.35*energy;glow.material.color.setRGB(1,1-red*.75,1-red*.8);
   if(composer)composer.render();else renderer.render(scene,cam);
   if(o.onFrame){const out=[];nodes.forEach((n,i)=>{if(!n.label)return;wp.copy(n.p).applyMatrix4(group.matrixWorld);const z=wp.z;wp.project(cam);
     out.push({label:n.label,x:(wp.x+1)/2*width,y:(1-wp.y)/2*height,front:z>-.2,act:n.act,red:alertT>=0&&alertD[i]<1})});o.onFrame(out)}
   requestAnimationFrame(frame)}
 requestAnimationFrame(frame);
-function dispose(){running=false;pg.dispose();lg.dispose();pm.dispose();if(composer&&composer.dispose)composer.dispose();renderer.dispose();renderer.forceContextLoss()}
+function dispose(){running=false;pg.dispose();lg.dispose();pm.dispose();vrGeo.dispose();glowTex.dispose();hud.traverse(x=>x.geometry&&x.geometry.dispose());hudMats.forEach(m=>m.dispose());if(composer&&composer.dispose)composer.dispose();renderer.dispose();renderer.forceContextLoss()}
 return{dispose,setMode:m=>{mode=m},get mode(){return mode},lightRoute,alert,resize,firePathTo:l=>{if(idx(l)>=0)firePath(route(idx('Claude'),idx(l)))},stop:()=>{running=false}}
 }
