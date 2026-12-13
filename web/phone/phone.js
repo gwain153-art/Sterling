@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -88,15 +88,6 @@ function send(text) {
   link.send({t: "say", text, private: isPrivate});
 }
 $("bar").addEventListener("submit", (e) => { e.preventDefault(); send($("inp").value); $("inp").value = ""; });
-$("sugg").addEventListener("click", (e) => {
-  const b = e.target.closest("button[data-i]");
-  const c = b && state?.suggestions?.[+b.dataset.i];
-  if (!c) return;
-  if (c.say) send(c.say);
-  else if (c.device) link.send({t: "device", ...c.device});
-  else if (c.open === "inbox") $("inbox").classList.add("open");
-  else if ("fill" in c) { view("chat"); $("inp").value = c.fill; setTimeout(() => { $("inp").focus(); $("inp").setSelectionRange(c.fill.length, c.fill.length); }, 60); }
-});
 
 // ---------- private mode ----------
 function renderPrivate() {
@@ -119,28 +110,25 @@ $("tiles").addEventListener("click", (e) => {
   if (!t || !state) return;
   if (t.dataset.id) {
     const d = state.room.devices.find((x) => x.id === t.dataset.id);
-    if (d) link.send({t: "device", ...tapAction(d, e.target)});
+    if (d) link.send({t: "device", ...tapAction(d)});
   } else if (t.dataset.cal) { view("chat"); send("what's next"); }
 });
 
 function renderTiles(s) {
   const r = s.room;
-  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d), vol: volButtons(d),
+  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d),
     lvl: devLevel(d), sw: devColour(d), ml: devMeterLabel(d)}));
   if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
   const box = $("tiles");
   box.hidden = !tiles.length;
   box.className = `tiles n${Math.min(tiles.length, 9)}${tiles.length % 2 ? " odd" : ""}`;
   const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
-  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : 'data-cal="1"'}><small>${esc(t.k)}</small>${t.vol || ""}`
+  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : 'data-cal="1"'}><small>${esc(t.k)}</small>`
     + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw};color:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
     + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}</button>`).join("");
 }
 
 function renderSugg(s) {
-  const list = s.suggestions || [];
-  $("sugg").innerHTML = list.map((c, i) => `<button data-i="${i}">${esc(c.label)}</button>`).join("");
-  $("sugg").hidden = !list.length;
 }
 
 let loadedVersion = null, reloading = false;

@@ -420,7 +420,8 @@ class Actions:
         d = next((x for x in self.room.of("media") if x.playing and not target), devs[0])
         r = await self._do([self.home.set_volume(d.id, percent)], [HA, d.name], f"{d.name} volume {percent}%.")
         if r.ok:
-            self.last_music[d.id] = ("volume_up", time.time())
+            self.last_music[d.id] = (f"volume {percent}%", time.time())
+            d.volume = percent  # shown straight away; Home Assistant reports it a few seconds later
         return r
 
     async def seek(self, seconds: float, target: str | None = None) -> Result:

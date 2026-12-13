@@ -6,7 +6,6 @@ from sterling.home import FakeHome, Device
 from sterling.memory import Memory
 from sterling.hub import Hub, Client
 from sterling.ideas import COUNT, FRESH_FOR
-from sterling.suggest import suggestions
 from sterling.upgrades import Upgrades
 from helpers import settings, FakeWS
 
@@ -157,14 +156,6 @@ async def test_ideas_are_not_thought_up_by_themselves_when_switched_off(tmp_path
     assert phone.ws.of("state")[0]["ideas_busy"] is False and hub.brain.client.calls == []
 
 
-def test_ideas_chip_only_without_approvals():
-    room = NS(online=False, calendar=False, of=lambda k: [])
-    import datetime as dt
-    now = dt.datetime(2026, 12, 11, 10)
-    labels = [c["label"] for c in suggestions(room, now, [], [], [], True, ideas=2)]
-    assert "2 upgrade ideas" in labels
-    labels = [c["label"] for c in suggestions(room, now, [], [{"id": 1, "title": "x"}], [], True, ideas=2)]
-    assert "2 upgrade ideas" not in labels
 
 
 def test_ideas_for_canned_answers_are_thrown_away():

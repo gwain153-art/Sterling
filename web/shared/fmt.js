@@ -28,14 +28,8 @@ export const devOn = (d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.
 // What a tap on a tile does (the same on the phone and the wall).
 export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" : "toggle"});
 // Speaker tiles get a small volume pair. Spans, because the tile itself is already a button.
-export const volButtons = (d) => (d.kind === "media"
-  ? `<span class="vol"><span role="button" data-vol="volume_down" aria-label="Volume down">−</span><span role="button" data-vol="volume_up" aria-label="Volume up">+</span></span>`
-  : "");
-// What a tap does, including a tap on the volume pair.
-export const tapAction = (d, target) => {
-  const v = target.closest("[data-vol]");
-  return v ? {id: d.id, action: v.dataset.vol} : devAction(d);
-};
+// What a tap on a tile does.
+export const tapAction = (d) => devAction(d);
 
 export function statusText(link, s) {
   if (link === "offline" || link === "connecting") return "Reconnecting…";
@@ -64,23 +58,77 @@ export function devColour(d) {
 export const devMeterLabel = (d) => (d.kind === "light" ? "Brightness" : d.kind === "media" ? "Volume" : d.kind === "heating" ? "Room" : "");
 
 // The two volume sliders (the same on the phone and the wall): the music on the Soundbar, and Sterling's own
-// voice. Each row is [data-which] with an <input type=range> and a <b> for the number. A slider being dragged
-// isn't moved by an update; it's sent once, when let go.
+// voice. Each row is [data-which] holding a .slider and a <b> for the number. Drag or tap anywhere on the bar;
+// the value is sent once, when let go. Updates never move a slider being dragged, and for a few seconds after
+// a change the slider keeps George's value, so it doesn't jump back while the speaker catches up.
+const HOLD_MS = 8000;
+function showVol(row, v) {
+  v = Math.round(Math.max(0, Math.min(100, v)));
+  const sl = row.querySelector(".slider");
+  sl.style.setProperty("--v", v);
+  sl.setAttribute("aria-valuenow", v);
+  row.querySelector("b").textContent = `${v}%`;
+  return v;
+}
 export function renderVolume(box, s) {
   const v = s.volume || {}, d = s.room.devices.find((x) => x.id === v.music);
   const vals = {music: d && d.volume != null ? d.volume : null, voice: v.voice ?? null};
   box.querySelectorAll("[data-which]").forEach((row) => {
-    const val = vals[row.dataset.which], inp = row.querySelector("input");
+    const val = vals[row.dataset.which];
     row.hidden = val == null;
-    if (val != null && !inp.matches(":active")) { inp.value = val; row.querySelector("b").textContent = `${Math.round(val)}%`; }
+    if (val == null || row.querySelector(".slider.drag")) return;
+    const held = Number(row.dataset.held || 0), mine = Number(row.dataset.mine);
+    if (held > Date.now() && Math.abs(val - mine) > 1) return;  // the speaker hasn't caught up yet
+    row.dataset.held = 0;
+    row.classList.remove("held");
+    showVol(row, val);
   });
   box.hidden = [...box.querySelectorAll("[data-which]")].every((r) => r.hidden);
 }
 export function bindVolume(box, send) {
-  box.addEventListener("input", (e) => { const r = e.target.closest("[data-which]"); if (r) r.querySelector("b").textContent = `${e.target.value}%`; });
-  box.addEventListener("change", (e) => {
-    const r = e.target.closest("[data-which]");
-    if (r) send({t: "volume", which: r.dataset.which, percent: Number(e.target.value)});
+  const commit = (row, v) => {
+    row.dataset.mine = v;
+    row.dataset.held = Date.now() + HOLD_MS;
+    row.classList.add("held");
+    send({t: "volume", which: row.dataset.which, percent: v});
+  };
+  const at = (sl, e) => {
+    const r = sl.getBoundingClientRect();
+    return ((e.clientX - r.left) / r.width) * 100;
+  };
+  box.addEventListener("pointerdown", (e) => {
+    const sl = e.target.closest(".slider");
+    if (!sl) return;
+    e.preventDefault();
+    const row = sl.closest("[data-which]");
+    try { sl.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks */ }
+    sl.classList.add("drag");
+    let v = showVol(row, at(sl, e));
+    const move = (ev) => { v = showVol(row, at(sl, ev)); };
+    const up = () => {
+      sl.classList.remove("drag");
+      sl.removeEventListener("pointermove", move);
+      sl.removeEventListener("pointerup", up);
+      sl.removeEventListener("pointercancel", up);
+      commit(row, v);
+    };
+    sl.addEventListener("pointermove", move);
+    sl.addEventListener("pointerup", up);
+    sl.addEventListener("pointercancel", up);
+  });
+  let keyTimer;
+  box.addEventListener("keydown", (e) => {
+    const sl = e.target.closest(".slider");
+    const step = {ArrowRight: 5, ArrowUp: 5, ArrowLeft: -5, ArrowDown: -5}[e.key];
+    if (!sl || !step) return;
+    e.preventDefault();
+    e.stopPropagation();  // the wall opens its ask box on other keys
+    const row = sl.closest("[data-which]");
+    const v = showVol(row, Number(sl.getAttribute("aria-valuenow") || 0) + step);
+    row.dataset.mine = v;
+    row.dataset.held = Date.now() + HOLD_MS;
+    clearTimeout(keyTimer);
+    keyTimer = setTimeout(() => commit(row, v), 400);
   });
 }
 

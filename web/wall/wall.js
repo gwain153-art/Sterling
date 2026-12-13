@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, volButtons, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -103,7 +103,7 @@ function renderDevices(r) {
   box.innerHTML = r.devices.map((d) => {
     const sub = devSub(d), lvl = devLevel(d), sw = devColour(d);
     const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
-    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}">${volButtons(d)}<div class="k">${esc(d.name)}</div>`
+    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div>`
       + `<div class="row1"><div class="v">${esc(devText(d))}</div>${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
       + `${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${meter}</button>`;
   }).join("");
@@ -194,7 +194,7 @@ link.on("state", render)
 $("devs").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
-  if (d) link.send({t: "device", ...tapAction(d, e.target)});
+  if (d) link.send({t: "device", ...tapAction(d)});
 });
 $("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted
 bindVolume($("w-vol"), (m) => link.send(m));  // music on the Soundbar, and Sterling's own voice

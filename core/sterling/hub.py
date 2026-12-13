@@ -27,7 +27,6 @@ from .memorypass import MemoryPass
 from .recall import Embedder, Recall
 from .privacy import looks_secret
 from .proactive import Proactive
-from .suggest import suggestions
 from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
@@ -140,9 +139,6 @@ class Hub:
             "ideas": self.ideas.list(),
             "ideas_on": self.ideas.available,
             "ideas_busy": self.ideas.busy,
-            "suggestions": suggestions(self.home.room, dt.datetime.now(), self.mem.reminders(), self.mem.approvals(),
-                                       self.upgrades.list() if self.upgrades else [], self.brain.available,
-                                       ideas=len(self.ideas.list())),
             "version": self.version,
             "area": self.s.area.replace("_", " "),
             "jabra": {"on": self.voice_on(), "muted": self.actions.jabra_muted()},

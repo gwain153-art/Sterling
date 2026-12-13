@@ -82,9 +82,17 @@ body.pointer .tile{cursor:pointer}
 .up.bad{border-left-color:var(--red)}.up.bad small i{color:var(--red)}
 .up.done small i{color:var(--ink)}
 .vrow{display:flex;align-items:center;gap:14px;font:400 13px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--mute);margin-top:6px}
+.vrow span{width:64px}.vrow b{font-weight:500;color:var(--ink);min-width:50px;text-align:right}
+/* volume sliders: a segmented bar like the meters; drag or tap anywhere on it (see bindVolume in fmt.js) */
 .vrow[hidden]{display:none}
-.vrow span{width:64px}.vrow b{font-weight:500;color:var(--ink);min-width:46px;text-align:right}
-.vrow input{flex:1;height:36px;accent-color:var(--ice);cursor:pointer}
+.slider{--v:0;flex:1;position:relative;height:48px;cursor:pointer;touch-action:none;outline:none}
+.slider::before{content:"";position:absolute;left:0;right:0;top:50%;height:14px;transform:translateY(-50%);background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 6px,transparent 6px 8px)}
+.slider .fill{position:absolute;left:0;top:50%;height:14px;transform:translateY(-50%);width:calc(var(--v) * 1%);background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 12px rgba(111,227,255,.45)}
+.slider .knob{position:absolute;top:50%;left:calc(var(--v) * 1%);width:4px;height:30px;transform:translate(-50%,-50%);background:#fff;box-shadow:0 0 10px var(--ice),0 0 2px #fff}
+.slider.drag .fill,.slider.drag .knob{transition:none}
+.slider:not(.drag) .fill{transition:width .25s}.slider:not(.drag) .knob{transition:left .25s}
+.slider:focus-visible::before{outline:1px solid var(--ice2);outline-offset:6px}
+.vrow.held b{color:var(--ice)}
 .rem{font-size:23px;line-height:1.2;padding-left:14px;border-left:2px solid var(--ice2)}
 .rem small{display:block;font:400 13px var(--mono);color:var(--mute);margin-top:3px;letter-spacing:.06em}
 .rems .none{font:400 14px var(--mono);color:#3f5961;letter-spacing:.16em}
@@ -108,9 +116,7 @@ body.pointer .tile:hover,.tile:focus-visible{background:rgba(111,227,255,.12)}
 .meter .track{flex:1;height:6px;background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 6px,transparent 6px 8px)}
 .meter .fill{height:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 10px rgba(111,227,255,.5);transition:width .6s}
 .meter b{font-weight:500;color:var(--ink);min-width:38px;text-align:right}
-.tile .vol{position:absolute;right:14px;top:10px;display:inline-flex;gap:6px}
-.tile .vol span{width:30px;height:30px;line-height:28px;text-align:center;border:1px solid var(--ice2);color:var(--ice);font:400 18px var(--mono)}
-body.pointer .tile .vol span:hover{background:rgba(111,227,255,.2)}
+
 .right.n4,.right.n5{gap:16px}
 .right.n4 .v,.right.n5 .v{font-size:28px}
 .right.n6,.right.n7,.right.n8,.right.n9{gap:10px}

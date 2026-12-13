@@ -38,7 +38,7 @@ Each idea must be buildable as a code change alone. It must not need new hardwar
 software packages, changes to settings, Docker or deploy files, or anything that sends, buys or posts outside
 the house. Never suggest controlling a device that isn't listed as connected. Don't repeat or overlap anything
 under "Already done, proposed or turned down". Prefer small, useful changes over big ones.
-Never suggest fixed phrases, canned or hard-coded replies, keyword shortcuts or anything else that answers George
+Never suggest suggestion chips or buttons with ready-made phrases to tap (George took those out), fixed phrases, canned or hard-coded replies, keyword shortcuts or anything else that answers George
 without Claude thinking about it. That is deliberate: instant fixed commands are only for devices, and Claude
 handles every question and conversation. Good ideas give Claude a new ability (a tool), or improve the screens.
 Older replies from Sterling may come from earlier versions of it. When they disagree with "What Sterling can do
@@ -61,8 +61,8 @@ SCHEMA = {
 
 # What the app itself already offers (the screens, not the room). Room facts are added live in facts().
 APP = """Built into the app already:
-- Phone: a tile for each connected device (a tap does its main action, e.g. play/pause), suggestion chips that change
-  with what's connected and the time of day, chat with Sterling, and an inbox with approvals, reminders, these upgrade
+- Phone: a tile for each connected device (a tap does its main action, e.g. play/pause), music and voice volume
+  sliders, chat with Sterling, and an inbox with approvals, reminders, these upgrade
   ideas, every upgrade with its status and summary, and a night-mode switch.
 - Wall screen: the same device tiles (clickable), a text box that opens when you type and gets a spoken reply,
   night dimming that wakes for 60 seconds on any input, captions for reminders and finished upgrades.

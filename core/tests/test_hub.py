@@ -412,3 +412,19 @@ async def test_tile_buttons_are_never_spoken():
     assert wall.ws.of("music")[-1]["text"] == "Volume down on Soundbar"  # the wall still shows it
     await hub.say(wall, "lights off")  # typed or spoken requests are still answered aloud
     assert voice.ws.of("speak")
+
+
+@pytest.mark.asyncio
+async def test_music_slider_shows_new_volume_at_once():
+    """The slider mustn't jump back: the state sent after a volume change already carries the new level."""
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("media.sb", "media", "Soundbar", playing=False, volume=66)]
+    async def slow_ha(entity, percent):  # Home Assistant takes the call but reports the new level later
+        hub.home.calls.append(("set_volume", entity, percent))
+    hub.home.set_volume = slow_ha
+    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    await hub.handle(wall, {"t": "volume", "which": "music", "percent": 40})
+    assert ("set_volume", "media.sb", 40) in hub.home.calls
+    sb = [d for d in wall.ws.of("state")[-1]["room"]["devices"] if d["id"] == "media.sb"][0]
+    assert sb["volume"] == 40 and wall.ws.of("msg")[-1]["speak"] is False

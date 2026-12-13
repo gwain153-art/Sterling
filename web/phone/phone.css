@@ -57,10 +57,6 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .sw{width:11px;height:11px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor}
 .meter{display:block;height:5px;margin-top:4px;background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 5px,transparent 5px 7px)}
 .meter .fill{display:block;height:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 5px,transparent 5px 7px);box-shadow:0 0 8px rgba(111,227,255,.5);transition:width .6s}
-.tile .vol{position:absolute;top:6px;right:6px;display:flex;gap:4px}
-.tile .vol span{width:30px;height:30px;border:1px solid var(--ice2);display:grid;place-items:center;font:400 16px var(--mono);color:var(--ice)}
-.tile .vol span:active{background:rgba(111,227,255,.25)}
-.tile:has(.vol) small{padding-right:68px}
 .tile.red{border-color:rgba(255,59,48,.6)}.tile.red::before,.tile.red::after{border-color:var(--red)}
 .tile.red strong,.tile.red small{color:var(--red)}
 @media (max-height:660px){.tile{min-height:64px;padding:8px 12px}.tile strong{font-size:18px}.tile em{display:none}}
@@ -76,10 +72,6 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .chip.fast{color:var(--ice);border-color:var(--ice2)}
 .typing{align-self:flex-start;color:var(--ice);font:400 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;padding:4px 2px}
 .empty-chat{margin:auto;color:var(--mute);font:400 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;text-align:center}
-.sugg{flex:none;display:flex;gap:8px;overflow-x:auto;padding:4px 16px 8px;scrollbar-width:none}
-.sugg::-webkit-scrollbar{display:none}
-.sugg button{flex:none;font:500 14px var(--disp);letter-spacing:.03em;border:1px solid var(--dim);padding:7px 12px;color:var(--ink);min-height:36px;background:rgba(111,227,255,.04)}
-.sugg button:active{background:rgba(111,227,255,.16)}
 
 /* bottom bar */
 .bar{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px calc(10px + var(--sb));border-top:1px solid var(--line)}
@@ -129,10 +121,20 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .st-failed,.st-rolled_back,.st-blocked{color:var(--red)!important}
 .st-done{color:var(--ice)!important}
 .ver{font:400 10px var(--mono);letter-spacing:.1em;color:#3f5961;text-align:center;margin:12px 0 0}
-.vrow{display:flex;align-items:center;gap:12px;font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);min-height:44px}
+.vol{flex:none;padding:0 18px 4px}
+.app.chatv .vol{display:none}
+.vrow{display:flex;align-items:center;gap:12px;font:500 11px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--mute)}
+.vrow span{width:52px}.vrow b{font:500 12px var(--mono);color:var(--ink);min-width:40px;text-align:right}
+/* volume sliders: a segmented bar like the meters; drag or tap anywhere on it (see bindVolume in fmt.js) */
 .vrow[hidden]{display:none}
-.vrow span{width:56px}.vrow b{font-weight:500;color:var(--ink);min-width:42px;text-align:right}
-.vrow input{flex:1;height:36px;accent-color:var(--ice)}
+.slider{--v:0;flex:1;position:relative;height:40px;cursor:pointer;touch-action:none;outline:none}
+.slider::before{content:"";position:absolute;left:0;right:0;top:50%;height:10px;transform:translateY(-50%);background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 6px,transparent 6px 8px)}
+.slider .fill{position:absolute;left:0;top:50%;height:10px;transform:translateY(-50%);width:calc(var(--v) * 1%);background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 12px rgba(111,227,255,.45)}
+.slider .knob{position:absolute;top:50%;left:calc(var(--v) * 1%);width:4px;height:24px;transform:translate(-50%,-50%);background:#fff;box-shadow:0 0 10px var(--ice),0 0 2px #fff}
+.slider.drag .fill,.slider.drag .knob{transition:none}
+.slider:not(.drag) .fill{transition:width .25s}.slider:not(.drag) .knob{transition:left .25s}
+.slider:focus-visible::before{outline:1px solid var(--ice2);outline-offset:6px}
+.vrow.held b{color:var(--ice)}
 .seg{display:flex;border:1px solid var(--dim);padding:3px}
 .seg button{flex:1;height:40px;font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
 .seg button[aria-pressed=true]{background:rgba(111,227,255,.16);color:var(--ice)}
