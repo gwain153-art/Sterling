@@ -59,3 +59,14 @@ def test_wall_on_the_box_gets_in_over_ipv4_mapped_ipv6():
         assert ws.receive_json() == {"t": "auth", "ok": True}
     with TestClient(app, client=("::ffff:192.168.1.20", 50000)).websocket_connect("/ws?device=wall") as ws:
         assert ws.receive_json() == {"t": "auth", "ok": False}
+
+def test_dual_stack_socket_takes_ipv4_and_ipv6():
+    import socket
+    from sterling.serve import dual_stack_socket
+    s = dual_stack_socket(0)
+    s.listen()
+    port = s.getsockname()[1]
+    for addr in ("127.0.0.1", "::1"):
+        c = socket.create_connection((addr, port), timeout=2)
+        conn, _ = s.accept(); conn.close(); c.close()
+    s.close()

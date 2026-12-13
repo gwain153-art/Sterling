@@ -22,5 +22,5 @@ CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 FROM base AS runtime
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
-# "::" listens on IPv6 and IPv4 together: phones find the box as sterling.local, which can resolve to IPv6 only.
-CMD ["uvicorn", "sterling.main:get_app", "--factory", "--host", "::", "--port", "8000"]
+# One socket for IPv6 and IPv4: phones find the box as sterling.local, which can resolve to IPv6 only.
+CMD ["python", "-m", "sterling.serve"]
