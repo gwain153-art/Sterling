@@ -152,7 +152,9 @@ class Ring:
 class Speaker:
     """Plays 16-bit mono PCM through the speakerphone, or through `device` (an ALSA device name such as
     "soundbar", from /etc/asound.conf) when one is given. One sound at a time.
-    `volume` (0-1) is Sterling's own voice level: a gain on what it plays, so the music's volume never moves."""
+    `volume` (0-1) is Sterling's own voice level: a gain on what it plays, so the music's volume never moves.
+    Ears hear loudness on a log scale, so the gain is volume squared: 40% plays at 0.16 (-16 dB), 10% at
+    0.01 (-40 dB, properly quiet) and 1% at 0.0001, instead of a straight line where 1% was only -40 dB."""
 
     def __init__(self, card: str, device: str | None = None):
         self.card, self.device = card, device
@@ -162,7 +164,7 @@ class Speaker:
     def pcm_bytes(self, pcm: np.ndarray) -> bytes:
         """16-bit PCM at the voice volume."""
         x = pcm.astype(np.float32) / 32768 if pcm.dtype == np.int16 else pcm
-        return (np.clip(x * self.volume, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+        return (np.clip(x * self.volume ** 2, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
     def play(self, pcm: np.ndarray, rate: int) -> None:
         if self.device:

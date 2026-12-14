@@ -153,8 +153,12 @@ def test_voice_volume_turns_only_sterlings_speech_down():
     svc.on_message({"t": "voice_volume", "percent": 40})
     assert svc.speaker.volume == 0.4
     quiet = np.frombuffer(svc.speaker.pcm_bytes(loud), "<i2")
-    assert abs(int(quiet[0]) - round(int(full[0]) * 0.4)) <= 1
-    assert np.frombuffer(svc.speaker.pcm_bytes(np.full(2, 20000, np.int16)), "<i2")[0] in range(7990, 8010)
+    assert abs(int(quiet[0]) - round(int(full[0]) * 0.16)) <= 1       # 40% sounds like 40%: gain 0.4 squared
+    assert np.frombuffer(svc.speaker.pcm_bytes(np.full(2, 20000, np.int16)), "<i2")[0] in range(3190, 3210)
+    svc.on_message({"t": "voice_volume", "percent": 10})
+    assert abs(np.frombuffer(svc.speaker.pcm_bytes(loud), "<i2")[0] - round(int(full[0]) * 0.01)) <= 1
+    svc.on_message({"t": "voice_volume", "percent": 1})                # 1% is genuinely near-silent
+    assert abs(int(np.frombuffer(svc.speaker.pcm_bytes(loud), "<i2")[0])) <= 3
     svc.on_message({"t": "voice_volume", "percent": "nonsense"})
     svc.on_message({"t": "voice_volume", "percent": 250})
     assert svc.speaker.volume == 1.0
