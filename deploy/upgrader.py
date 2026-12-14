@@ -307,7 +307,9 @@ def run_claude(job: Job, wt: Path) -> str:
             elif t == "rate_limit_event":
                 info = m.get("rate_limit_info") or {}
                 job.log(f"rate limit info: {json.dumps(info)[:300]}")
-                if info.get("status") in ("rejected", "exceeded"):
+                # Past the plan limit but on usage credits (overage) is fine: Claude Code carries on and finishes.
+                on_credits = info.get("isUsingOverage") or info.get("overageStatus") == "allowed"
+                if info.get("status") in ("rejected", "exceeded") and not on_credits:
                     limited = f"usage limit ({info.get('rateLimitType', 'plan')})"
                     if info.get("resetsAt"):
                         job.d["retry_at"] = float(info["resetsAt"]) + 60
