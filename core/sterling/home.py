@@ -409,10 +409,10 @@ class HomeAssistant:
             d.target = temp
 
     async def music(self, entity: str, action: str) -> None:
-        services = {"play": "media_play", "pause": "media_pause", "next": "media_next_track", "previous": "media_previous_track",
-                    "volume_up": "volume_up", "volume_down": "volume_down"}
+        services = {"play": "media_play", "pause": "media_pause", "stop": "media_stop", "next": "media_next_track",
+                    "previous": "media_previous_track", "volume_up": "volume_up", "volume_down": "volume_down"}
         await self._call("media_player", services[action], {"entity_id": entity}, timeout=MUSIC_TIMEOUT)
-        if action in ("play", "pause") and (d := self.room.find(entity, "media")):
+        if action in ("play", "pause", "stop") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"
 
     async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False,
@@ -558,7 +558,7 @@ class FakeHome:
     async def music(self, entity: str, action: str) -> None:
         d = self._dev(entity, "media")
         self.calls.append(("music", entity, action))
-        if action in ("play", "pause"):
+        if action in ("play", "pause", "stop"):
             d.playing = action == "play"
         elif action == "next":
             d.track = "Next track"

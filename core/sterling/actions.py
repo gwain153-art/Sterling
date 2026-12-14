@@ -27,6 +27,8 @@ NONE_OF = {"light": "There's no light connected, so I can't do that.",
 # The "last command" label on a speaker tile. It's what Sterling sent, not what the speaker is doing
 # (HomePod status isn't read back), and it goes once the speaker has had no commands for an hour.
 MUSIC_IDLE = 3600
+SPOTIFY_SETTLE = 3      # seconds after stopping a stuck Spotify stream before playing again
+AUTO_MUSIC = (3, 600)   # watch_music restarts a stopped speaker at most this many times in this many seconds
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
@@ -96,9 +98,17 @@ def fmt_cal(e: dict) -> str:
     return f"{when}: {e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
 
 
+def spotify_busy(err: str) -> bool:
+    """Music Assistant refused because Spotify's one stream is still held (usually by a stuck earlier song)."""
+    return "simultaneous streams" in err or "concurrent source streams" in err
+
+
 def music_failure(err: str) -> str:
     """What to tell George when the music didn't do what he asked. Home Assistant itself was fine: the music side
     (Music Assistant, Spotify) is what fails, so say that rather than blaming Home Assistant."""
+    if spotify_busy(err):
+        return ("Spotify is stuck on an old stream (it allows one at a time) and stopping it didn't free it. "
+                "Restarting Music Assistant clears it.")
     if "Timeout" in err or "Connect" in err:
         return ("The music didn't respond in time. Spotify is usually stuck on an old stream (it allows one at a time); "
                 "restarting Music Assistant clears it.")
@@ -164,6 +174,9 @@ class Actions:
         self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
         self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
         self._was_playing: set[str] = set()   # speakers playing at the last background tick (watch_music)
+        self._auto_music: dict[str, list[float]] = {}   # entity -> times watch_music restarted it (see AUTO_MUSIC)
+        self._busy_until = 0.0                # Spotify still stuck after a stop: don't pile more requests on it till then
+        self._sleep = asyncio.sleep
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
         self.to_voice = None
@@ -341,6 +354,7 @@ class Actions:
         if r.ok:
             for d in devs:
                 self.last_music[d.id] = (action, time.time())
+                self._auto_music.pop(d.id, None)
         return r
 
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
@@ -371,17 +385,42 @@ class Actions:
             if mine:
                 media_id, kind = mine["uri"], "playlist"
                 msg = msg.replace(query, mine["name"], 1)
+        self._auto_music.pop(d.id, None)   # George asked: watch_music may help this speaker again
         if enqueue != "replace":
-            return await self._do([self.home.play_music(d.id, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
-        r = await self._do([self.home.play_music(d.id, media_id, kind, radio)], [HA, d.name], msg, music=True)
-        if not r.ok and radio:   # Music Assistant can be slow building the radio: once more, then the music alone
-            r = await self._do([self.home.play_music(d.id, media_id, kind, radio)], [HA, d.name], msg, music=True)
-            if not r.ok:
-                r = await self._do([self.home.play_music(d.id, media_id, kind)], [HA, d.name], msg, music=True)
+            return await self._do([self._play(d, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
+        r = await self._do([self._play(d, media_id, kind, radio)], [HA, d.name], msg, music=True)
+        if not r.ok and radio and not self._spotify_stuck():   # MA can be slow building the radio: once more, then the music alone
+            r = await self._do([self._play(d, media_id, kind, radio)], [HA, d.name], msg, music=True)
+            if not r.ok and not self._spotify_stuck():
+                r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
         if r.ok:
             self.last_music[d.id] = ("play", time.time())
             await self._keep_playing(d, "add", try_radio=not radio)   # radio already tried (worked, or slow twice)
         return r
+
+    def _spotify_stuck(self) -> bool:
+        return time.time() < self._busy_until
+
+    async def _play(self, d, query: str, kind: str | None = None, radio: bool = False, enqueue: str = "replace") -> None:
+        """play_media, freeing Spotify first if it is stuck. Spotify plays one stream at a time, and a song that stalls
+        can keep holding it: every new request then waits 15 s and fails. There is one speaker, so the stuck stream is
+        its own: stop it and try once more. If it is still stuck, say so for 30 s instead of queueing more requests."""
+        if self._spotify_stuck():
+            raise HomeError("Spotify has reached its limit of 1 simultaneous streams (still stuck)")
+        try:
+            await self.home.play_music(d.id, query, kind, radio, enqueue)
+            return
+        except HomeError as e:
+            if enqueue != "replace" or not spotify_busy(str(e)):
+                raise   # adding to the queue must not stop the song that's playing
+        try:
+            await self.home.music(d.id, "stop")
+            await self._sleep(SPOTIFY_SETTLE)
+            await self.home.play_music(d.id, query, kind, radio, enqueue)
+        except HomeError as e:
+            if spotify_busy(str(e)):
+                self._busy_until = time.time() + 30
+            raise
 
     async def _keep_playing(self, d, enqueue: str, try_radio: bool = True, q: dict | None = None) -> bool:
         """If nothing is queued after the current song, carry on with similar music: Music Assistant's radio from
@@ -398,9 +437,10 @@ class Actions:
         if not artist:
             return False
         for radio in ([True, True] if try_radio else []) + [False]:
+            if self._spotify_stuck():
+                return False   # more requests would only queue up behind the stuck stream
             try:
-                await (self.home.play_music(d.id, artist, "artist", radio, enqueue) if enqueue != "replace"
-                       else self.home.play_music(d.id, artist, "artist", radio))
+                await self._play(d, artist, "artist", radio, enqueue)
                 return True
             except HomeError:
                 continue
@@ -415,6 +455,15 @@ class Actions:
             (self._was_playing.add if d.playing else self._was_playing.discard)(d.id)
             if not (was and d.idle and d.search) or self.last_music.get(d.id, ("",))[0] == "pause":
                 continue
+            # A song that stalls also reads as stopped, and restarting into the same stall loops (each restart a fresh
+            # Spotify search, which gets Music Assistant rate-limited). So only a few restarts per AUTO_MUSIC window,
+            # till George plays something himself.
+            now = time.time()
+            recent = [t for t in self._auto_music.get(d.id, []) if now - t < AUTO_MUSIC[1]]
+            if len(recent) >= AUTO_MUSIC[0] or self._spotify_stuck():
+                self._auto_music[d.id] = recent
+                continue
+            self._auto_music[d.id] = recent + [now]
             try:
                 q = await self.home.music_queue(d.id)
             except HomeError:

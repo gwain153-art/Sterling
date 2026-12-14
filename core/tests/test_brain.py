@@ -410,3 +410,79 @@ async def test_his_own_playlist_comes_before_a_public_one():
     assert home.calls[-1][2:4] == ("Summer Hits", "playlist")
     await a.play_music("Mr Brightside", "track")              # songs don't look at playlists
     assert home.calls[-1][2] == "Mr Brightside"
+
+
+BUSY = "music_assistant.play_media -> 500 Spotify has reached its limit of 1 simultaneous streams. Stop playback on another player and try again."
+
+
+async def _no_sleep(_):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_spotify_stream_is_stopped_then_the_song_plays():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    a._sleep = _no_sleep
+    real, busy = home.play_music, [1]
+    async def stuck_once(entity, query, media_type=None, radio=False, enqueue="replace"):
+        if busy and busy.pop():
+            home.calls.append(("busy", query))
+            raise HomeError(BUSY)
+        await real(entity, query, media_type, radio, enqueue)
+    home.play_music = stuck_once
+    r = await a.play_music("Zach Bryan", "artist")
+    spk = "media_player.demo_speaker"
+    assert r.ok and home.calls == [("busy", "Zach Bryan"), ("music", spk, "stop"),
+                                   ("play_music", spk, "Zach Bryan", "artist", False)]
+
+
+@pytest.mark.asyncio
+async def test_spotify_still_stuck_after_a_stop_says_so_and_sends_nothing_more():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    a._sleep = _no_sleep
+    async def always_busy(entity, query, media_type=None, radio=False, enqueue="replace"):
+        home.calls.append(("busy", query))
+        raise HomeError(BUSY)
+    home.play_music = always_busy
+    r = await a.play_music("Like Ida", "track")                # radio: would otherwise try three times
+    assert not r.ok and "Restarting Music Assistant" in r.reply
+    assert home.calls == [("busy", "Like Ida"), ("music", "media_player.demo_speaker", "stop"), ("busy", "Like Ida")]
+    home.calls.clear()
+    r = await a.play_music("Something else")                   # still stuck: no play request at all for a while
+    assert not r.ok and not [c for c in home.calls if c[0] in ("busy", "play_music", "music")]
+
+
+@pytest.mark.asyncio
+async def test_adding_to_the_queue_never_stops_the_song_playing():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    async def busy(entity, query, media_type=None, radio=False, enqueue="replace"):
+        home.calls.append(("busy", query))
+        raise HomeError(BUSY)
+    home.play_music = busy
+    r = await a.play_music("Like Ida", "track", enqueue="add")
+    assert not r.ok and home.calls == [("busy", "Like Ida")]
+
+
+@pytest.mark.asyncio
+async def test_a_speaker_that_keeps_stalling_is_only_restarted_a_few_times():
+    s = settings()
+    home = FakeHome(s)
+    a = Actions(home, Memory(":memory:"), s)
+    spk = home.room.of("media")[0]
+    restarts = 0
+    for _ in range(6):                                         # plays, stalls, plays, stalls...
+        spk.playing, spk.idle = True, False
+        await a.watch_music()
+        spk.playing, spk.idle = False, True
+        restarts += await a.watch_music()
+    assert restarts == 3
+    await a.play_music("Zach Bryan", "artist")                 # George asks for music: helped again
+    await a.watch_music()
+    spk.playing, spk.idle = False, True
+    assert await a.watch_music()
