@@ -23,15 +23,18 @@ import time
 from email.message import EmailMessage
 from email.utils import getaddresses, parseaddr
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
 log = logging.getLogger("sterling.gmail")
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose",
-          "https://www.googleapis.com/auth/calendar.events"]
-CAL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+          "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly"]
+CALS = "https://www.googleapis.com/calendar/v3"
+CAL = CALS + "/calendars/primary/events"
+CAL_LIST = CALS + "/users/me/calendarList"
+QUIET = {"sendUpdates": "none"}  # never email guests from Sterling: invitations would be mail sent without George's OK
 TZ = "Europe/London"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -48,6 +51,10 @@ class GmailError(Exception):
 
 class NeedsSignIn(GmailError):
     pass
+
+
+class NoCalendarList(GmailError):
+    """The sign-in predates the calendar-list permission: only his main calendar can be seen until he reconnects."""
 
 
 def _b64(data: str) -> bytes:
@@ -203,7 +210,9 @@ class Gmail:
         if r.status_code == 401:
             self._access = None
             raise GmailError("Google refused the request; try again.")
-        if r.status_code == 403 and base == CAL and "insufficient" in r.text.lower():
+        if r.status_code == 403 and base == CAL_LIST and "insufficient" in r.text.lower():
+            raise NoCalendarList("Sterling's Google sign-in can't see his other calendars yet.")
+        if r.status_code == 403 and base.startswith(CALS) and "insufficient" in r.text.lower():
             self.expired = True
             raise NeedsSignIn("Sterling's Google sign-in doesn't include the calendar yet.")
         if r.status_code >= 400:
@@ -269,35 +278,75 @@ class Gmail:
         return to
 
 
-    # ---------- Google Calendar (his primary calendar) ----------
-    async def events(self, start: str, end: str, query: str = "", limit: int = 25) -> list[dict]:
-        """Events between two RFC 3339 times, repeating ones expanded, soonest first."""
+    # ---------- Google Calendar (his main calendar unless another is named) ----------
+    # Event ids for Claude are the Google id on his main calendar, or "<calendar id>::<event id>" on any other.
+    async def calendars(self) -> list[dict]:
+        """His calendars: [{"id", "name", "writable"}], the main one first with id "primary"."""
+        d = await self._api("GET", "", base=CAL_LIST)
+        out = [{"id": "primary" if c.get("primary") else c["id"], "name": c.get("summaryOverride") or c.get("summary", c["id"]),
+                "writable": c.get("accessRole") in ("owner", "writer")} for c in d.get("items", []) if not c.get("hidden")]
+        return sorted(out, key=lambda c: c["id"] != "primary")
+
+    async def events(self, start: str, end: str, query: str = "", limit: int = 25, calendars: list[dict] | None = None) -> list[dict]:
+        """Events between two RFC 3339 times, repeating ones expanded, soonest first. calendars: from calendars()
+        (default his main one)."""
         params = {"timeMin": start, "timeMax": end, "singleEvents": "true", "orderBy": "startTime",
                   "maxResults": max(1, min(100, int(limit))), "timeZone": TZ}
         if query:
             params["q"] = query
-        d = await self._api("GET", "", base=CAL, params=params)
-        return [cal_event(e) for e in d.get("items", []) if e.get("status") != "cancelled"]
+        out = []
+        for c in calendars or [{"id": "primary", "name": ""}]:
+            d = await self._api("GET", "", base=cal_url(c["id"]), params=params)
+            out += [cal_event(e, c["id"], c["name"] if c["id"] != "primary" else "")
+                    for e in d.get("items", []) if e.get("status") != "cancelled"]
+        return sorted(out, key=lambda e: e["start"])[:params["maxResults"]]
 
-    async def add_event(self, body: dict) -> dict:
-        return cal_event(await self._api("POST", "", base=CAL, json=body))
+    async def add_event(self, body: dict, calendar: str = "primary") -> dict:
+        return cal_event(await self._api("POST", "", base=cal_url(calendar), json=body, params=QUIET), calendar)
 
     async def change_event(self, event_id: str, body: dict) -> dict:
-        return cal_event(await self._api("PATCH", f"/{event_id}", base=CAL, json=body))
+        cal, eid = split_id(event_id)
+        return cal_event(await self._api("PATCH", f"/{eid}", base=cal_url(cal), json=body, params=QUIET), cal)
 
     async def get_event(self, event_id: str) -> dict:
-        return cal_event(await self._api("GET", f"/{event_id}", base=CAL))
+        cal, eid = split_id(event_id)
+        return cal_event(await self._api("GET", f"/{eid}", base=cal_url(cal)), cal)
 
     async def delete_event(self, event_id: str) -> None:
-        await self._api("DELETE", f"/{event_id}", base=CAL)
+        cal, eid = split_id(event_id)
+        await self._api("DELETE", f"/{eid}", base=cal_url(cal), params=QUIET)
+
+    async def move_event(self, event_id: str, destination: str) -> dict:
+        cal, eid = split_id(event_id)
+        return cal_event(await self._api("POST", f"/{eid}/move", base=cal_url(cal),
+                                         params={"destination": destination, **QUIET}), destination)
 
 
-def cal_event(e: dict) -> dict:
+def cal_url(calendar: str) -> str:
+    return f"{CALS}/calendars/{quote(calendar, safe='')}/events"
+
+
+def split_id(event_id: str) -> tuple[str, str]:
+    cal, sep, eid = (event_id or "").rpartition("::")
+    return (cal if sep else "primary"), eid
+
+
+def join_id(calendar: str, eid: str) -> str:
+    return eid if calendar == "primary" or not eid else f"{calendar}::{eid}"
+
+
+def cal_event(e: dict, calendar: str = "primary", calendar_name: str = "") -> dict:
     s, en = e.get("start", {}), e.get("end", {})
-    return {"id": e.get("id", ""), "summary": e.get("summary", "") or "(no title)", "start": s.get("dateTime") or s.get("date") or "",
+    rem = e.get("reminders") or {}
+    return {"id": join_id(calendar, e.get("id", "")), "summary": e.get("summary", "") or "(no title)",
+            "start": s.get("dateTime") or s.get("date") or "",
             "end": en.get("dateTime") or en.get("date") or "", "all_day": "dateTime" not in s and bool(s),
             "location": e.get("location", ""), "notes": (e.get("description") or "")[:500],
-            "repeating": bool(e.get("recurringEventId"))}
+            "repeating": bool(e.get("recurringEventId") or e.get("recurrence")),
+            "series": join_id(calendar, e.get("recurringEventId", "")), "recurrence": e.get("recurrence") or [],
+            "reminders": None if rem.get("useDefault", True) else sorted(o.get("minutes", 0) for o in rem.get("overrides", [])),
+            "colour": e.get("colorId", ""), "attendees": [a.get("email", "") for a in e.get("attendees", []) if not a.get("self")],
+            "calendar": calendar, "calendar_name": calendar_name}
 
 
 def fmt_list(items: list[dict]) -> str:

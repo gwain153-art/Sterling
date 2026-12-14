@@ -182,33 +182,61 @@ def test_tools_only_when_connected():
 
 
 # ---------- Google Calendar ----------
+WORK = "work123@group.calendar.google.com"
+
+
 class GoogleCal(Google):
+    """Google Calendar: his main calendar (self.events), others (self.cals), the calendar list and moves."""
     def __init__(self):
         super().__init__()
         self.events = {"e1": {"id": "e1", "summary": "Dentist", "start": {"dateTime": "2026-12-14T09:00:00+00:00"},
                               "end": {"dateTime": "2026-12-14T09:45:00+00:00"}, "location": "High St"}}
+        self.cals = {WORK: {}, "hols@group.v.calendar.google.com": {}}
         self.calls = []
+        self.calendar_list = True  # False: a sign-in from before the calendar-list permission
 
     def __call__(self, req):
         if "calendar/v3" not in str(req.url):
             return super().__call__(req)
         self.calls.append((req.method, req.url.path, dict(req.url.params)))
-        eid = req.url.path.rsplit("/events", 1)[1].strip("/")
+        if req.url.path.endswith("/users/me/calendarList"):
+            if not self.calendar_list:
+                return httpx.Response(403, json={"error": {"message": "Request had insufficient authentication scopes."}})
+            return httpx.Response(200, json={"items": [
+                {"id": "george@example.com", "summary": "george@example.com", "primary": True, "accessRole": "owner"},
+                {"id": WORK, "summary": "Work", "accessRole": "owner"},
+                {"id": "hols@group.v.calendar.google.com", "summary": "UK Holidays", "accessRole": "reader"}]})
+        cal, rest = req.url.path.split("/calendars/", 1)[1].split("/events", 1)
+        store = self.events if cal == "primary" else self.cals[cal]
+        eid = rest.strip("/")
         if req.method == "GET" and not eid:
-            return httpx.Response(200, json={"items": list(self.events.values())})
+            return httpx.Response(200, json={"items": list(store.values())})
         if req.method == "GET":
-            return httpx.Response(200, json=self.events[eid]) if eid in self.events else httpx.Response(404)
+            return httpx.Response(200, json=store[eid]) if eid in store else httpx.Response(404)
+        if req.method == "POST" and eid.endswith("/move"):
+            e = store.pop(eid[:-5])
+            dest = req.url.params["destination"]
+            (self.events if dest == "primary" else self.cals[dest])[e["id"]] = e
+            return httpx.Response(200, json=e)
         if req.method == "POST":
             e = {"id": "new1", **json.loads(req.content)}
-            self.events["new1"] = e
+            store["new1"] = e
             return httpx.Response(200, json=e)
         if req.method == "PATCH":
-            self.events[eid] = {**self.events[eid], **json.loads(req.content)}
-            return httpx.Response(200, json=self.events[eid])
+            store[eid] = {**store[eid], **json.loads(req.content)}
+            return httpx.Response(200, json=store[eid])
         if req.method == "DELETE":
-            self.events.pop(eid)
+            store.pop(eid)
             return httpx.Response(204)
         return httpx.Response(404)
+
+    def gym(self):
+        """A repeating gym session (Mon and Wed from Mon 14 Dec) and its Wednesday occurrence."""
+        self.events["gym"] = {"id": "gym", "summary": "Gym", "start": {"dateTime": "2026-12-14T18:00:00+00:00"},
+                              "end": {"dateTime": "2026-12-14T19:00:00+00:00"}, "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO,WE"]}
+        self.events["gym_20261216T180000Z"] = {"id": "gym_20261216T180000Z", "summary": "Gym", "recurringEventId": "gym",
+                                               "start": {"dateTime": "2026-12-16T18:00:00+00:00"},
+                                               "end": {"dateTime": "2026-12-16T19:00:00+00:00"}}
 
 
 def cal_hub(tmp_path):
@@ -280,6 +308,107 @@ def test_calendar_tools_without_and_with_google():
     names = [t["name"] for t in tools_for(room, gmail=True)]
     assert {"calendar_find", "calendar_add", "calendar_change", "calendar_delete"} <= set(names)
     assert not [t for t in tools_for(NS(of=lambda k: [], calendar=False, weather_entity="")) if t["name"].startswith("calendar")]
+
+
+@pytest.mark.asyncio
+async def test_adding_a_repeating_event(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_add("Gym", "2026-12-14T18:00", repeat={"every": "week", "days": ["mon", "wed", "thu", "fri", "sat"]})
+    assert google.events["new1"]["recurrence"] == ["RRULE:FREQ=WEEKLY;BYDAY=MO,WE,TH,FR,SA"]
+    assert r.ok and "repeats every week on Mon, Wed, Thu, Fri, Sat" in r.reply
+    r = await hub.actions.cal_add("Pills", "2026-12-14T08:00", repeat={"every": "day", "until": "2027-01-31"})
+    assert google.events["new1"]["recurrence"] == ["RRULE:FREQ=DAILY;UNTIL=20270131T235959Z"] and "until 31 Jan 2027" in r.reply
+    r = await hub.actions.cal_add("Bins", "2026-12-15T07:00", repeat={"every": "week", "interval": 2, "count": 6})
+    assert google.events["new1"]["recurrence"] == ["RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=6"] and "every 2 weeks, 6 times" in r.reply
+    google.events.pop("new1")
+    assert not (await hub.actions.cal_add("x", "2026-12-14T08:00", repeat={"every": "day", "until": "2027-01-01", "count": 3})).ok
+    assert not (await hub.actions.cal_add("x", "2026-12-14T08:00", repeat={"every": "week", "days": ["funday"]})).ok
+    assert "new1" not in google.events
+
+
+@pytest.mark.asyncio
+async def test_reminders_colour_guests_and_another_calendar(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_add("Standup", "2026-12-15T09:30", reminders=[60, 10], colour="red",
+                                  attendees=["dan@example.com"], calendar="work")
+    e = google.cals[WORK]["new1"]
+    assert e["reminders"] == {"useDefault": False, "overrides": [{"method": "popup", "minutes": 10}, {"method": "popup", "minutes": 60}]}
+    assert e["colorId"] == "11" and e["attendees"] == [{"email": "dan@example.com"}]
+    assert google.calls[-1][2]["sendUpdates"] == "none"  # guests are never emailed
+    assert r.ok and "reminders 10 min, 60 min before" in r.reply and "colour tomato" in r.reply
+    assert "guests dan@example.com (no invitations emailed)" in r.reply and 'in his "Work" calendar' in r.reply
+    assert not (await hub.actions.cal_add("x", "2026-12-15T09:30", colour="mauve")).ok
+    assert not (await hub.actions.cal_add("x", "2026-12-15T09:30", attendees=["dan"])).ok
+    r = await hub.actions.cal_add("x", "2026-12-15T09:30", calendar="holidays")
+    assert not r.ok and "read-only" in r.reply
+    assert not (await hub.actions.cal_add("x", "2026-12-15T09:30", calendar="football")).ok
+    r = await hub.actions.cal_change("e1", reminders=[], colour="basil")
+    assert google.events["e1"]["reminders"] == {"useDefault": False, "overrides": []} and google.events["e1"]["colorId"] == "10"
+    assert "no reminders" in r.reply
+
+
+@pytest.mark.asyncio
+async def test_multi_day_all_day_events(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_add("Trip", "2026-12-20", end="2026-12-22")
+    assert google.events["new1"]["start"] == {"date": "2026-12-20"} and google.events["new1"]["end"] == {"date": "2026-12-23"}
+    assert r.ok and "Sun 20 Dec-Tue 22 Dec: Trip (all day)" in r.reply
+
+
+@pytest.mark.asyncio
+async def test_moving_to_another_calendar_and_finding_across_them(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_change("e1", calendar="Work")
+    assert r.ok and "e1" not in google.events and "e1" in google.cals[WORK] and 'in his "Work" calendar' in r.reply
+    r = await hub.actions.cal_find("", "2026-12-14", 3)
+    assert f"[{WORK}::e1]" in r.reply and 'in "Work"' in r.reply
+    r = await hub.actions.cal_change(f"{WORK}::e1", title="Dentist (work)")
+    assert r.ok and google.cals[WORK]["e1"]["summary"] == "Dentist (work)"
+    google.calendar_list = False  # an older sign-in: still finds his main calendar, and Gmail stays connected
+    google.events["e2"] = {"id": "e2", "summary": "Haircut", "start": {"dateTime": "2026-12-14T12:00:00+00:00"}}
+    r = await hub.actions.cal_find("", "2026-12-14", 3)
+    assert r.ok and "[e2]" in r.reply and "connecting again" in r.reply and hub.actions.gmail.connected
+
+
+@pytest.mark.asyncio
+async def test_changing_one_occurrence_or_the_whole_series(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    google.gym()
+    one = "gym_20261216T180000Z"
+    r = await hub.actions.cal_change(one, title="Gym (legs)")
+    assert r.ok and r.reply.startswith('Changed just this occurrence of "Gym"')
+    assert google.events[one]["summary"] == "Gym (legs)" and google.events["gym"]["summary"] == "Gym"
+    r = await hub.actions.cal_change(one, start="2026-12-16T19:00", scope="all")
+    assert r.ok and r.reply.startswith('Changed the whole repeating series "Gym"')
+    assert google.events["gym"]["start"]["dateTime"] == "2026-12-14T19:00:00"  # same first day, new time
+    assert google.events["gym"]["end"]["dateTime"] == "2026-12-14T20:00:00"
+    r = await hub.actions.cal_change(one, repeat={"every": "week", "days": ["tue", "thu"], "count": 10})
+    assert google.events["gym"]["recurrence"] == ["RRULE:FREQ=WEEKLY;BYDAY=TU,TH;COUNT=10"]
+    assert "repeats every week on Tue, Thu, 10 times" in r.reply
+    await hub.actions.cal_change(one, repeat={"every": "never"})
+    assert google.events["gym"]["recurrence"] == []
+
+
+@pytest.mark.asyncio
+async def test_deleting_one_occurrence_or_the_whole_series(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    google.gym()
+    r = await hub.actions.cal_delete("gym")  # a series id without scope all: nothing goes
+    assert not r.ok and "gym" in google.events
+    r = await hub.actions.cal_delete("gym_20261216T180000Z")
+    assert r.ok and "just this occurrence" in r.reply and "gym" in google.events and "gym_20261216T180000Z" not in google.events
+    google.gym()
+    r = await hub.actions.cal_delete("gym_20261216T180000Z", scope="all")
+    assert r.ok and "whole repeating series" in r.reply and "gym" not in google.events
+    assert google.calls[-1][2]["sendUpdates"] == "none"
+
+
+def test_google_only_calendar_options():
+    from types import SimpleNamespace as NS
+    room = NS(of=lambda k: [], calendar=True, weather_entity="")
+    add = lambda tools: next(t for t in tools if t["name"] == "calendar_add")["input_schema"]["properties"]
+    assert "repeat" not in add(tools_for(room))
+    assert {"repeat", "reminders", "colour", "attendees", "calendar"} <= set(add(tools_for(room, gmail=True)))
 
 
 @pytest.mark.asyncio

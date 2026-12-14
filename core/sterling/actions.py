@@ -12,7 +12,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, valid_addresses
+from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, NoCalendarList, valid_addresses
 from .gmail import fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list
 from .fastlane import NEEDS
 from .home import HomeError
@@ -87,15 +87,105 @@ def fmt_event(room) -> str:
 
 
 def fmt_cal(e: dict) -> str:
-    """One calendar event for Claude, e.g. "Mon 14 Dec 09:00-10:00: Dentist"."""
+    """One calendar event for Claude, e.g. "Mon 14 Dec 09:00-10:00: Dentist", "Mon 14 Dec-Wed 16 Dec: Trip (all day)"."""
     try:
         t = dt.datetime.fromisoformat(e["start"])
         when = t.strftime("%a %d %b") + ("" if e.get("all_day") else t.astimezone().strftime(" %H:%M"))
-        if e.get("end") and not e.get("all_day"):
-            when += dt.datetime.fromisoformat(e["end"]).astimezone().strftime("-%H:%M")
+        if e.get("end") and e.get("all_day"):
+            last = dt.date.fromisoformat(e["end"][:10]) - dt.timedelta(days=1)  # Google's all-day end is the day after
+            if last > t.date():
+                when += last.strftime("-%a %d %b")
+        elif e.get("end"):
+            u = dt.datetime.fromisoformat(e["end"]).astimezone()
+            when += u.strftime("-%H:%M" if u.date() == t.astimezone().date() else "-%a %d %b %H:%M")
     except (ValueError, KeyError):
         when = e.get("start", "")
     return f"{when}: {e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
+
+
+# Google Calendar's event colours (colorId), by their names in Google and plain ones.
+COLOURS = {"lavender": "1", "sage": "2", "grape": "3", "flamingo": "4", "banana": "5", "tangerine": "6", "peacock": "7",
+           "graphite": "8", "blueberry": "9", "basil": "10", "tomato": "11", "light purple": "1", "light green": "2",
+           "purple": "3", "pink": "4", "yellow": "5", "orange": "6", "light blue": "7", "turquoise": "7", "teal": "7",
+           "grey": "8", "gray": "8", "blue": "9", "dark blue": "9", "green": "10", "dark green": "10", "red": "11"}
+COLOUR_NAMES = {"1": "lavender", "2": "sage", "3": "grape", "4": "flamingo", "5": "banana", "6": "tangerine", "7": "peacock",
+                "8": "graphite", "9": "blueberry", "10": "basil", "11": "tomato"}
+class BadInput(ValueError):
+    """Something Claude passed that can't be used; the message says why, plainly."""
+
+
+WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+DAY_NAMES = dict(zip(WEEKDAYS, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]))
+FREQS = {"day": "DAILY", "daily": "DAILY", "week": "WEEKLY", "weekly": "WEEKLY", "month": "MONTHLY", "monthly": "MONTHLY",
+         "year": "YEARLY", "yearly": "YEARLY"}
+
+
+def rrule(r: dict) -> str:
+    """A repeat rule from Claude ({"every": "week", "interval": 1, "days": ["mon", "wed"], "until": "YYYY-MM-DD" or
+    "count": 10}) as Google's RRULE line. ValueError with a plain reason if it doesn't make sense."""
+    freq = FREQS.get(str(r.get("every") or ("week" if r.get("days") else "")).lower().strip())
+    if not freq:
+        raise BadInput("Say how often it repeats: every day, week, month or year.")
+    parts = [f"FREQ={freq}"]
+    if int(r.get("interval") or 1) > 1:
+        parts.append(f"INTERVAL={int(r['interval'])}")
+    if r.get("days"):
+        days = [str(d).strip().upper()[:2] for d in r["days"]]
+        if not all(d in WEEKDAYS for d in days):
+            raise BadInput("I couldn't read those days. Use mon, tue, wed, thu, fri, sat, sun.")
+        parts.append("BYDAY=" + ",".join(sorted(set(days), key=WEEKDAYS.index)))
+    if r.get("until") and r.get("count"):
+        raise BadInput("A repeat ends on a date or after a number of times, not both.")
+    if r.get("until"):
+        try:
+            parts.append("UNTIL=" + dt.date.fromisoformat(str(r["until"])[:10]).strftime("%Y%m%dT235959Z"))
+        except ValueError:
+            raise BadInput("I couldn't read when the repeat ends. Use YYYY-MM-DD.")
+    elif r.get("count"):
+        parts.append(f"COUNT={max(1, int(r['count']))}")
+    return "RRULE:" + ";".join(parts)
+
+
+def fmt_repeat(recurrence: list[str]) -> str:
+    """Google's RRULE in words, e.g. "repeats every week on Mon, Wed until 31 Dec 2026"."""
+    rule = next((x[6:] for x in recurrence if x.startswith("RRULE:")), "")
+    if not rule:
+        return ""
+    p = dict(kv.split("=", 1) for kv in rule.split(";") if "=" in kv)
+    unit = {"DAILY": "day", "WEEKLY": "week", "MONTHLY": "month", "YEARLY": "year"}.get(p.get("FREQ", ""), p.get("FREQ", "").lower())
+    n = int(p.get("INTERVAL", "1") or 1)
+    out = f"repeats every {unit}" if n == 1 else f"repeats every {n} {unit}s"
+    if p.get("BYDAY"):
+        out += " on " + ", ".join(DAY_NAMES.get(d[-2:], d) for d in p["BYDAY"].split(","))
+    if p.get("UNTIL"):
+        try:
+            out += " until " + dt.datetime.strptime(p["UNTIL"][:8], "%Y%m%d").strftime("%d %b %Y").lstrip("0")
+        except ValueError:
+            pass
+    elif p.get("COUNT"):
+        out += f", {p['COUNT']} times"
+    return out
+
+
+def fmt_cal_full(e: dict) -> str:
+    """fmt_cal plus what else is set on a Google event: repeat, reminders, colour, guests, calendar."""
+    out = [fmt_cal(e)]
+    if e.get("location"):
+        out.append(f"at {e['location']}")
+    if e.get("recurrence"):
+        out.append(fmt_repeat(e["recurrence"]))
+    elif e.get("series"):
+        out.append("one occurrence of a repeating event")
+    if e.get("reminders") is not None:
+        out.append("no reminders" if not e["reminders"] else
+                   "reminders " + ", ".join(f"{m} min" for m in e["reminders"]) + " before")
+    if e.get("colour"):
+        out.append(f"colour {COLOUR_NAMES.get(e['colour'], e['colour'])}")
+    if e.get("attendees"):
+        out.append("guests " + ", ".join(e["attendees"]) + " (no invitations emailed)")
+    if e.get("calendar_name"):
+        out.append(f"in his \"{e['calendar_name']}\" calendar")
+    return "; ".join(x for x in out if x)
 
 
 def spotify_busy(err: str) -> bool:
@@ -1132,7 +1222,68 @@ class Actions:
                  + (" (repeating)" if e.get("recurrence_id") else "") for e in evs]
         return Result("His calendar (event ids in brackets, for deleting):\n" + "\n".join(lines), [HA])
 
-    async def cal_find(self, query: str = "", start: str | None = None, days: int = 7) -> Result:
+    async def _calendar(self, name: str | None) -> dict:
+        """One of his Google calendars by name (or id): {"id", "name", "writable"}. His main one when no name."""
+        n = (name or "").strip().lower()
+        if n in ("", "primary", "main", "default", "my calendar", "his calendar", "george"):
+            return {"id": "primary", "name": "", "writable": True}
+        try:
+            cals = await self.gmail.calendars()
+        except NoCalendarList:
+            raise GmailError("I can only reach his main calendar until Google is connected again (to allow his list of "
+                             f"calendars): http://localhost:8000{CONNECT_PATH} on the box.")
+        found = [c for c in cals if n in (c["id"].lower(), c["name"].lower())] or [c for c in cals if n in c["name"].lower()]
+        if len(found) != 1:
+            names = ", ".join(f"\"{c['name']}\"" for c in cals)
+            raise GmailError(f"{'More than one' if found else 'None'} of his calendars match \"{name}\". He has: {names}.")
+        return {**found[0], "name": "" if found[0]["id"] == "primary" else found[0]["name"]}
+
+    @staticmethod
+    def _cal_extras(repeat=None, reminders=None, colour=None, attendees=None) -> dict:
+        """The Google event fields for a repeat rule, reminders (minutes before), a colour and guests. BadInput if unusable."""
+        body: dict = {}
+        if repeat is not None:
+            if repeat in ("", "none", "never") or (isinstance(repeat, dict) and str(repeat.get("every", "")).lower() in ("never", "none")):
+                body["recurrence"] = []
+            elif isinstance(repeat, dict):
+                try:
+                    body["recurrence"] = [rrule(repeat)]
+                except (TypeError, ValueError) as e:
+                    raise e if isinstance(e, BadInput) else BadInput("I couldn't read that repeat.")
+            else:
+                raise BadInput("I couldn't read that repeat.")
+        if reminders is not None:
+            try:
+                mins = sorted({int(m) for m in reminders})
+            except (TypeError, ValueError):
+                raise BadInput("Reminders are minutes before the event, e.g. [10, 60].")
+            if len(mins) > 5 or any(m < 0 or m > 40320 for m in mins):
+                raise BadInput("Google allows up to five reminders, each up to four weeks before.")
+            body["reminders"] = {"useDefault": False, "overrides": [{"method": "popup", "minutes": m} for m in mins]}
+        if colour:
+            c = str(colour).strip().lower()
+            if c in ("default", "none", "calendar"):
+                body["colorId"] = None
+            elif c in COLOURS or c in COLOUR_NAMES:
+                body["colorId"] = COLOURS.get(c, c)
+            else:
+                raise BadInput(f"Google Calendar has no colour \"{colour}\". It has: {', '.join(COLOUR_NAMES.values())}.")
+        if attendees is not None:
+            emails = []
+            for a in attendees if isinstance(attendees, list) else [attendees]:
+                if not (ok := valid_addresses(str(a))):
+                    raise BadInput(f"\"{a}\" isn't an email address.")
+                emails += ok
+            body["attendees"] = [{"email": a} for a in dict.fromkeys(emails)]
+        return body
+
+    def _cal_end(self, start: str, end: str | None, all_day: bool) -> str:
+        """The end Google wants. An all-day end from Claude is the last day, and Google's is the day after it."""
+        if not end:
+            return self._plus(start, all_day, dt.timedelta(hours=1))
+        return self._plus(end, True, dt.timedelta(days=1)) if all_day else end
+
+    async def cal_find(self, query: str = "", start: str | None = None, days: int = 7, calendar: str | None = None) -> Result:
         now = dt.datetime.now().astimezone()
         try:
             t0 = dt.datetime.fromisoformat(start).astimezone() if start and "T" in start else \
@@ -1142,24 +1293,45 @@ class Actions:
         t1 = t0 + dt.timedelta(days=max(1, min(366, int(days or 7))))
         if not self._google_cal():
             return await self._ha_find(query, t0, t1)
-        def show(evs):
+        async def work():
+            note = ""
+            if calendar:
+                cals = [await self._calendar(calendar)]
+            else:  # every calendar he has
+                try:
+                    cals = [{**c, "name": "" if c["id"] == "primary" else c["name"]} for c in await self.gmail.calendars()]
+                except NoCalendarList:
+                    cals, note = None, ("\n(Only his main calendar: Google needs connecting again to search the others, "
+                                        f"http://localhost:8000{CONNECT_PATH} on the box.)")
+            return await self.gmail.events(t0.isoformat(), t1.isoformat(), query, 50, cals), note
+
+        def show(found):
+            evs, note = found
             if not evs:
-                return Result("No events found.", ["Google Calendar"])
+                return Result("No events found." + note, ["Google Calendar"])
             lines = [f"- [{e['id']}] {fmt_cal(e)}" + (f" @ {e['location']}" if e['location'] else "") + (" (repeating)" if e['repeating'] else "")
-                     for e in evs]
-            return Result("His calendar (event ids in brackets, for changes):\n" + "\n".join(lines), ["Google Calendar"])
-        return await self._gmail(lambda: self.gmail.events(t0.isoformat(), t1.isoformat(), query, 50), show)
+                     + (f" in \"{e['calendar_name']}\"" if e['calendar_name'] else "") for e in evs]
+            return Result("His calendar (event ids in brackets, for changes):\n" + "\n".join(lines) + note, ["Google Calendar"])
+        return await self._gmail(work, show)
 
     async def cal_add(self, title: str, start: str, end: str | None = None, all_day: bool = False,
-                      location: str = "", notes: str = "") -> Result:
+                      location: str = "", notes: str = "", repeat: dict | None = None, reminders: list | None = None,
+                      colour: str | None = None, attendees: list | None = None, calendar: str | None = None) -> Result:
         if not title or not start:
             return fail("An event needs a title and a start.")
+        all_day = bool(all_day) or "T" not in start.strip()
         try:
-            end = end or self._plus(start, all_day, dt.timedelta(hours=1))
-            body = {"summary": title, "start": self._cal_time(start, all_day), "end": self._cal_time(end, all_day)}
+            extras = self._cal_extras(repeat, reminders, colour, attendees)
+            body = {"summary": title, "start": self._cal_time(start, all_day),
+                    "end": self._cal_time(self._cal_end(start, end, all_day), all_day)}
+        except BadInput as e:
+            return fail(str(e))
         except ValueError:
             return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
         if not self._google_cal():
+            if any(extras.values()) or calendar:
+                return fail("Repeats, reminders, colours, guests and other calendars need George's Google account connected: "
+                            f"http://localhost:8000{CONNECT_PATH} on the box.")
             try:
                 await self.home.add_event(title, body["start"], body["end"], location, notes)
             except HomeError as e:
@@ -1171,16 +1343,35 @@ class Actions:
             body["location"] = location
         if notes:
             body["description"] = notes
-        return await self._gmail(lambda: self.gmail.add_event(body), lambda e: self._cal_done(f"Added to his calendar: {fmt_cal(e)}."))
+        body.update({k: v for k, v in extras.items() if v})  # no empty repeat or "default" colour on a new event
+
+        async def work():
+            cal = await self._calendar(calendar)
+            if not cal.get("writable", True):
+                raise GmailError(f"His \"{cal['name']}\" calendar is read-only.")
+            return {**await self.gmail.add_event(body, cal["id"]), "calendar_name": cal["name"]}
+        return await self._gmail(work, lambda e: self._cal_done(f"Added to his calendar: {fmt_cal_full(e)}."))
 
     async def cal_change(self, event_id: str, title: str | None = None, start: str | None = None, end: str | None = None,
-                         all_day: bool | None = None, location: str | None = None, notes: str | None = None) -> Result:
+                         all_day: bool | None = None, location: str | None = None, notes: str | None = None,
+                         repeat: dict | str | None = None, reminders: list | None = None, colour: str | None = None,
+                         attendees: list | None = None, calendar: str | None = None, scope: str = "this") -> Result:
+        """Change an event. scope "this" changes one occurrence of a repeating event, "all" the whole series; a new repeat
+        rule or another calendar always applies to the whole series (that's where Google keeps them)."""
         if not self._google_cal():
             return fail("I can't change an event until Google is connected (Home Assistant's calendar link can only add and "
                         f"delete): http://localhost:8000{CONNECT_PATH} on the box.")
+        try:
+            extras = self._cal_extras(repeat, reminders, colour, attendees)
+        except BadInput as e:
+            return fail(str(e))
+
         async def work():
             old = await self.gmail.get_event(event_id)
-            body: dict = {}
+            if old["series"] and (scope == "all" or "recurrence" in extras or calendar):
+                old = await self.gmail.get_event(old["series"])
+            series = bool(old["recurrence"])
+            body: dict = dict(extras)
             if title:
                 body["summary"] = title
             if location is not None:
@@ -1190,8 +1381,13 @@ class Actions:
             whole = old["all_day"] if all_day is None else all_day
             if start or end or all_day is not None:
                 s = start or old["start"]
-                if end:
-                    e = end
+                if series:  # the series keeps its first day: a new start or end only moves the time of day
+                    s = old["start"][:10] + ("" if whole else s[10:16])
+                if end and series:
+                    e = s[:10] + end[10:16] if not whole else self._plus(s, True, dt.timedelta(
+                        days=(dt.date.fromisoformat(end[:10]) - dt.date.fromisoformat((start or end)[:10])).days + 1))
+                elif end:
+                    e = self._cal_end(s, end, whole)
                 else:  # keep the event's length when only the start moves
                     try:
                         length = (dt.datetime.fromisoformat(old["end"]) - dt.datetime.fromisoformat(old["start"])) if not old["all_day"] \
@@ -1202,15 +1398,29 @@ class Actions:
                         length = dt.timedelta(days=1) if whole else dt.timedelta(hours=1)
                     e = self._plus(s, whole, length)
                 body["start"], body["end"] = self._cal_time(s, whole), self._cal_time(e, whole)
-            if not body:
+            dest = await self._calendar(calendar) if calendar else None
+            if dest and not dest.get("writable", True):
+                raise GmailError(f"His \"{dest['name']}\" calendar is read-only.")
+            if dest and dest["id"] == old["calendar"]:
+                dest = None
+            if not body and not dest:
                 raise GmailError("Nothing to change.")
-            return old, await self.gmail.change_event(event_id, body)
+            new = await self.gmail.change_event(old["id"], body) if body else old
+            if dest:
+                new = {**await self.gmail.move_event(old["id"], dest["id"]), "calendar_name": dest["name"] or "main"}
+            return old, new
+
+        def done(pair):
+            old, new = pair
+            what = ("the whole repeating series " if old["recurrence"] else
+                    "just this occurrence of " if old["series"] else "")
+            return self._cal_done(f"Changed {what}\"{old['summary']}\": now {fmt_cal_full(new)}.")
         try:
-            return await self._gmail(work, lambda pair: self._cal_done(f"Changed \"{pair[0]['summary']}\": now {fmt_cal(pair[1])}."))
+            return await self._gmail(work, done)
         except ValueError:
             return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
 
-    async def cal_delete(self, event_id: str) -> Result:
+    async def cal_delete(self, event_id: str, scope: str = "this") -> Result:
         if not self._google_cal():
             uid, _, rid = (event_id or "").partition("::")
             try:
@@ -1223,9 +1433,21 @@ class Actions:
             return self._cal_done(f"Deleted from his calendar: {fmt_cal(ev) if ev else 'that event'}.")
         async def work():
             ev = await self.gmail.get_event(event_id)
-            await self.gmail.delete_event(event_id)
+            if scope == "all" and ev["series"]:
+                ev = await self.gmail.get_event(ev["series"])
+            elif ev["recurrence"] and scope != "all":  # a series id would take every occurrence with it
+                raise GmailError("That id is a whole repeating series. Delete one occurrence by its id from calendar_find, "
+                                 "or the whole series only if George clearly asked for that (scope all).")
+            await self.gmail.delete_event(ev["id"])
             return ev
-        return await self._gmail(work, lambda ev: self._cal_done(f"Deleted from his calendar: {fmt_cal(ev)}."))
+
+        def done(ev):
+            if ev["recurrence"]:
+                return self._cal_done(f"Deleted the whole repeating series from his calendar: {fmt_cal_full(ev)}.")
+            if ev["series"]:
+                return self._cal_done(f"Deleted just this occurrence from his calendar: {fmt_cal(ev)}. The rest of the series stays.")
+            return self._cal_done(f"Deleted from his calendar: {fmt_cal(ev)}.")
+        return await self._gmail(work, done)
 
     async def run_approved(self, action: dict, approval_id: int | None = None) -> Result:
         kind = action.get("kind")
