@@ -4,6 +4,8 @@
 FROM python:3.12-slim AS base
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/app/data WEB_DIR=/app/web
+# libatomic1: needed by Playwright's driver, which controls Sterling's Chrome window on the host (browser.py)
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 COPY core/requirements.txt core/requirements.txt
 RUN pip install --no-cache-dir -r core/requirements.txt
 # The small local embedding model for contextual memory (recall.py), fetched once at build so it runs offline.

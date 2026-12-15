@@ -45,6 +45,21 @@ function toast(text) {
   toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2200);
 }
 
+// ---------- size ----------
+// iPhone keyboards cover the page instead of shrinking it, so the app is sized to what is really visible.
+function fitView() {
+  const v = window.visualViewport, h = Math.round(v ? v.height : innerHeight);
+  if (v && v.scale > 1.01) return;   // zoomed in: leave it alone
+  app.style.setProperty("--vh", `${h}px`);
+  app.style.setProperty("--vtop", `${Math.round(v ? v.offsetTop : 0)}px`);
+  app.classList.toggle("short", h < 600);
+  app.classList.toggle("tiny", h < 400);
+  if (app.classList.contains("chatv")) chat.scrollTop = chat.scrollHeight;
+}
+(window.visualViewport || window).addEventListener("resize", fitView);
+window.visualViewport?.addEventListener("scroll", fitView);
+fitView();
+
 // ---------- views ----------
 function view(v) {
   app.classList.toggle("home", v === "home");

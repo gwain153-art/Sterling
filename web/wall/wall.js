@@ -28,7 +28,7 @@ tick();
 setInterval(tick, 1000);
 
 // Orb + labels for whichever nodes are lit.
-let mode = "idle", alertOn = false;
+let mode = "idle", alertOn = false, deep = false;
 const orb = mountOrb($("cv"), $("orb"), {
   zoom: 1.1, maxPixelRatio: 1, labelsEl: $("labels"), labelBase: 0.45,
   onAlertEnd: () => { alertOn = false; document.querySelectorAll("#devs .red").forEach((t) => t.classList.remove("red")); setState(mode); },
@@ -39,8 +39,19 @@ function setState(m, text, red = false) {
   mode = m;
   orb.setMode(m);
   if (alertOn && !red) return;
-  $("stateT").textContent = text || STATE_TEXT[m] || m;
+  $("stateT").textContent = text || (deep && m === "thinking" ? "Thinking deeply…" : deep && m === "idle" ? "Deep Think" : STATE_TEXT[m]) || m;
   $("state").classList.toggle("alert", red);
+}
+
+// Deep Think: Sterling answers with Claude Opus, and the whole HUD fades to black, grey and white (and back).
+function setDeep(on) {
+  if (on === deep) return;
+  deep = on;
+  document.documentElement.classList.toggle("deep", on);
+  $("deep").setAttribute("aria-pressed", String(on));
+  $("deep").textContent = on ? "DEEP THINK ON" : "DEEP THINK";
+  orb.setDeep(on);
+  setState(mode);
 }
 
 const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
@@ -70,7 +81,7 @@ function caption(said, reply, ms, live = false) {
   capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, ms);
 }
 
-if (location.hash === "#debug") window.sterling = {setState: (m, t, r) => setState(m, t, r), caption: (a, b) => caption(a, b), orb: () => orb};
+if (location.hash === "#debug") window.sterling = {deep: (on) => setDeep(on), phone: (q, a) => phoneCard(q, a), setState: (m, t, r) => setState(m, t, r), caption: (a, b) => caption(a, b), orb: () => orb};
 
 let phoneTimer;
 function phoneCard(q, a) {
@@ -78,7 +89,19 @@ function phoneCard(q, a) {
   $("pq").textContent = q;
   $("pa").textContent = a || "…";
   $("phone").classList.add("show");
-  if (a) phoneTimer = setTimeout(() => $("phone").classList.remove("show"), 9000);
+  fitPhone();
+  const writing = !a || a.endsWith(" …"), ms = Math.max(9000, readMs(a || ""));
+  roll($("pa"), writing, ms);
+  if (a) phoneTimer = setTimeout(() => { $("phone").classList.remove("show"); fitPhone(); }, ms);
+}
+// The left column is a fixed height: while the phone card needs the room, reminders and then the calendar step aside.
+function fitPhone() {
+  const col = document.querySelector(".left");
+  col.classList.remove("tight", "tighter");
+  if (!$("phone").classList.contains("show")) return;
+  const full = () => col.scrollHeight > col.clientHeight + 1;
+  if (full()) col.classList.add("tight");
+  if (full()) col.classList.add("tighter");
 }
 
 function speak(text) {
@@ -158,6 +181,8 @@ function render(s) {
   renderApprovals();
   $("appr").hidden = !s.approvals.length;
   $("apprN").textContent = s.approvals.length;
+  setDeep(!!s.deep);
+  fitPhone();
   const jabra = s.jabra || {};
   $("mic").hidden = !jabra.on;
   $("mic").classList.toggle("muted", !!jabra.muted);
@@ -181,6 +206,7 @@ const link = connect("wall", {
 });
 
 link.on("state", render)
+  .on("reload", () => location.reload())
   .on("mode", (m) => setState(m.mode))
   .on("route", (m) => orb.lightRoute(m.labels))
   .on("convo", (m) => phoneCard(m.q, m.a))
@@ -221,6 +247,7 @@ $("devs").addEventListener("click", (e) => {
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d)});
 });
+$("deep").addEventListener("click", () => link.send({t: "deep", on: !deep}));
 $("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted
 bindVolume($("w-vol"), (m) => link.send(m));  // music on the Soundbar, and Sterling's own voice
 $("appr").addEventListener("click", openApprovals);

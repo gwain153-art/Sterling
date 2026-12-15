@@ -1,0 +1,17 @@
+# Sterling's helper on the host: restarts, settings and the browser window. Installed by deploy/host-helper-setup.sh.
+[Unit]
+Description=Sterling host helper (restarts, settings, browser window)
+After=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO@
+ExecStart=/usr/bin/python3 @REPO@/deploy/host-helper.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+# Restarting the helper must not close the browser window George is logged in to
+KillMode=process
+
+[Install]
+WantedBy=default.target

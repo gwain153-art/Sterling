@@ -86,6 +86,7 @@ class Hub:
         self.actions = Actions(home, memory, settings, self.upgrades)
         self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
         self.actions.gmail = Gmail(settings.data_dir)
+        self.actions.screen = self._screen
         self.actions.on_calendar = lambda: self._background(self.refresh_feeds())
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
@@ -155,6 +156,7 @@ class Hub:
             "approvals": self.mem.approvals(),
             "missed": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.missed()],
             "night": self.night(),
+            "deep": self.actions.deep(),
             "night_override": self.night_override,
             "demo": self.s.demo,
             "claude": self.brain.available,
@@ -190,6 +192,12 @@ class Hub:
         if self.voice_on():
             devices.append({"name": "Voice", "kind": "client"})
         return {"tools": tools, "devices": devices}
+
+    async def _screen(self, night: str | None = None, reload: bool = False) -> None:
+        if night in ("on", "off", "auto"):
+            self.night_override = None if night == "auto" else night == "on"
+        if reload:
+            await self.to("wall", {"t": "reload"})
 
     def voice_on(self) -> bool:
         return any(c.kind == "voice" for c in self.clients)
@@ -284,6 +292,9 @@ class Hub:
             await self.volume(c, str(msg.get("which", "")), msg.get("percent"))
         elif kind == "night":
             self.night_override = msg.get("on")
+            await self.push_state()
+        elif kind == "deep" and c.kind in ("wall", "phone"):   # the wall's Deep Think button
+            self.actions.set_deep(msg.get("on") is True)
             await self.push_state()
         elif kind == "active" and c.kind == "wall":  # someone touched the wall
             self.proactive.seen("at the wall screen")

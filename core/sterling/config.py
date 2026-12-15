@@ -51,6 +51,9 @@ class Settings:
     recall: bool = True            # contextual memory: match facts, past chats and the vault to each message
     vault_dir: Path | None = None  # George's brain vault (markdown), mounted read-only
     embed_models: str | None = None  # where the embedding model is cached
+    deep_model: str = "claude-opus-5-5"   # answers while Deep Think is on
+    host_socket: Path | None = None  # the host helper (deploy/host-helper.py): restarts, settings, the browser
+    browser_cdp: str = "http://127.0.0.1:9333"   # Sterling's own Chrome window, started by the host helper
 
     @property
     def demo(self) -> bool:
@@ -95,4 +98,6 @@ def load_settings() -> Settings:
         recall=os.getenv("RECALL", "on").strip().lower() not in ("off", "0", "no", "false"),
         vault_dir=Path(os.environ["VAULT_DIR"]) if os.getenv("VAULT_DIR", "").strip() else None,
         embed_models=os.getenv("EMBED_MODELS", "").strip() or None,
+        deep_model=os.getenv("STERLING_DEEP_MODEL", "").strip() or "claude-opus-5-5",
+        host_socket=Path(os.getenv("DATA_DIR", root / "data")) / "host" / "helper.sock",
     )

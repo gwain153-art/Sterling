@@ -11,7 +11,7 @@ import {UnrealBloomPass} from "three/addons/postprocessing/UnrealBloomPass.js";
 export function mountOrb(canvas, box, opts = {}) {
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const labels = new Map();
-  let cur = null, key = "", mode = "idle";
+  let cur = null, key = "", mode = "idle", deep = false;
   const onFrame = (list) => {
     if (!opts.labelsEl) return;
     const w = box.clientWidth, pad = opts.labelPad || 0;
@@ -35,12 +35,14 @@ export function mountOrb(canvas, box, opts = {}) {
     cur = createOrb({THREE, canvas, width: box.clientWidth || 300, height: box.clientHeight || 300,
       EffectComposer, RenderPass, UnrealBloomPass, reduce, ...opts, onFrame, tools: nodes.tools, devices: nodes.devices});
     cur.setMode(mode);
+    cur.setDeep(deep, true);
   }
   build({tools: ["Claude"], devices: []});
   new ResizeObserver(() => { if (box.clientWidth && box.clientHeight) cur.resize(box.clientWidth, box.clientHeight); }).observe(box);
   return {
     setNodes(nodes) { const k = JSON.stringify(nodes); if (nodes && k !== key) { key = k; build(nodes); } },
     setMode(m) { mode = m; cur.setMode(m); },
+    setDeep(on) { deep = !!on; cur.setDeep(deep); },
     get mode() { return mode; },
     lightRoute: (labelsList, cb) => cur.lightRoute(labelsList, cb),
     alert: (label) => cur.alert(label),
@@ -50,7 +52,8 @@ export function mountOrb(canvas, box, opts = {}) {
 export function createOrb(o){
 const {canvas}=o;
 let width=o.width,height=o.height;
-const TINT=o.tint||[.42,.86,1];   // ice blue; alerts blend to red
+const ICE=o.tint||[.42,.86,1],GREY=[.8,.8,.8],TINT=[...ICE];   // ice blue, or grey in Deep Think; alerts blend to red
+let deepWant=0,deepNow=0;   // 0 normal, 1 Deep Think: greyer, dimmer and slower, faded over about 1.6 s
 const TOOLS=[...new Set(["Claude",...(o.tools||[])])];
 const DEVS=(o.devices||[]).filter(d=>!TOOLS.includes(d.name)).map(d=>[d.kind,d.name]);
 let seed=11;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
@@ -118,9 +121,11 @@ rings.forEach(x=>hud.add(x.o));
 const VR=200,vrPos=new Float32Array(VR*3),vrGeo=new THREE.BufferGeometry();vrGeo.setAttribute('position',new THREE.BufferAttribute(vrPos,3));
 const vrMat=lineMat(.7);hud.add(new THREE.LineLoop(vrGeo,vrMat));
 // the glowing centre
-const glowTex=(()=>{const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');const gr=g.createRadialGradient(64,64,0,64,64,64);
-  gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(.18,'rgba(170,235,255,.65)');gr.addColorStop(.5,'rgba(60,170,230,.14)');gr.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=gr;g.fillRect(0,0,128,128);return new THREE.CanvasTexture(c)})();
-const glow=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,opacity:.55}));glow.scale.set(1.1,1.1,1);scene.add(glow);
+const glowMap=(mid,far)=>{const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');const gr=g.createRadialGradient(64,64,0,64,64,64);
+  gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(.18,`rgba(${mid},.65)`);gr.addColorStop(.5,`rgba(${far},.14)`);gr.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=gr;g.fillRect(0,0,128,128);return new THREE.CanvasTexture(c)};
+const glowSprite=map=>{const s=new THREE.Sprite(new THREE.SpriteMaterial({map,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,opacity:0}));s.scale.set(1.1,1.1,1);scene.add(s);return s};
+const glowTex=glowMap('170,235,255','60,170,230'),greyTex=glowMap('200,200,200','130,130,130');
+const glow=glowSprite(glowTex),greyGlow=glowSprite(greyTex);   // Deep Think fades from one to the other
 let energy=0;   // how lively the HUD is: rises with listening, thinking and speaking
 
 function resize(w,h){width=w;height=h;renderer.setSize(w,h,false);cam.aspect=w/h;cam.position.set(0,0,2.25/(Math.tan(cam.fov*Math.PI/360)*Math.min(1,w/h))*(o.zoom||1));cam.lookAt(0,0,0);cam.updateProjectionMatrix();if(composer){composer.setSize(w,h)}}
@@ -138,7 +143,9 @@ const base={mem:.16,tool:.36,dev:.3};
 const wp=new THREE.Vector3();let last=performance.now(),el=0,running=true;
 function frame(now){if(!running)return;
   const dt=Math.min((now-last)/1000,.05);last=now;el+=dt;
-  spin+=dt*(mode==='thinking'?.5:mode==='idle'?.07:.14);if(!o.reduce)group.rotation.y=spin;
+  deepNow+=Math.max(-dt/1.6,Math.min(dt/1.6,deepWant-deepNow));const dm=deepNow*deepNow*(3-2*deepNow),pace=1-.6*dm;
+  for(let k=0;k<3;k++)TINT[k]=ICE[k]+(GREY[k]-ICE[k])*dm;
+  spin+=dt*pace*(mode==='thinking'?.5:mode==='idle'?.07:.14);if(!o.reduce)group.rotation.y=spin;
   tw+=dt;if(tw>(mode==='thinking'?.04:.6)){tw=0;
     if(mode==='thinking'){const e=edges[Math.floor(rnd()*edges.length)];pulse(e[0],e[1],false,2.8)}
     else{const k=Math.floor(rnd()*MEM);nodes[k].act=Math.max(nodes[k].act,.28)}}
@@ -159,7 +166,7 @@ function frame(now){if(!running)return;
   const want=mode==='idle'?0:mode==='listening'?.7:mode==='thinking'?.85:1;energy+=(want-energy)*Math.min(1,dt*3);
   const red=alertT>=0?Math.max(0,Math.min(1,alertT*2))*Math.min(1,(8-alertT)/1.5):0;
   const fast=mode==='thinking'?5:1+energy;
-  if(!o.reduce)rings.forEach(x=>{x.o.rotation.z+=x.sp*dt*fast});
+  if(!o.reduce)rings.forEach(x=>{x.o.rotation.z+=x.sp*dt*fast*pace});
   hudMats.forEach(m=>{m.opacity=m.userData.base*(.7+.5*energy);m.color.setRGB(TINT[0]*(1-red)+red,TINT[1]*(1-red)+red*.23,TINT[2]*(1-red)+red*.19)});
   for(let k=0;k<VR;k++){const a=k/VR*Math.PI*2;let amp=0;
     if(mode==='speaking')amp=.05*(Math.sin(a*6+el*9)*.5+Math.sin(a*11-el*13)*.3+Math.sin(a*3+el*5)*.4)*(.6+.4*Math.sin(el*7));
@@ -167,13 +174,13 @@ function frame(now){if(!running)return;
     else if(mode==='thinking')amp=.012*Math.sin(a*24-el*14);
     const r=1.7+amp;vrPos[k*3]=Math.cos(a)*r;vrPos[k*3+1]=Math.sin(a)*r;vrPos[k*3+2]=0}
   vrGeo.attributes.position.needsUpdate=true;
-  const g=1+.12*energy*Math.sin(el*(mode==='speaking'?11:3))+(mode==='thinking'?.08*Math.sin(el*20):0);glow.scale.set(1.1*g,1.1*g,1);
-  glow.material.opacity=.45+.35*energy;glow.material.color.setRGB(1,1-red*.75,1-red*.8);
+  const g=1+.12*energy*Math.sin(el*(mode==='speaking'?11:3))+(mode==='thinking'?.08*Math.sin(el*20):0);glow.scale.set(1.1*g,1.1*g,1);greyGlow.scale.copy(glow.scale);
+  const lit=.45+.35*energy;glow.material.opacity=lit*(1-dm);greyGlow.material.opacity=lit*.65*dm;[glow,greyGlow].forEach(s=>s.material.color.setRGB(1,1-red*.75,1-red*.8));
   if(composer)composer.render();else renderer.render(scene,cam);
   if(o.onFrame){const out=[];nodes.forEach((n,i)=>{if(!n.label)return;wp.copy(n.p).applyMatrix4(group.matrixWorld);const z=wp.z;wp.project(cam);
     out.push({label:n.label,x:(wp.x+1)/2*width,y:(1-wp.y)/2*height,front:z>-.2,act:n.act,red:alertT>=0&&alertD[i]<1})});o.onFrame(out)}
   requestAnimationFrame(frame)}
 requestAnimationFrame(frame);
-function dispose(){running=false;pg.dispose();lg.dispose();pm.dispose();vrGeo.dispose();glowTex.dispose();hud.traverse(x=>x.geometry&&x.geometry.dispose());hudMats.forEach(m=>m.dispose());if(composer&&composer.dispose)composer.dispose();renderer.dispose();renderer.forceContextLoss()}
-return{dispose,setMode:m=>{mode=m},get mode(){return mode},lightRoute,alert,resize,firePathTo:l=>{if(idx(l)>=0)firePath(route(idx('Claude'),idx(l)))},stop:()=>{running=false}}
+function dispose(){running=false;pg.dispose();lg.dispose();pm.dispose();vrGeo.dispose();glowTex.dispose();greyTex.dispose();hud.traverse(x=>x.geometry&&x.geometry.dispose());hudMats.forEach(m=>m.dispose());if(composer&&composer.dispose)composer.dispose();renderer.dispose();renderer.forceContextLoss()}
+return{dispose,setMode:m=>{mode=m},setDeep:(on,now)=>{deepWant=on?1:0;if(now)deepNow=deepWant},get mode(){return mode},lightRoute,alert,resize,firePathTo:l=>{if(idx(l)>=0)firePath(route(idx('Claude'),idx(l)))},stop:()=>{running=false}}
 }

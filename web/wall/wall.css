@@ -1,7 +1,17 @@
 /* Sterling wall dashboard: a holographic HUD. Black, ice blue, white for what matters, red only for alerts.
    Laid out on a fixed 1600x900 stage that is scaled to whatever monitor it runs on. */
-:root{color-scheme:dark;--ink:#EAF8FD;--ice:#6FE3FF;--ice2:rgba(111,227,255,.55);--dim:rgba(111,227,255,.18);--mute:#6E8F9A;--red:#FF3B30;
+/* The accent colour is three registered numbers, so switching to Deep Think fades every line of the HUD at once. */
+@property --ir{syntax:"<number>";inherits:true;initial-value:111}
+@property --ig{syntax:"<number>";inherits:true;initial-value:227}
+@property --ib{syntax:"<number>";inherits:true;initial-value:255}
+@property --haze{syntax:"<number>";inherits:true;initial-value:.1}
+@property --mute{syntax:"<color>";inherits:true;initial-value:#6E8F9A}
+@property --ink{syntax:"<color>";inherits:true;initial-value:#EAF8FD}
+:root{color-scheme:dark;--ink:#EAF8FD;--ice:rgb(var(--ir),var(--ig),var(--ib));--ice2:rgba(var(--ir),var(--ig),var(--ib),.55);--dim:rgba(var(--ir),var(--ig),var(--ib),.18);--mute:#6E8F9A;--red:#FF3B30;
   --mono:"JetBrains Mono",ui-monospace,monospace;--disp:"Rajdhani","Inter Tight",system-ui,sans-serif}
+:root{transition:--ir 1.6s ease-in-out,--ig 1.6s ease-in-out,--ib 1.6s ease-in-out,--haze 1.6s ease-in-out,--mute 1.6s ease-in-out,--ink 1.6s ease-in-out}
+/* Deep Think (Claude Opus): black, greys and white, darker and slower; red stays for alerts */
+:root.deep{--ir:205;--ig:205;--ib:205;--haze:0;--mute:#777;--ink:#f4f4f4}
 [hidden]{display:none!important}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;height:100%;background:#000;color:var(--ink);font-family:var(--disp);overflow:hidden;cursor:none}
@@ -9,9 +19,9 @@ html,body{margin:0;height:100%;background:#000;color:var(--ink);font-family:var(
 
 #fit{position:absolute;inset:0}
 #stage{width:1600px;height:900px;position:absolute;left:50%;top:50%;transform-origin:center;transition:filter 1.2s;
-  background:radial-gradient(ellipse 60% 70% at 50% 44%,rgba(40,120,150,.10),transparent 70%)}
+  background:radial-gradient(ellipse 60% 70% at 50% 44%,rgba(40,120,150,var(--haze)),transparent 70%)}
 #stage::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:5;   /* faint scanlines */
-  background:repeating-linear-gradient(0deg,rgba(111,227,255,.025) 0 1px,transparent 1px 4px)}
+  background:repeating-linear-gradient(0deg,rgba(var(--ir),var(--ig),var(--ib),.025) 0 1px,transparent 1px 4px)}
 #stage.night{filter:brightness(.32)}
 #stage.night.awake{filter:none}  /* any input at night: full brightness for a minute */
 body.pointer,body.pointer *{cursor:default}
@@ -27,19 +37,26 @@ body.pointer .tile{cursor:pointer}
   font:500 13px/1 var(--mono);letter-spacing:.22em;color:var(--mute);z-index:4}
 .bar::after{content:"";position:absolute;left:0;right:0;bottom:-8px;height:1px;background:linear-gradient(90deg,transparent,var(--dim) 15%,var(--dim) 85%,transparent)}
 .sys{display:flex;gap:14px;align-items:center}
-.logo{color:var(--ice);text-shadow:0 0 12px rgba(111,227,255,.6)}
+.logo{color:var(--ice);text-shadow:0 0 12px rgba(var(--ir),var(--ig),var(--ib),.6)}
 .sep{opacity:.5}
 .link::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ice);box-shadow:0 0 8px var(--ice);margin-right:8px;vertical-align:1px;animation:beat 2.4s infinite}
 .link.off{color:var(--red)}.link.off::before{background:var(--red);box-shadow:0 0 8px var(--red)}
 @keyframes beat{0%,100%{opacity:1}50%{opacity:.35}}
 .ver{opacity:.45;letter-spacing:.1em}
-.pill{font:inherit;color:var(--ink);background:rgba(111,227,255,.08);border:1px solid var(--ice2);padding:6px 10px;letter-spacing:.14em;cursor:pointer;animation:beat 2s infinite}
+.pill{font:inherit;color:var(--ink);background:rgba(var(--ir),var(--ig),var(--ib),.08);border:1px solid var(--ice2);padding:6px 10px;letter-spacing:.14em;cursor:pointer;animation:beat 2s infinite}
 .pill b{color:var(--ice);font-weight:500}
 .pill.mic{animation:none;color:var(--mute)}.pill.mic.muted{color:var(--red);border-color:var(--red)}
+.pill.deepb{animation:none;color:var(--mute);transition:background 1.6s,color 1.6s,border-color 1.6s,box-shadow 1.6s}
+.deep .pill.deepb{background:#fff;color:#000;border-color:#fff;box-shadow:0 0 22px rgba(255,255,255,.35)}
+.deep .blip,.deep .link::before{animation-duration:4.8s}
+/* the edges of the screen close in */
+#stage::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:2;opacity:0;transition:opacity 1.6s ease-in-out;
+  background:radial-gradient(ellipse 62% 70% at 50% 46%,transparent 45%,rgba(0,0,0,.6))}
+.deep #stage::before{opacity:1}
 .badge{position:absolute;left:50%;transform:translateX(-50%);color:var(--ice);border:1px solid var(--dim);padding:6px 12px;text-transform:uppercase}
 
 /* ---------- panels: thin outline, bracketed corners ---------- */
-.panel{position:relative;padding:16px 20px 18px;background:linear-gradient(180deg,rgba(111,227,255,.045),rgba(111,227,255,.01));border:1px solid rgba(111,227,255,.12)}
+.panel{position:relative;padding:16px 20px 18px;background:linear-gradient(180deg,rgba(var(--ir),var(--ig),var(--ib),.045),rgba(var(--ir),var(--ig),var(--ib),.01));border:1px solid rgba(var(--ir),var(--ig),var(--ib),.12)}
 .panel::before,.panel::after{content:"";position:absolute;width:14px;height:14px;border:0 solid var(--ice)}
 .panel::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
 .panel::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
@@ -76,7 +93,7 @@ body.pointer .tile{cursor:pointer}
 .ml:not(.unread) .subj{color:var(--mute)}
 
 .clock{padding:0 4px 6px}
-.time{font-size:118px;font-weight:300;line-height:.9;letter-spacing:.01em;font-variant-numeric:tabular-nums;text-shadow:0 0 28px rgba(111,227,255,.25)}
+.time{font-size:118px;font-weight:300;line-height:.9;letter-spacing:.01em;font-variant-numeric:tabular-nums;text-shadow:0 0 28px rgba(var(--ir),var(--ig),var(--ib),.25)}
 .sec{font:400 22px var(--mono);color:var(--ice);margin-left:10px;vertical-align:top;position:relative;top:14px;opacity:.8}
 .date{font:500 15px/1 var(--mono);letter-spacing:.26em;text-transform:uppercase;color:var(--mute);margin-top:16px}
 .wx{font:400 15px/1 var(--mono);letter-spacing:.12em;color:var(--ink);margin-top:12px;opacity:.85}
@@ -90,7 +107,7 @@ body.pointer .tile{cursor:pointer}
 .aitem b{display:block;font-size:28px;font-weight:500;line-height:1.15}
 .aitem p{font:400 15px/1.45 var(--mono);color:var(--mute);margin:8px 0 0;white-space:pre-wrap;max-height:220px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent}
 .aacts{display:flex;gap:12px;margin-top:14px}
-.aacts button,.shut{font:500 14px var(--mono);letter-spacing:.2em;text-transform:uppercase;height:52px;padding:0 26px;cursor:pointer;color:var(--ice);background:rgba(111,227,255,.05);border:1px solid var(--ice2)}
+.aacts button,.shut{font:500 14px var(--mono);letter-spacing:.2em;text-transform:uppercase;height:52px;padding:0 26px;cursor:pointer;color:var(--ice);background:rgba(var(--ir),var(--ig),var(--ib),.05);border:1px solid var(--ice2)}
 .aacts .yes{background:var(--ice);color:#00141a;border-color:var(--ice)}
 .aacts button:disabled{opacity:.4}
 .shut{width:100%;margin-top:22px}
@@ -109,8 +126,8 @@ body.pointer .tile{cursor:pointer}
 /* volume sliders: a segmented bar like the meters; drag or tap anywhere on it (see bindVolume in fmt.js) */
 .vrow[hidden]{display:none}
 .slider{--v:0;flex:1;position:relative;height:48px;cursor:pointer;touch-action:none;outline:none}
-.slider::before{content:"";position:absolute;left:0;right:0;top:50%;height:14px;transform:translateY(-50%);background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 6px,transparent 6px 8px)}
-.slider .fill{position:absolute;left:0;top:50%;height:14px;transform:translateY(-50%);width:calc(var(--v) * 1%);background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 12px rgba(111,227,255,.45)}
+.slider::before{content:"";position:absolute;left:0;right:0;top:50%;height:14px;transform:translateY(-50%);background:repeating-linear-gradient(90deg,rgba(var(--ir),var(--ig),var(--ib),.14) 0 6px,transparent 6px 8px)}
+.slider .fill{position:absolute;left:0;top:50%;height:14px;transform:translateY(-50%);width:calc(var(--v) * 1%);background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 12px rgba(var(--ir),var(--ig),var(--ib),.45)}
 .slider .knob{position:absolute;top:50%;left:calc(var(--v) * 1%);width:4px;height:30px;transform:translate(-50%,-50%);background:#fff;box-shadow:0 0 10px var(--ice),0 0 2px #fff}
 .slider.drag .fill,.slider.drag .knob{transition:none}
 .slider:not(.drag) .fill{transition:width .25s}.slider:not(.drag) .knob{transition:left .25s}
@@ -125,19 +142,19 @@ body.pointer .tile{cursor:pointer}
 
 /* device panels */
 .tile{all:unset;box-sizing:border-box;display:block;width:100%;position:relative;padding:16px 20px 18px;
-  background:linear-gradient(180deg,rgba(111,227,255,.045),rgba(111,227,255,.01));border:1px solid rgba(111,227,255,.12);transition:background .25s,border-color .25s}
+  background:linear-gradient(180deg,rgba(var(--ir),var(--ig),var(--ib),.045),rgba(var(--ir),var(--ig),var(--ib),.01));border:1px solid rgba(var(--ir),var(--ig),var(--ib),.12);transition:background .25s,border-color .25s}
 .tile::before,.tile::after{content:"";position:absolute;width:14px;height:14px;border:0 solid var(--ice)}
 .tile::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
 .tile::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
-.tile.on{border-color:rgba(111,227,255,.35);background:linear-gradient(180deg,rgba(111,227,255,.09),rgba(111,227,255,.02))}
-body.pointer .tile:hover,.tile:focus-visible{background:rgba(111,227,255,.12)}
-.tile:active{background:rgba(111,227,255,.18)}
+.tile.on{border-color:rgba(var(--ir),var(--ig),var(--ib),.35);background:linear-gradient(180deg,rgba(var(--ir),var(--ig),var(--ib),.09),rgba(var(--ir),var(--ig),var(--ib),.02))}
+body.pointer .tile:hover,.tile:focus-visible{background:rgba(var(--ir),var(--ig),var(--ib),.12)}
+.tile:active{background:rgba(var(--ir),var(--ig),var(--ib),.18)}
 .tile .row1{display:flex;align-items:baseline;gap:10px}
 .tile .row1 .v{flex:1}
 .sw{width:14px;height:14px;border-radius:50%;flex:none;box-shadow:0 0 12px currentColor;align-self:center}
 .meter{margin-top:12px;display:flex;align-items:center;gap:10px;font:400 11px var(--mono);letter-spacing:.18em;color:var(--mute);text-transform:uppercase}
-.meter .track{flex:1;height:6px;background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 6px,transparent 6px 8px)}
-.meter .fill{height:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 10px rgba(111,227,255,.5);transition:width .6s}
+.meter .track{flex:1;height:6px;background:repeating-linear-gradient(90deg,rgba(var(--ir),var(--ig),var(--ib),.14) 0 6px,transparent 6px 8px)}
+.meter .fill{height:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 10px rgba(var(--ir),var(--ig),var(--ib),.5);transition:width .6s}
 .meter b{font-weight:500;color:var(--ink);min-width:38px;text-align:right}
 
 .devs.n4,.devs.n5{gap:16px}
@@ -150,7 +167,7 @@ body.pointer .tile:hover,.tile:focus-visible{background:rgba(111,227,255,.12)}
 /* ---------- the core ---------- */
 #orb{position:absolute;left:390px;top:58px;width:820px;height:700px}
 #orb canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-.lbl{position:absolute;opacity:0;transform:translate(-50%,-170%);font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ice);white-space:nowrap;pointer-events:none;transition:opacity .3s;text-shadow:0 0 8px rgba(111,227,255,.7)}
+.lbl{position:absolute;opacity:0;transform:translate(-50%,-170%);font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ice);white-space:nowrap;pointer-events:none;transition:opacity .3s;text-shadow:0 0 8px rgba(var(--ir),var(--ig),var(--ib),.7)}
 .lbl.r{color:var(--red);text-shadow:0 0 8px rgba(255,59,48,.7)}
 
 .caps{position:absolute;left:430px;right:430px;top:726px;text-align:center;z-index:3}
@@ -164,14 +181,19 @@ body.pointer .tile:hover,.tile:focus-visible{background:rgba(111,227,255,.12)}
 .reply.over{-webkit-mask-image:linear-gradient(transparent,#000 16%,#000 84%,transparent);mask-image:linear-gradient(transparent,#000 16%,#000 84%,transparent)}
 .show{opacity:1}
 
-.phone{position:absolute!important;left:72px;bottom:62px;width:400px;opacity:0;transform:translateY(12px);transition:opacity .4s,transform .4s;z-index:3}
-.phone.show{opacity:1;transform:none}
+/* The phone chat sits in the left column under the volume sliders, so it can never cover them. When the column is
+   full, the reminders and then the calendar step aside while it shows (see fitPhone in wall.js). */
+.phone{display:none}
+.phone.show{display:block;animation:rise .4s}
+@keyframes rise{from{opacity:0;transform:translateY(12px)}}
+.left.tight #w-rem,.left.tighter #w-cal{display:none}
 .phone .k{justify-content:space-between}
 .phone .k::after{display:none}
-.phone .q{font-size:21px;margin:2px 0 6px}
-.phone .a{font-size:18px;color:var(--mute)}
+.phone .q{font-size:21px;line-height:1.25;margin:2px 0 6px;max-height:2.5em;overflow:hidden}
+.phone .a{font-size:18px;line-height:1.3;color:var(--mute);max-height:6.5em;overflow:hidden}
+.phone .a.over{-webkit-mask-image:linear-gradient(transparent,#000 12%,#000 88%,transparent);mask-image:linear-gradient(transparent,#000 12%,#000 88%,transparent)}
 
 .conn{position:absolute;right:84px;bottom:58px;font:500 13px var(--mono);letter-spacing:.2em;color:var(--red);text-transform:uppercase;z-index:4}
 .ask{z-index:6;position:absolute;left:500px;right:500px;bottom:44px;text-align:center}
-.ask input{width:100%;height:60px;border:1px solid var(--ice2);background:rgba(5,20,26,.9);color:var(--ink);font:500 24px var(--disp);padding:0 24px;outline:none;caret-color:var(--ice);box-shadow:0 0 24px rgba(111,227,255,.15)}
+.ask input{width:100%;height:60px;border:1px solid var(--ice2);background:rgba(5,20,26,.9);color:var(--ink);font:500 24px var(--disp);padding:0 24px;outline:none;caret-color:var(--ice);box-shadow:0 0 24px rgba(var(--ir),var(--ig),var(--ib),.15)}
 .ask span{display:block;margin-top:8px;font:400 12px var(--mono);letter-spacing:.18em;color:var(--mute);text-transform:uppercase}

@@ -18,7 +18,7 @@
   <header class="bar">
     <div class="sys"><span class="logo">STERLING</span><span class="sep">//</span><span id="where">BEDROOM</span></div>
     <div class="badge" id="badge" hidden></div>
-    <div class="sys right"><button class="pill mic" id="mic" hidden>JABRA MIC ON</button><button class="pill" id="appr" hidden><b id="apprN">0</b> AWAITING APPROVAL</button><span id="link" class="link">LINK</span><span class="ver" id="ver"></span></div>
+    <div class="sys right"><button class="pill deepb" id="deep" aria-pressed="false">DEEP THINK</button><button class="pill mic" id="mic" hidden>JABRA MIC ON</button><button class="pill" id="appr" hidden><b id="apprN">0</b> AWAITING APPROVAL</button><span id="link" class="link">LINK</span><span class="ver" id="ver"></span></div>
   </header>
 
   <aside class="col left">
@@ -33,6 +33,7 @@
       <div class="vrow" data-which="music" hidden><span>Music</span><div class="slider" role="slider" tabindex="0" aria-label="Music volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></div><b></b></div>
       <div class="vrow" data-which="voice" hidden><span>Voice</span><div class="slider" role="slider" tabindex="0" aria-label="Sterling's voice volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></div><b></b></div>
     </div>
+    <div class="panel phone" id="phone"><div class="k"><span>From your phone</span><span>silent</span></div><div class="q" id="pq"></div><div class="a" id="pa"></div></div>
   </aside>
 
   <aside class="col right">
@@ -47,7 +48,6 @@
     <div class="reply" id="reply"></div>
   </div>
 
-  <div class="panel phone" id="phone"><div class="k"><span>From your phone</span><span>silent</span></div><div class="q" id="pq"></div><div class="a" id="pa"></div></div>
   <div class="sheet" id="apprSheet" hidden role="dialog" aria-label="Waiting for your approval">
     <div class="panel"><div class="k">Waiting for your approval</div><div id="apprList" class="alist"></div>
       <button class="shut" id="apprClose">Close</button></div>

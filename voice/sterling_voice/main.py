@@ -292,6 +292,8 @@ def main() -> None:
     # Where Sterling speaks: the speakerphone itself, or an ALSA device such as "soundbar". The speakerphone's
     # echo cancelling can't hear another speaker, so the mic stays deaf a little longer after speech then.
     out = os.getenv("VOICE_OUT", "").strip() or None
+    if out and out.lower() == "jabra":   # the speakerphone itself, the same as leaving it empty
+        out = None
     core = os.getenv("VOICE_CORE", "ws://127.0.0.1:8000/ws")
     # On the box itself core lets the voice service in without the PIN (and a token in the URL would be logged).
     q = {"device": "voice"} | ({"token": os.environ["VOICE_TOKEN"]} if os.getenv("VOICE_TOKEN") else {})

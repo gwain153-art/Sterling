@@ -14,8 +14,10 @@ from dataclasses import dataclass, field
 
 from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, NoCalendarList, valid_addresses
 from .gmail import fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list
+from .browser import Browser, BrowserError
 from .fastlane import NEEDS
 from .home import HomeError
+from .host import NEEDS_APPROVAL, SERVICES, SETTINGS, Host
 from .upgrades import ACTIVE, WORDS
 
 REMIND = ["Reminders", "Phone"]
@@ -269,6 +271,9 @@ class Actions:
         self._sleep = asyncio.sleep
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
+        self.host = Host(getattr(settings, "host_socket", None))
+        self.browser = Browser(self.host, getattr(settings, "browser_cdp", ""))
+        self.screen = None            # async (night=, reload=) -> None: the hub's side of screen_control
         self.to_voice = None
         self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
         self.gmail = None                  # George's Google account: Gmail and Calendar (gmail.Gmail), set by the hub
@@ -1449,8 +1454,98 @@ class Actions:
             return self._cal_done(f"Deleted from his calendar: {fmt_cal(ev)}.")
         return await self._gmail(work, done)
 
+    # ---------- Sterling's own systems ----------
+    def deep(self) -> bool:
+        """Deep Think: chat answers come from the bigger model until it's switched off."""
+        return self.mem.get("deep_think", "") == "1"
+
+    def set_deep(self, on: bool) -> Result:
+        self.mem.set("deep_think", "1" if on else "0")
+        return Result("Deep Think is on: answers come from Claude Opus, which costs about twice as much." if on
+                      else "Deep Think is off.", ["Claude"], changed=True)
+
+    async def screen_control(self, night: str | None = None, deep_think: bool | None = None, reload: bool = False) -> Result:
+        """The wall's own buttons: night mode, Deep Think, and reloading a stuck screen."""
+        said = []
+        if night in ("on", "off", "auto"):
+            said.append({"on": "Night mode is on.", "off": "Night mode is off.", "auto": "Night mode follows the clock."}[night])
+        if night in ("on", "off", "auto") or reload:
+            if self.screen is None:
+                return fail("I can't reach the wall screen.")
+            await self.screen(night=night, reload=reload)
+        if isinstance(deep_think, bool):
+            said.append(self.set_deep(deep_think).reply)
+        if reload:
+            said.append("Told the wall screen to reload.")
+        return Result(" ".join(said), ["Claude"], changed=True) if said else fail("Nothing to change.")
+
+    async def system_status(self) -> Result:
+        r = await self.host.ask("status")
+        if not r.get("ok"):
+            return fail(f"I couldn't check: {r.get('error', 'no reason given')}.")
+        m = r["machine"]
+        return Result("\n".join(
+            ["Services:"] + [f"- {k}: {v}" for k, v in r["services"].items()]
+            + [f"Mini PC: {m['disk_free_gb']} GB disk free, {m['memory_free_gb']} GB memory free, load {m['load']}, up {m['up_hours']} hours.",
+               f"Claude this month: {self.mem.tokens_this_month():,} of {self.s.monthly_token_cap:,} tokens, about ${self.mem.usd_this_month():.2f}.",
+               f"Deep Think: {'on' if self.deep() else 'off'}. Browser window: {'open' if r.get('browser') else 'closed'}.",
+               "Settings (an empty one uses its default):"]
+            + [f"- {k} = {v['value'] or '(default)'}: {v['what']}; {v['allowed']}" + ("; needs George's approval" if k in NEEDS_APPROVAL else "")
+               for k, v in r["settings"].items()]))
+
+    async def system_restart(self, service: str) -> Result:
+        service = str(service).strip().lower()
+        if service not in SERVICES:
+            return fail(f"I can only restart: {', '.join(SERVICES)}.")
+        return self._from_host(await self.host.ask("restart", service=service))
+
+    async def system_setting(self, key: str, value: str) -> Result:
+        key, value = str(key).strip().upper(), str(value).strip()
+        if key not in SETTINGS:
+            return fail(f"I can only change: {', '.join(SETTINGS)}.")
+        if key in NEEDS_APPROVAL:
+            if not re.fullmatch(r"\d+(\.\d+)?", value):
+                return fail("That needs to be a number.")
+            self.mem.add_approval(f"Change {key} to {value}", "A safety limit, so it only changes if you approve it. Sterling restarts to use it.",
+                                  {"kind": "setting", "key": key, "value": value})
+            return Result(f"Changing {key} to {value} is waiting for George's approval. Nothing has changed yet.", ["Phone"], changed=True)
+        return self._from_host(await self.host.ask("set", key=key, value=value))
+
+    @staticmethod
+    def _from_host(r: dict) -> Result:
+        return Result(r["text"], ["Claude"], changed=True) if r.get("ok") else fail(f"Not done: {r.get('error', 'no reason given')}.")
+
+    # ---------- the browser ----------
+    async def browse(self, what: str, **a) -> Result:
+        """One browser action. A click that could submit, buy or delete becomes an approval instead (see browser.py)."""
+        try:
+            if what == "open":
+                return Result(await self.browser.open(a["url"]), ["Browser"])
+            if what == "fill":
+                return Result(await self.browser.fill(a["ref"], a["label"], a["text"]), ["Browser"])
+            if what == "click":
+                text, ask = await self.browser.click(a["ref"], a["label"], enter=bool(a.get("enter")))
+                if ask is None:
+                    return Result(text, ["Browser"])
+                button = f"Press Enter in \"{ask['label']}\"" if ask["enter"] else f"Click \"{ask['label'] or 'a button with no name'}\""
+                self.mem.add_approval(f"{button} on {ask['site']}", f"{ask['page']}\n{ask['url'][:300]}" + (f"\n\n{ask['fields']}" if ask["fields"] else ""),
+                                      {"kind": "browser", "click": {k: v for k, v in ask.items() if k != "fields"}})
+                return Result(f"Not clicked yet: {button} is waiting for George's tap in his approvals (wall or phone). "
+                              f"Don't touch the page until then, or it has to be asked again. What's filled in:\n{ask['fields'] or '(nothing)'}",
+                              ["Browser", "Phone"], changed=True)
+            return Result(await {"back": self.browser.back, "look": self.browser.look, "close": self.browser.close}[what](), ["Browser"])
+        except BrowserError as e:
+            return fail(str(e))
+
     async def run_approved(self, action: dict, approval_id: int | None = None) -> Result:
         kind = action.get("kind")
+        if kind == "browser":
+            try:
+                return Result(await self.browser.approved(action["click"]), ["Browser"], changed=True)
+            except BrowserError as e:
+                return fail(str(e))
+        if kind == "setting":
+            return self._from_host(await self.host.ask("set", key=action["key"], value=action["value"]))
         if kind == "email":
             return await self._gmail(lambda: self.gmail.send(action.get("to", ""), action.get("subject", ""), action.get("body", ""),
                                                              action.get("reply_to")),
