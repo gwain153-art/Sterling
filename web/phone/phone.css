@@ -144,8 +144,9 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .slider:not(.drag) .fill{transition:width .25s}.slider:not(.drag) .knob{transition:left .25s}
 .slider:focus-visible::before{outline:1px solid var(--ice2);outline-offset:6px}
 .vrow.held b{color:var(--ice)}
-/* the skip button on the music row: plain black and white, inverted while pressed */
-.skip{flex:none;font:500 11px var(--mono);letter-spacing:.16em;color:#fff;background:#000;border:1px solid #fff;padding:0 12px;height:36px}
+/* the skip button in the Soundbar's tile, top right: plain black and white, inverted while pressed */
+.skip{position:absolute;top:8px;right:8px;display:flex;align-items:center;font:500 11px var(--mono);letter-spacing:.16em;color:#fff;background:#000;border:1px solid #fff;padding:0 12px;height:36px}
+.tile:has(.skip) small{padding-right:72px}
 .skip:active{background:#fff;color:#000}
 .seg{display:flex;border:1px solid var(--dim);padding:3px}
 .seg button{flex:1;height:40px;font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}

@@ -30,6 +30,10 @@ export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" 
 // Speaker tiles get a small volume pair. Spans, because the tile itself is already a button.
 // What a tap on a tile does.
 export const tapAction = (d) => devAction(d);
+// The skip button in the Soundbar's tile (the speaker the music slider controls): the next song, the same as
+// saying "next". A span, because the tile itself is already a button; the tile's click handler checks it first.
+export const SKIP = `<span class="skip" role="button" aria-label="Skip to the next song">SKIP</span>`;
+export const isMusic = (s, d) => !!s.volume && d.id === s.volume.music;
 
 export function statusText(link, s) {
   if (link === "offline" || link === "connecting") return "Reconnecting…";
@@ -102,8 +106,6 @@ export function bindVolume(box, send) {
     const r = sl.getBoundingClientRect();
     return ((e.clientX - r.left) / r.width) * 100;
   };
-  // The skip button on the music row: the next song on the Soundbar, the same as saying "next".
-  box.addEventListener("click", (e) => { if (e.target.closest(".skip")) send({t: "skip"}); });
   box.addEventListener("pointerdown", (e) => {
     const sl = e.target.closest(".slider");
     if (!sl) return;

@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -144,15 +144,15 @@ function renderMail(m) {
 // ---------- live data ----------
 // The right column holds one tile per discovered device. Nothing that isn't connected is shown.
 let last = null, loadedVersion = null, reloading = false, liveReply = "";
-function renderDevices(r) {
-  const box = $("devs");
+function renderDevices(s) {
+  const r = s.room, box = $("devs");
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
   box.className = `devs n${Math.min(r.devices.length, 9)}`;
   box.innerHTML = r.devices.map((d) => {
     const sub = devSub(d), lvl = devLevel(d), sw = devColour(d);
     const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
     return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div>`
-      + `<div class="row1"><div class="v">${esc(devText(d))}</div>${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
+      + `<div class="row1"><div class="v">${esc(devText(d))}</div>${isMusic(s, d) ? SKIP : ""}${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
       + `${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${meter}</button>`;
   }).join("");
 }
@@ -163,7 +163,7 @@ function render(s) {
   last = s;
   const r = s.room;
   orb.setNodes(s.nodes);
-  renderDevices(r);
+  renderDevices(s);
   renderVolume($("w-vol"), s);
   renderAgenda(s.calendar_on ?? r.calendar, s.agenda || []);
   renderMail(s.mail || {status: "not set up", items: []});
@@ -244,6 +244,7 @@ link.on("state", render)
 // Tiles: the same as a tap on the phone.
 $("devs").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
+  if (t && e.target.closest(".skip")) return link.send({t: "skip"});  // the Soundbar's skip button, not a tap on its tile
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d)});
 });

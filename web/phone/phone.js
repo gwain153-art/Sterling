@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -123,7 +123,8 @@ renderPrivate();
 $("tiles").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
   if (!t || !state) return;
-  if (t.dataset.id) {
+  if (e.target.closest(".skip")) link.send({t: "skip"});  // the Soundbar's skip button, not a tap on its tile
+  else if (t.dataset.id) {
     const d = state.room.devices.find((x) => x.id === t.dataset.id);
     if (d) link.send({t: "device", ...tapAction(d)});
   } else if (t.dataset.cal) { view("chat"); send("what's next"); }
@@ -132,7 +133,7 @@ $("tiles").addEventListener("click", (e) => {
 function renderTiles(s) {
   const r = s.room;
   const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d),
-    lvl: devLevel(d), sw: devColour(d), ml: devMeterLabel(d)}));
+    lvl: devLevel(d), sw: devColour(d), ml: devMeterLabel(d), skip: isMusic(s, d)}));
   if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
   const box = $("tiles");
   box.hidden = !tiles.length;
@@ -140,7 +141,7 @@ function renderTiles(s) {
   const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
   box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : 'data-cal="1"'}><small>${esc(t.k)}</small>`
     + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw};color:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
-    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}</button>`).join("");
+    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.skip ? SKIP : ""}</button>`).join("");
 }
 
 function renderSugg(s) {

@@ -32,6 +32,17 @@ def test_volume_sliders_cannot_get_stuck_mid_drag():
     assert "DRAG_STALE_MS) drag.end(false)" in js                     # and so does time, as a backstop
     assert ".slider.drag" not in js                                   # updates skip only a live drag
 
+def test_skip_button_is_in_the_soundbar_tile_not_by_the_music_slider():
+    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
+    fmt = c.get("/s/shared/fmt.js").text
+    assert 'class="skip"' in fmt and "d.id === s.volume.music" in fmt   # only on the speaker the slider controls
+    assert ".skip" not in fmt[fmt.index("export function bindVolume"):]  # gone from the volume rows
+    for page, js in (("/wall", "/s/wall/wall.js"), ("/phone", "/s/phone/phone.js")):
+        assert "skip" not in c.get(page).text.lower()
+        src = c.get(js).text
+        assert "isMusic(s, d)" in src and "SKIP" in src                # drawn in the Soundbar's tile
+        assert 'e.target.closest(".skip")' in src and 'link.send({t: "skip"})' in src   # same action as before
+
 
 def test_wall_needs_pin_when_not_on_the_box():
     app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
