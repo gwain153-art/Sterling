@@ -20,6 +20,19 @@ def test_pin_required_off_box_and_pages_served():
         seen = [ws.receive_json() for _ in range(4)]
         assert any(m.get("text") == "Demo lamp off." for m in seen)
 
+def test_volume_sliders_cannot_get_stuck_mid_drag():
+    """A drag must end however the touch ends, or the slider ignores every update until the wall is reloaded."""
+    app = create_app(settings(pin=""), memory=Memory(":memory:"), background=False)
+    js = TestClient(app).get("/s/shared/fmt.js").text
+    drag = js[js.index('box.addEventListener("pointerdown"'):js.index("let keyTimer")]
+    assert 'addEventListener("pointerup", up)' in drag and 'removeEventListener("pointerup", up)' in drag
+    assert 'sl.addEventListener("lostpointercapture", up)' in drag   # the browser dropping the touch
+    assert "ev.pointerId === id" in drag                              # only the finger that started it
+    assert "drags.get(sl)?.end(false)" in drag                        # a new touch clears an unfinished drag
+    assert "DRAG_STALE_MS) drag.end(false)" in js                     # and so does time, as a backstop
+    assert ".slider.drag" not in js                                   # updates skip only a live drag
+
+
 def test_wall_needs_pin_when_not_on_the_box():
     app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
     with TestClient(app).websocket_connect("/ws?device=wall") as ws:

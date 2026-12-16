@@ -61,7 +61,11 @@ export const devMeterLabel = (d) => (d.kind === "light" ? "Brightness" : d.kind 
 // voice. Each row is [data-which] holding a .slider and a <b> for the number. Drag or tap anywhere on the bar;
 // the value is sent once, when let go. Updates never move a slider being dragged, and for a few seconds after
 // a change the slider keeps George's value, so it doesn't jump back while the speaker catches up.
-const HOLD_MS = 8000;
+// A drag ends however the touch ends: lifted (on or off the bar), cancelled, or dropped by the browser
+// (lostpointercapture, e.g. when the row is hidden mid-drag). As a backstop, a drag with no touch for
+// DRAG_STALE_MS is let go, so a lost event can never leave a slider stuck until the screen is reloaded.
+const HOLD_MS = 8000, DRAG_STALE_MS = 10000;
+const drags = new WeakMap();  // slider -> {end, at} while it's being dragged
 function showVol(row, v) {
   v = Math.round(Math.max(0, Math.min(100, v)));
   const sl = row.querySelector(".slider");
@@ -76,7 +80,9 @@ export function renderVolume(box, s) {
   box.querySelectorAll("[data-which]").forEach((row) => {
     const val = vals[row.dataset.which];
     row.hidden = val == null;
-    if (val == null || row.querySelector(".slider.drag")) return;
+    const sl = row.querySelector(".slider"), drag = drags.get(sl);
+    if (drag && Date.now() - drag.at > DRAG_STALE_MS) drag.end(false);  // a drag the browser never finished
+    if (val == null || drags.has(sl)) return;
     const held = Number(row.dataset.held || 0), mine = Number(row.dataset.mine);
     if (held > Date.now() && Math.abs(val - mine) > 1) return;  // the speaker hasn't caught up yet
     row.dataset.held = 0;
@@ -102,21 +108,31 @@ export function bindVolume(box, send) {
     const sl = e.target.closest(".slider");
     if (!sl) return;
     e.preventDefault();
-    const row = sl.closest("[data-which]");
-    try { sl.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks */ }
+    drags.get(sl)?.end(false);  // an earlier drag that never got its pointerup
+    const row = sl.closest("[data-which]"), id = e.pointerId;
+    try { sl.setPointerCapture(id); } catch { /* a pointer the browser no longer tracks */ }
     sl.classList.add("drag");
     let v = showVol(row, at(sl, e));
-    const move = (ev) => { v = showVol(row, at(sl, ev)); };
-    const up = () => {
+    // Moves and lifts are heard on the window, so a finger lifted off the bar still ends the drag;
+    // only this pointer counts, so a second finger or the palm can't confuse it.
+    const move = (ev) => { if (ev.pointerId === id) { drag.at = Date.now(); v = showVol(row, at(sl, ev)); } };
+    const up = (ev) => { if (ev.pointerId === id) end(true); };
+    const end = (keep) => {
+      if (drags.get(sl) !== drag) return;  // already ended (lostpointercapture follows pointerup)
+      drags.delete(sl);
       sl.classList.remove("drag");
-      sl.removeEventListener("pointermove", move);
-      sl.removeEventListener("pointerup", up);
-      sl.removeEventListener("pointercancel", up);
-      commit(row, v);
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      sl.removeEventListener("lostpointercapture", up);
+      if (keep) commit(row, v);
     };
-    sl.addEventListener("pointermove", move);
-    sl.addEventListener("pointerup", up);
-    sl.addEventListener("pointercancel", up);
+    const drag = {end, at: Date.now()};
+    drags.set(sl, drag);
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+    sl.addEventListener("lostpointercapture", up);
   });
   let keyTimer;
   box.addEventListener("keydown", (e) => {
