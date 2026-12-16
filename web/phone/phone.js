@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -124,6 +124,7 @@ $("tiles").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
   if (!t || !state) return;
   if (e.target.closest(".skip")) skipOnce(() => link.send({t: "skip"}));  // the Soundbar's skip button, not a tap on its tile
+  else if (e.target.closest(".vrow")) return;  // the music slider and its volume buttons (bindVolume)
   else if (t.dataset.id) {
     const d = state.room.devices.find((x) => x.id === t.dataset.id);
     if (d) link.send({t: "device", ...tapAction(d)});
@@ -132,22 +133,27 @@ $("tiles").addEventListener("click", (e) => {
 });
 
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+// The Soundbar's tile spans the row, with the music slider in place of its meter; the tiles wait while it's being dragged.
 function renderTiles(s) {
   const r = s.room;
+  if (midDrag($("tiles"))) return;
   const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d),
-    lvl: devLevel(d), sw: devColour(d), ml: devMeterLabel(d), skip: isMusic(s, d)}));
+    lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
   if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
   if (r.weather) {  // tap for the next few days
     const next = (s.forecast || []).find((d) => wxDay(d.date) !== "Today");
     tiles.push({wx: 1, k: "Weather", v: cap(r.weather), sub: next ? `${wxDay(next.date)}: ${wxCond(next.condition)}, ${wxTemps(next)}` : ""});
   }
+  const halves = tiles.filter((t) => !t.music);  // an odd one out spans its row too, so there's never a gap
+  if (halves.length % 2) halves[halves.length - 1].wide = true;
   const box = $("tiles");
   box.hidden = !tiles.length;
-  box.className = `tiles n${Math.min(tiles.length, 9)}${tiles.length % 2 ? " odd" : ""}`;
+  box.className = `tiles n${Math.min(tiles.length, 9)}`;
   const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
-  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
+  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${t.music ? " music" : t.wide ? " wide" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
     + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw};color:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
-    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.skip ? SKIP : ""}</button>`).join("");
+    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.music ? MUSIC_ROW + SKIP : ""}</button>`).join("");
+  renderVolume(box, s);
 }
 
 function renderSugg(s) {
@@ -206,9 +212,10 @@ function renderInbox() {
   const o = state.night_override;
   const choice = o === true ? "on" : o === false ? "off" : "auto";
   document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
-  renderVolume($("vol"), state);
+  $("vol").hidden = !renderVolume($("vol"), state);
 }
-bindVolume($("vol"), (m) => link.send(m));  // music on the Soundbar, and Sterling's own voice
+bindVolume($("tiles"), (m) => link.send(m));  // music, in the Soundbar's tile
+bindVolume($("vol"), (m) => link.send(m));    // Sterling's own voice
 // Ideas: Sterling's own suggestions for upgrades. "Ask for this" turns one into a normal approval.
 function renderIdeas() {
   const ideas = state.ideas || [], busy = !!state.ideas_busy;

@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -152,17 +152,19 @@ function renderWeather(now, days) {
 
 // ---------- live data ----------
 // The right column holds one tile per discovered device. Nothing that isn't connected is shown.
+// The Soundbar's tile has the music slider in place of its meter; the tiles wait while it's being dragged.
 let last = null, loadedVersion = null, reloading = false, liveReply = "";
 function renderDevices(s) {
   const r = s.room, box = $("devs");
+  if (midDrag(box)) return;
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
   box.className = `devs n${Math.min(r.devices.length, 9)}`;
   box.innerHTML = r.devices.map((d) => {
-    const sub = devSub(d), lvl = devLevel(d), sw = devColour(d);
+    const music = isMusic(s, d), sub = devSub(d), lvl = music ? null : devLevel(d), sw = devColour(d);
     const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
     return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div>`
-      + `<div class="row1"><div class="v">${esc(devText(d))}</div>${isMusic(s, d) ? SKIP : ""}${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
-      + `${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${meter}</button>`;
+      + `<div class="row1"><div class="v">${esc(devText(d))}</div>${music ? SKIP : ""}${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
+      + `${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${music ? MUSIC_ROW : meter}</button>`;
   }).join("");
 }
 
@@ -173,7 +175,8 @@ function render(s) {
   const r = s.room;
   orb.setNodes(s.nodes);
   renderDevices(s);
-  renderVolume($("w-vol"), s);
+  renderVolume($("devs"), s);  // the music slider, in the Soundbar's tile
+  $("w-vol").hidden = !renderVolume($("w-vol"), s);  // Sterling's voice
   renderAgenda(s.calendar_on ?? r.calendar, s.agenda || []);
   renderMail(s.mail || {status: "not set up", items: []});
   $("w-rem").hidden = !s.reminders.length;  // no empty panel
@@ -253,12 +256,14 @@ link.on("state", render)
 $("devs").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
   if (t && e.target.closest(".skip")) return skipOnce(() => link.send({t: "skip"}));  // the Soundbar's skip button, not a tap on its tile
+  if (e.target.closest(".vrow")) return;  // the music slider and its volume buttons (bindVolume)
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d)});
 });
 $("deep").addEventListener("click", () => link.send({t: "deep", on: !deep}));
 $("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted
-bindVolume($("w-vol"), (m) => link.send(m));  // music on the Soundbar, and Sterling's own voice
+bindVolume($("devs"), (m) => link.send(m));   // music, in the Soundbar's tile
+bindVolume($("w-vol"), (m) => link.send(m));  // Sterling's own voice
 $("appr").addEventListener("click", openApprovals);
 $("apprClose").addEventListener("click", closeApprovals);
 $("apprSheet").addEventListener("click", (e) => {

@@ -45,6 +45,28 @@ def test_skip_button_is_in_the_soundbar_tile_not_by_the_music_slider():
         assert 'skipOnce(() => link.send({t: "skip"}))' in src         # locked briefly after each press
     assert "export function skipOnce" in fmt and "SKIP_LOCK_MS" in fmt
 
+def test_music_slider_is_in_the_soundbar_tile_on_wall_and_phone():
+    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
+    fmt = c.get("/s/shared/fmt.js").text
+    row = fmt[fmt.index("export const MUSIC_ROW"):fmt.index("// One press, one song")]
+    assert 'data-which="music"' in row and 'role="slider"' in row and 'aria-label="Music volume"' in row
+    assert 'data-nudge="volume_down"' in row and 'data-nudge="volume_up"' in row       # the down and up buttons
+    assert 'send({t: "device", id: t.dataset.id, action: n.dataset.nudge})' in fmt     # the tile's own volume_up/down
+    assert "holds[which]" in fmt and "row.dataset.held" not in fmt   # the value just set survives a redraw
+    assert 'which !== "music"' in fmt                                # shows even before the speaker reports a volume
+    for page, js, box in (("/wall", "/s/wall/wall.js", "devs"), ("/phone", "/s/phone/phone.js", "tiles")):
+        html, src = c.get(page).text, c.get(js).text
+        assert 'data-which="music"' not in html and 'data-which="voice"' in html   # voice stays in its panel
+        assert "MUSIC_ROW" in src and "isMusic(s, d)" in src and "SKIP" in src     # slider and skip, in the same tile
+        assert f'bindVolume($("{box}")' in src and "renderVolume(" in src
+        assert "if (midDrag(" in src                                   # a redraw never pulls the slider from under a finger
+        assert 'e.target.closest(".vrow")) return' in src              # dragging doesn't also play/pause the tile
+    for css in ("/s/wall/wall.css", "/s/phone/phone.css"):
+        s = c.get(css).text
+        assert ".nudge{" in s and "background:#000;border:1px solid #fff" in s[s.index(".nudge{"):]   # Mono black and white
+        assert ".vrow>span:not([class])" in s                          # label width doesn't squash the slider
+    assert ".tile.music,.tile.wide{grid-column:1/-1}" in c.get("/s/phone/phone.css").text
+
 
 def test_weather_on_wall_and_phone_and_the_zoomed_out_wall_keeps_touch_targets_big():
     import re

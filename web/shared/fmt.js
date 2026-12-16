@@ -36,13 +36,17 @@ export const devSub = (d) => (d.kind === "heating" && d.target != null ? `set to
 export const devOn = (d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.playing : false);
 // What a tap on a tile does (the same on the phone and the wall).
 export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" : "toggle"});
-// Speaker tiles get a small volume pair. Spans, because the tile itself is already a button.
 // What a tap on a tile does.
 export const tapAction = (d) => devAction(d);
 // The skip button in the Soundbar's tile (the speaker the music slider controls): the next song, the same as
 // saying "next". A span, because the tile itself is already a button; the tile's click handler checks it first.
 export const SKIP = `<span class="skip" role="button" aria-label="Skip to the next song">SKIP</span>`;
 export const isMusic = (s, d) => !!s.volume && d.id === s.volume.music;
+// The music volume slider, in the Soundbar's tile, with volume down and up either side (see bindVolume).
+// Spans, because the tile itself is already a button; the tile's click handler leaves the row alone.
+export const MUSIC_ROW = `<span class="vrow" data-which="music"><span class="nudge" data-nudge="volume_down" role="button" aria-label="Music volume down">−</span>`
+  + `<span class="slider" role="slider" tabindex="0" aria-label="Music volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></span>`
+  + `<span class="nudge" data-nudge="volume_up" role="button" aria-label="Music volume up">+</span><b></b></span>`;
 // One press, one song: after a press the button ignores taps for SKIP_LOCK_MS, so a double-fired touch and
 // click, a bounce or impatient extra taps can't send "next" again. Sterling holds its own lock too.
 const SKIP_LOCK_MS = 1500;
@@ -81,47 +85,78 @@ export function devColour(d) {
 // The label above a meter.
 export const devMeterLabel = (d) => (d.kind === "light" ? "Brightness" : d.kind === "media" ? "Volume" : d.kind === "heating" ? "Room" : "");
 
-// The two volume sliders (the same on the phone and the wall): the music on the Soundbar, and Sterling's own
-// voice. Each row is [data-which] holding a .slider and a <b> for the number. Drag or tap anywhere on the bar;
-// the value is sent once, when let go. Updates never move a slider being dragged, and for a few seconds after
-// a change the slider keeps George's value, so it doesn't jump back while the speaker catches up.
+// The two volume sliders (the same on the phone and the wall): the music, in the Soundbar's tile, and
+// Sterling's own voice, in the Volume panel. Each row is [data-which] holding a .slider and a <b> for the number.
+// Drag or tap anywhere on the bar; the value is sent once, when let go. Updates never move a slider being
+// dragged (and the tiles aren't redrawn under one, see midDrag), and for a few seconds after a change the
+// slider keeps George's value, so it doesn't jump back while the speaker catches up.
 // A drag ends however the touch ends: lifted (on or off the bar), cancelled, or dropped by the browser
 // (lostpointercapture, e.g. when the row is hidden mid-drag). As a backstop, a drag with no touch for
 // DRAG_STALE_MS is let go, so a lost event can never leave a slider stuck until the screen is reloaded.
 const HOLD_MS = 8000, DRAG_STALE_MS = 10000;
 const drags = new WeakMap();  // slider -> {end, at} while it's being dragged
+const holds = {};  // which -> {mine, until}: kept here, not on the row, so it survives the tile being redrawn
 function showVol(row, v) {
-  v = Math.round(Math.max(0, Math.min(100, v)));
   const sl = row.querySelector(".slider");
+  if (v == null) {  // the speaker hasn't reported a volume (yet): the slider still sets one
+    sl.style.setProperty("--v", 0);
+    sl.removeAttribute("aria-valuenow");
+    row.querySelector("b").textContent = "–";
+    return null;
+  }
+  v = Math.round(Math.max(0, Math.min(100, v)));
   sl.style.setProperty("--v", v);
   sl.setAttribute("aria-valuenow", v);
   row.querySelector("b").textContent = `${v}%`;
   return v;
 }
+/** True while a slider in box is being dragged: don't redraw it then. Lets go of any drag gone stale. */
+export function midDrag(box) {
+  let live = false;
+  box.querySelectorAll(".slider").forEach((sl) => {
+    const drag = drags.get(sl);
+    if (drag && Date.now() - drag.at > DRAG_STALE_MS) drag.end(false);  // a drag the browser never finished
+    else if (drag) live = true;
+  });
+  return live;
+}
+/** Shows the current volumes in box's rows. True if any row is showing. */
 export function renderVolume(box, s) {
   const v = s.volume || {}, d = s.room.devices.find((x) => x.id === v.music);
   const vals = {music: d && d.volume != null ? d.volume : null, voice: v.voice ?? null};
+  midDrag(box);
+  let shown = false;
   box.querySelectorAll("[data-which]").forEach((row) => {
-    const val = vals[row.dataset.which];
-    row.hidden = val == null;
-    const sl = row.querySelector(".slider"), drag = drags.get(sl);
-    if (drag && Date.now() - drag.at > DRAG_STALE_MS) drag.end(false);  // a drag the browser never finished
-    if (val == null || drags.has(sl)) return;
-    const held = Number(row.dataset.held || 0), mine = Number(row.dataset.mine);
-    if (held > Date.now() && Math.abs(val - mine) > 1) return;  // the speaker hasn't caught up yet
-    row.dataset.held = 0;
+    const which = row.dataset.which, val = vals[which];
+    row.hidden = val == null && which !== "music";  // the music row is only ever in the Soundbar's tile
+    shown ||= !row.hidden;
+    if (row.hidden || drags.has(row.querySelector(".slider"))) return;
+    const h = holds[which];
+    if (h && h.until > Date.now() && (val == null || Math.abs(val - h.mine) > 1)) {  // the speaker hasn't caught up yet
+      row.classList.add("held");
+      showVol(row, h.mine);
+      return;
+    }
+    delete holds[which];
     row.classList.remove("held");
     showVol(row, val);
   });
-  box.hidden = [...box.querySelectorAll("[data-which]")].every((r) => r.hidden);
+  return shown;
 }
 export function bindVolume(box, send) {
+  const hold = (row, v) => { holds[row.dataset.which] = {mine: v, until: Date.now() + HOLD_MS}; };
   const commit = (row, v) => {
-    row.dataset.mine = v;
-    row.dataset.held = Date.now() + HOLD_MS;
+    hold(row, v);
     row.classList.add("held");
     send({t: "volume", which: row.dataset.which, percent: v});
   };
+  // Volume down and up beside the music slider: the same as the speaker's own buttons, or saying "volume up".
+  box.addEventListener("click", (e) => {
+    const n = e.target.closest("[data-nudge]"), t = n && n.closest("[data-id]");
+    if (!t) return;
+    delete holds[n.closest("[data-which]").dataset.which];  // follow the speaker again, not the last value dragged to
+    send({t: "device", id: t.dataset.id, action: n.dataset.nudge});
+  });
   const at = (sl, e) => {
     const r = sl.getBoundingClientRect();
     return ((e.clientX - r.left) / r.width) * 100;
@@ -165,8 +200,7 @@ export function bindVolume(box, send) {
     e.stopPropagation();  // the wall opens its ask box on other keys
     const row = sl.closest("[data-which]");
     const v = showVol(row, Number(sl.getAttribute("aria-valuenow") || 0) + step);
-    row.dataset.mine = v;
-    row.dataset.held = Date.now() + HOLD_MS;
+    hold(row, v);
     clearTimeout(keyTimer);
     keyTimer = setTimeout(() => commit(row, v), 400);
   });
