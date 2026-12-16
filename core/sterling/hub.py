@@ -290,6 +290,9 @@ class Hub:
             await self.press(c, fastlane.Intent("jabra", {"muted": muted}))
         elif kind == "volume" and c.kind in ("wall", "phone"):  # the music and voice sliders
             await self.volume(c, str(msg.get("which", "")), msg.get("percent"))
+        elif kind == "skip" and c.kind in ("wall", "phone"):  # the skip button by the music slider
+            if (d := self.actions.music_speaker()) is not None:
+                await self.press(c, fastlane.Intent("music", {"action": "next"}), target=d.id)
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()

@@ -431,6 +431,25 @@ async def test_music_slider_shows_new_volume_at_once():
 
 
 @pytest.mark.asyncio
+async def test_skip_button_skips_the_soundbar_like_saying_next():
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("media.tv", "media", "TV", playing=True, volume=20),
+                             Device("media.sb", "media", "Soundbar", playing=True, volume=50)]
+    wall, phone, voice = Client(FakeWS(), "wall"), Client(FakeWS(), "phone"), Client(FakeWS(), "voice")
+    await hub.join(wall); await hub.join(phone); await hub.join(voice)
+    await hub.handle(wall, {"t": "skip"})
+    assert hub.home.calls.count(("music", "media.sb", "next")) == 1
+    assert not any(c[:2] == ("music", "media.tv") for c in hub.home.calls)   # only the Soundbar
+    assert not wall.ws.of("msg") and not voice.ws.of("speak") and hub.mem.recent(5) == []  # a button, not a message
+    assert hub.actions.last_music["media.sb"][0] == "next"   # the same action as the music next command
+    await hub.handle(phone, {"t": "skip"})
+    assert hub.home.calls.count(("music", "media.sb", "next")) == 2
+    await hub.handle(voice, {"t": "skip"})   # only the screens have the button
+    assert hub.home.calls.count(("music", "media.sb", "next")) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_tap_that_fails_says_so_on_that_screen():
     from sterling.home import Device, HomeError
     hub = make()

@@ -96,6 +96,8 @@ export function bindVolume(box, send) {
     const r = sl.getBoundingClientRect();
     return ((e.clientX - r.left) / r.width) * 100;
   };
+  // The skip button on the music row: the next song on the Soundbar, the same as saying "next".
+  box.addEventListener("click", (e) => { if (e.target.closest(".skip")) send({t: "skip"}); });
   box.addEventListener("pointerdown", (e) => {
     const sl = e.target.closest(".slider");
     if (!sl) return;

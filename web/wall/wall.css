@@ -133,6 +133,9 @@ body.pointer .tile{cursor:pointer}
 .slider:not(.drag) .fill{transition:width .25s}.slider:not(.drag) .knob{transition:left .25s}
 .slider:focus-visible::before{outline:1px solid var(--ice2);outline-offset:6px}
 .vrow.held b{color:var(--ice)}
+/* the skip button on the music row: plain black and white, inverted while pressed */
+.skip{font:500 12px var(--mono);letter-spacing:.18em;color:#fff;background:#000;border:1px solid #fff;padding:0 14px;height:40px}
+.skip:active{background:#fff;color:#000}
 .rem{font-size:23px;line-height:1.2;padding-left:14px;border-left:2px solid var(--ice2)}
 .rem small{display:block;font:400 13px var(--mono);color:var(--mute);margin-top:3px;letter-spacing:.06em}
 .rems .none{font:400 14px var(--mono);color:#3f5961;letter-spacing:.16em}
