@@ -74,7 +74,7 @@ def check_phone(page, names, absent, label):
         rows = {}
         for b in bs:
             rows.setdefault(round(b[1]), []).append(b)
-        full = all(abs(sum(b[2] for b in r) + 10 * (len(r) - 1) - (grid[1] - 32)) < 3 for r in rows.values())
+        full = all(abs(sum(b[2] for b in r) + 8 * (len(r) - 1) - (grid[1] - 28)) < 3 for r in rows.values())
         check(full, f"phone [{label}]: every tile row is filled edge to edge (no empty gap)")
     chips = page.locator("#sugg button").all_inner_texts()
     check(len(chips) >= 2, f"phone [{label}]: has suggestion chips {chips}")

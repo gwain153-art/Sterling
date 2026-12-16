@@ -46,6 +46,23 @@ def test_skip_button_is_in_the_soundbar_tile_not_by_the_music_slider():
     assert "export function skipOnce" in fmt and "SKIP_LOCK_MS" in fmt
 
 
+def test_weather_on_wall_and_phone_and_the_zoomed_out_wall_keeps_touch_targets_big():
+    import re
+    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
+    fmt = c.get("/s/shared/fmt.js").text
+    assert "export const wxCond" in fmt and "export const wxDay" in fmt and "export const wxTemps" in fmt
+    wall, phone = c.get("/wall").text, c.get("/phone").text
+    assert 'id="w-wx"' in wall and 'id="fc"' in wall and 'id="wx"' not in wall   # a Weather panel, not the old line
+    assert 'id="weather"' in phone and 'id="closeWeather"' in phone
+    assert "s.forecast" in c.get("/s/wall/wall.js").text
+    pjs = c.get("/s/phone/phone.js").text
+    assert "s.forecast" in pjs and 'data-wx="1"' in pjs and "t.dataset.wx" in pjs
+    css = c.get("/s/wall/wall.css").text
+    px = lambda sel, prop: int(re.search(re.escape(sel) + r"\{[^}]*?" + prop + r":(\d+)px", css).group(1))
+    assert px(".slider", "height") >= 48 and px(".skip", "height") >= 40   # still easy to hit
+    assert px(".time", "font-size") < 118 and px(".v", "font-size") < 34   # smaller than before
+
+
 def test_wall_needs_pin_when_not_on_the_box():
     app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
     with TestClient(app).websocket_connect("/ws?device=wall") as ws:

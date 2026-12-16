@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -141,6 +141,15 @@ function renderMail(m) {
     : `<div class="none">Inbox clear</div>`;
 }
 
+// Weather: what it's like now, then a row per day (Home Assistant's forecast, the same as the weather_forecast tool).
+function renderWeather(now, days) {
+  $("w-wx").hidden = !now && !days.length;
+  $("wxNow").hidden = !now;
+  $("wxNow").textContent = now.charAt(0).toUpperCase() + now.slice(1);  // "Cloudy, 8°C", already tidied by Sterling
+  $("fc").innerHTML = days.map((d) => `<div class="fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
+    + `<em>${esc(wxRain(d))}</em><i>${esc(wxTemps(d))}</i></div>`).join("");
+}
+
 // ---------- live data ----------
 // The right column holds one tile per discovered device. Nothing that isn't connected is shown.
 let last = null, loadedVersion = null, reloading = false, liveReply = "";
@@ -188,8 +197,7 @@ function render(s) {
   $("mic").classList.toggle("muted", !!jabra.muted);
   $("mic").textContent = jabra.muted ? "JABRA MUTED" : "JABRA MIC ON";
   stage.classList.toggle("night", !!s.night);
-  $("wx").hidden = !r.weather;
-  $("wx").textContent = r.weather || "";
+  renderWeather(r.weather || "", s.forecast || []);
   $("where").textContent = (s.area || "Home").toUpperCase();
   const badge = s.demo ? "Demo mode" : !r.online ? "Home Assistant offline" : "";
   $("badge").hidden = !badge;

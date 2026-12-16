@@ -26,6 +26,22 @@ async def test_phone_chat_mirrors_silently_to_wall():
     assert wall.ws.of("route")[-1]["labels"] == ["Home Assistant", "Demo lamp"]
 
 @pytest.mark.asyncio
+async def test_weather_panels_get_home_assistants_forecast_and_keep_it_if_a_refresh_fails():
+    hub = make()
+    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    await hub.refresh_feeds()
+    st = wall.ws.of("state")[-1]
+    assert st["room"]["weather"] == "cloudy, 8°C"
+    assert st["forecast"] == hub.home.demo_forecast and st["forecast"][0]["condition"] == "rainy"
+    async def broken():
+        raise RuntimeError("HA timed out")
+    hub.home.forecast = broken
+    await hub.refresh_feeds()
+    assert hub.snapshot()["forecast"] == st["forecast"]   # the last good forecast stays up
+    hub.home.room.weather_entity = ""                       # no weather in Home Assistant: no panel
+    assert hub.snapshot()["forecast"] == []
+
+@pytest.mark.asyncio
 async def test_private_mode_keeps_wall_out():
     hub = make()
     phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")

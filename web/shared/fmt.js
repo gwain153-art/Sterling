@@ -13,6 +13,15 @@ export function when(iso) {
   return dateOnly ? day : `${day} ${t.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})}`;
 }
 
+// Weather (the same on the phone and the wall): Home Assistant's daily forecast, [{date, condition, high, low, rain_mm}].
+export const wxCond = (c) => {
+  const t = String(c || "").replace("partlycloudy", "partly cloudy").replace("clear-night", "clear").replace(/-/g, " ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+export const wxDay = (date) => { const w = when(date); return w.length > 9 ? w.slice(0, 3) : w; };  // "Today", "Tomorrow", "Fri"
+export const wxTemps = (d) => `${d.high == null ? "–" : Math.round(d.high)}° / ${d.low == null ? "–" : Math.round(d.low)}°`;
+export const wxRain = (d) => (d.rain_mm ? `${Math.round(d.rain_mm * 10) / 10} mm` : "");
+
 // Device tiles. Every device here was discovered from Home Assistant; nothing is assumed.
 export const fmtDeg = (n) => `${Math.round(n * 10) / 10}°`;
 export function devText(d) {

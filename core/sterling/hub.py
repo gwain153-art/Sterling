@@ -32,7 +32,7 @@ from .gmail import Gmail
 from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
-FEEDS_EVERY = 120           # seconds between refreshes of the wall's calendar and mail panels
+FEEDS_EVERY = 120           # seconds between refreshes of the calendar, mail and weather panels
 AGENDA_ITEMS, MAIL_ITEMS = 4, 4
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
 WAKE_WINDOW = 600           # the wake-up light still comes on this long after the alarm time (e.g. after a restart)
@@ -108,6 +108,7 @@ class Hub:
         self._recall_next = 0.0      # monotonic time of the next index refresh
         self.agenda: list[dict] = []  # the wall's calendar panel: the next few events
         self.mail: list[dict] = []    # the wall's mail panel: the newest inbox emails (sender and subject only)
+        self.forecast: list[dict] = []  # the Weather panels: the next few days from Home Assistant's weather entity
         self._feeds_next = 0.0
         self._mail_status = ""
         self.proactive = Proactive(self)
@@ -175,6 +176,7 @@ class Hub:
             "calendar_on": self.home.room.calendar or bool(self.actions.gmail and self.actions.gmail.connected),
             "mail": {"status": self.actions.gmail.status() if self.actions.gmail else "not set up",
                      "items": self.mail if self.actions.gmail and self.actions.gmail.connected else DEMO_MAIL if self.s.demo else []},
+            "forecast": self.forecast if self.home.room.weather_entity else [],
             # The two sliders: the music (the Soundbar's own volume, in room) and Sterling's speaking voice.
             "volume": {"music": music.id if (music := self.actions.music_speaker()) else None,
                        "voice": self.actions.voice_volume()},
@@ -661,8 +663,8 @@ class Hub:
             log.warning("notify failed: %s", e)
 
     async def refresh_feeds(self) -> None:
-        """The calendar and mail panels on the wall. Each fails on its own: a broken one keeps its last list."""
-        agenda, mail = self.agenda, self.mail
+        """The calendar, mail and weather panels. Each fails on its own: a broken one keeps its last list."""
+        agenda, mail, forecast = self.agenda, self.mail, self.forecast
         g = self.actions.gmail
         google = g is not None and g.connected
         if google or self.home.room.calendar:
@@ -680,9 +682,14 @@ class Hub:
                 mail = [mail_item(m) for m in await g.search("in:inbox category:primary", MAIL_ITEMS)]
             except Exception as e:
                 log.warning("mail panel: %s", e)
+        if self.home.room.weather_entity:  # the same forecast as the weather_forecast tool
+            try:
+                forecast = await self.home.forecast()
+            except Exception as e:
+                log.warning("weather panel: %s", e)
         status = g.status() if g is not None else ""
-        if (agenda, mail, status) != (self.agenda, self.mail, self._mail_status):
-            self.agenda, self.mail, self._mail_status = agenda, mail, status
+        if (agenda, mail, forecast, status) != (self.agenda, self.mail, self.forecast, self._mail_status):
+            self.agenda, self.mail, self.forecast, self._mail_status = agenda, mail, forecast, status
             await self.push_state()
 
     async def run_forever(self, every: float = 10) -> None:

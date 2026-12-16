@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -127,25 +127,43 @@ $("tiles").addEventListener("click", (e) => {
   else if (t.dataset.id) {
     const d = state.room.devices.find((x) => x.id === t.dataset.id);
     if (d) link.send({t: "device", ...tapAction(d)});
-  } else if (t.dataset.cal) { view("chat"); send("what's next"); }
+  } else if (t.dataset.wx) $("weather").classList.add("open");
+  else if (t.dataset.cal) { view("chat"); send("what's next"); }
 });
 
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 function renderTiles(s) {
   const r = s.room;
   const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d),
     lvl: devLevel(d), sw: devColour(d), ml: devMeterLabel(d), skip: isMusic(s, d)}));
   if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
+  if (r.weather) {  // tap for the next few days
+    const next = (s.forecast || []).find((d) => wxDay(d.date) !== "Today");
+    tiles.push({wx: 1, k: "Weather", v: cap(r.weather), sub: next ? `${wxDay(next.date)}: ${wxCond(next.condition)}, ${wxTemps(next)}` : ""});
+  }
   const box = $("tiles");
   box.hidden = !tiles.length;
   box.className = `tiles n${Math.min(tiles.length, 9)}${tiles.length % 2 ? " odd" : ""}`;
   const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
-  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : 'data-cal="1"'}><small>${esc(t.k)}</small>`
+  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
     + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw};color:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
     + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.skip ? SKIP : ""}</button>`).join("");
 }
 
 function renderSugg(s) {
 }
+
+// ---------- weather ----------
+// Now, then a row per day: Home Assistant's forecast, the same as the weather_forecast tool.
+function renderWeather(s) {
+  const days = s.forecast || [];
+  $("wxNow").innerHTML = `<b>${esc(s.room.weather ? cap(s.room.weather) : "No weather from Home Assistant")}</b>`;
+  $("fcWrap").hidden = !days.length;
+  $("fc").innerHTML = days.map((d) => `<div class="item fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
+    + `<span>${esc([wxTemps(d), wxRain(d)].filter(Boolean).join(" · "))}</span></div>`).join("");
+}
+$("closeWeather").onclick = () => $("weather").classList.remove("open");
+$("weather").addEventListener("click", (e) => { if (e.target.id === "weather") $("weather").classList.remove("open"); });
 
 let loadedVersion = null, reloading = false;
 function render(s) {
@@ -154,6 +172,7 @@ function render(s) {
   loadedVersion = loadedVersion || s.version;
   orb.setNodes(s.nodes);
   renderTiles(s);
+  renderWeather(s);
   renderSugg(s);
   $("ver").textContent = s.version ? `Sterling ${s.version}` : "";
   renderStatus();

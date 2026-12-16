@@ -41,17 +41,18 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 
 /* tiles: HUD panels with bracketed corners and a level meter */
 /* One tile per discovered device (+ calendar). Two columns; an odd last tile spans the row, so any count from 1 up leaves no gap. */
-.tiles{flex:0 1 auto;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:6px 16px 10px;max-height:42vh;overflow-y:auto;scrollbar-width:none}
+/* Zoomed out to match the wall: smaller tiles, tighter gaps; still at least 64px tall, easy to tap. */
+.tiles{flex:0 1 auto;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:6px 14px 8px;max-height:42vh;overflow-y:auto;scrollbar-width:none}
 .tiles::-webkit-scrollbar{display:none}
 .tiles.odd .tile:last-child{grid-column:1/-1}
-.tiles.n1 .tile{min-height:72px}
-.tile{position:relative;background:linear-gradient(180deg,rgba(111,227,255,.06),rgba(111,227,255,.015));border:1px solid var(--line);padding:11px 14px 12px;min-height:88px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;gap:4px;transition:border-color .3s,background .2s}
+.tiles.n1 .tile{min-height:64px}
+.tile{position:relative;background:linear-gradient(180deg,rgba(111,227,255,.06),rgba(111,227,255,.015));border:1px solid var(--line);padding:9px 12px 10px;min-height:76px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;gap:4px;transition:border-color .3s,background .2s}
 .tile::before,.tile::after{content:"";position:absolute;width:10px;height:10px;border:0 solid var(--ice)}
 .tile::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
 .tile::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
 .tile:active{background:rgba(111,227,255,.14)}
 .tile small{font:500 10px/1.2 var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--ice);opacity:.85}
-.tile strong{font:500 21px/1.1 var(--disp);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:8px}
+.tile strong{font:500 19px/1.1 var(--disp);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:8px}
 .tile em{font:400 11px var(--mono);font-style:normal;color:var(--mute)}
 .tile.on{border-color:rgba(111,227,255,.38);background:linear-gradient(180deg,rgba(111,227,255,.11),rgba(111,227,255,.03))}
 .sw{width:11px;height:11px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor}
@@ -118,6 +119,11 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .none{color:var(--mute);font:400 12px var(--mono);letter-spacing:.06em;padding:2px 0 4px}
 .item .detail{display:block;white-space:pre-wrap;margin-top:4px;max-height:40vh;overflow-y:auto}
 .item .sum{font-size:13px;margin:6px 0 0;white-space:pre-wrap}
+/* weather sheet: one row per day */
+.item.fd{display:flex;align-items:baseline;gap:10px;padding:10px 14px}
+.item.fd small{flex:none;width:76px;font:500 10px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ice)}
+.item.fd b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item.fd span{flex:none;font:400 12px var(--mono)}
 .st-failed,.st-rolled_back,.st-blocked{color:var(--red)!important}
 .st-done{color:var(--ice)!important}
 .ver{font:400 10px var(--mono);letter-spacing:.1em;color:#3f5961;text-align:center;margin:12px 0 0}
