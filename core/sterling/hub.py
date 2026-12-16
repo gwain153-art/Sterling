@@ -36,6 +36,7 @@ FEEDS_EVERY = 120           # seconds between refreshes of the wall's calendar a
 AGENDA_ITEMS, MAIL_ITEMS = 4, 4
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
 WAKE_WINDOW = 600           # the wake-up light still comes on this long after the alarm time (e.g. after a restart)
+SKIP_LOCK = 1.2             # seconds after a skip finishes that further skip presses are ignored (one press, one song)
 _ids = itertools.count(1)
 
 
@@ -111,6 +112,8 @@ class Hub:
         self._mail_status = ""
         self.proactive = Proactive(self)
         self._tasks: set = set()
+        self._skip_busy = False       # a skip button press is being sent
+        self._skip_until = 0.0        # monotonic time until which skip presses are ignored
 
     # ---------- sending ----------
     async def _send(self, c: Client, msg: dict) -> None:
@@ -291,8 +294,7 @@ class Hub:
         elif kind == "volume" and c.kind in ("wall", "phone"):  # the music and voice sliders
             await self.volume(c, str(msg.get("which", "")), msg.get("percent"))
         elif kind == "skip" and c.kind in ("wall", "phone"):  # the skip button in the Soundbar's tile
-            if (d := self.actions.music_speaker()) is not None:
-                await self.press(c, fastlane.Intent("music", {"action": "next"}), target=d.id)
+            await self.skip(c)
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
@@ -303,6 +305,20 @@ class Hub:
             self.proactive.seen("at the wall screen")
         elif kind == "mem" and c.kind == "phone":  # memory is George's, edited on his phone only
             await self.edit_memory(c, msg)
+
+    async def skip(self, c: Client) -> None:
+        """The skip button: exactly one "next" per press. Presses while a skip is being sent, or within
+        SKIP_LOCK of it finishing (double-fired taps, taps queued while offline, both screens at once), are ignored."""
+        if self._skip_busy or time.monotonic() < self._skip_until:
+            return
+        if (d := self.actions.music_speaker()) is None:
+            return
+        self._skip_busy = True
+        try:
+            await self.press(c, fastlane.Intent("music", {"action": "next"}), target=d.id)
+        finally:
+            self._skip_busy = False
+            self._skip_until = time.monotonic() + SKIP_LOCK
 
     async def device(self, c: Client, eid: str, action: str) -> None:
         """A tile tap on the phone or the wall. Acts on exactly that device, if it is still connected."""

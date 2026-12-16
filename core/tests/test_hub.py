@@ -443,10 +443,38 @@ async def test_skip_button_skips_the_soundbar_like_saying_next():
     assert not any(c[:2] == ("music", "media.tv") for c in hub.home.calls)   # only the Soundbar
     assert not wall.ws.of("msg") and not voice.ws.of("speak") and hub.mem.recent(5) == []  # a button, not a message
     assert hub.actions.last_music["media.sb"][0] == "next"   # the same action as the music next command
+    hub._skip_until = 0   # a second or two later
     await hub.handle(phone, {"t": "skip"})
     assert hub.home.calls.count(("music", "media.sb", "next")) == 2
+    hub._skip_until = 0
     await hub.handle(voice, {"t": "skip"})   # only the screens have the button
     assert hub.home.calls.count(("music", "media.sb", "next")) == 2
+
+
+@pytest.mark.asyncio
+async def test_skip_button_skips_once_per_press_ignoring_repeats():
+    import asyncio
+    from sterling.home import Device
+    hub = make()
+    hub.home.room.devices = [Device("media.sb", "media", "Soundbar", playing=True, volume=50)]
+    wall, phone = Client(FakeWS(), "wall"), Client(FakeWS(), "phone")
+    await hub.join(wall); await hub.join(phone)
+    nexts = lambda: hub.home.calls.count(("music", "media.sb", "next"))
+    await hub.handle(wall, {"t": "skip"})
+    await hub.handle(wall, {"t": "skip"})    # double-fired touch and click
+    await hub.handle(phone, {"t": "skip"})   # or a tap queued on the phone, straight after
+    assert nexts() == 1
+    hub._skip_until = 0                      # the lock has passed: the next press skips again
+    gate, music = asyncio.Event(), hub.home.music
+    async def slow_music(*a, **k):
+        await gate.wait()
+        return await music(*a, **k)
+    hub.home.music = slow_music
+    first = asyncio.create_task(hub.handle(wall, {"t": "skip"}))
+    await asyncio.sleep(0)
+    await hub.handle(wall, {"t": "skip"})    # pressed again while the slow skip is still being sent
+    gate.set(); await first
+    assert nexts() == 2
 
 
 @pytest.mark.asyncio

@@ -34,6 +34,17 @@ export const tapAction = (d) => devAction(d);
 // saying "next". A span, because the tile itself is already a button; the tile's click handler checks it first.
 export const SKIP = `<span class="skip" role="button" aria-label="Skip to the next song">SKIP</span>`;
 export const isMusic = (s, d) => !!s.volume && d.id === s.volume.music;
+// One press, one song: after a press the button ignores taps for SKIP_LOCK_MS, so a double-fired touch and
+// click, a bounce or impatient extra taps can't send "next" again. Sterling holds its own lock too.
+const SKIP_LOCK_MS = 1500;
+let skipAt = 0;
+export function skipOnce(send) {
+  const now = Date.now();
+  if (now - skipAt < SKIP_LOCK_MS) return false;
+  skipAt = now;
+  send();
+  return true;
+}
 
 export function statusText(link, s) {
   if (link === "offline" || link === "connecting") return "Reconnecting…";

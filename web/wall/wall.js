@@ -3,7 +3,7 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -244,7 +244,7 @@ link.on("state", render)
 // Tiles: the same as a tap on the phone.
 $("devs").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
-  if (t && e.target.closest(".skip")) return link.send({t: "skip"});  // the Soundbar's skip button, not a tap on its tile
+  if (t && e.target.closest(".skip")) return skipOnce(() => link.send({t: "skip"}));  // the Soundbar's skip button, not a tap on its tile
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d)});
 });

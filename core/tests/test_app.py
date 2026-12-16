@@ -42,6 +42,8 @@ def test_skip_button_is_in_the_soundbar_tile_not_by_the_music_slider():
         src = c.get(js).text
         assert "isMusic(s, d)" in src and "SKIP" in src                # drawn in the Soundbar's tile
         assert 'e.target.closest(".skip")' in src and 'link.send({t: "skip"})' in src   # same action as before
+        assert 'skipOnce(() => link.send({t: "skip"}))' in src         # locked briefly after each press
+    assert "export function skipOnce" in fmt and "SKIP_LOCK_MS" in fmt
 
 
 def test_wall_needs_pin_when_not_on_the_box():

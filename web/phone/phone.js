@@ -1,7 +1,7 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, SKIP, isMusic, skipOnce} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -123,7 +123,7 @@ renderPrivate();
 $("tiles").addEventListener("click", (e) => {
   const t = e.target.closest(".tile");
   if (!t || !state) return;
-  if (e.target.closest(".skip")) link.send({t: "skip"});  // the Soundbar's skip button, not a tap on its tile
+  if (e.target.closest(".skip")) skipOnce(() => link.send({t: "skip"}));  // the Soundbar's skip button, not a tap on its tile
   else if (t.dataset.id) {
     const d = state.room.devices.find((x) => x.id === t.dataset.id);
     if (d) link.send({t: "device", ...tapAction(d)});
