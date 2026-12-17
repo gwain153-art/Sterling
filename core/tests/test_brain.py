@@ -308,10 +308,14 @@ async def test_a_single_song_carries_on_with_similar_music():
     s = settings()
     home = FakeHome(s)
     a = Actions(home, Memory(":memory:"), s)
-    await a.play_music("Dreams", "track")
-    assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Dreams", "track", True)
+    a._sleep = _no_sleep
+    _one_song_queue(home, "Fleetwood Mac")
+    await a.play_music("Dreams", "track")                      # the song alone first, so it starts quickly
+    await a._follow
+    assert home.calls[-2] == ("play_music", "media_player.demo_speaker", "Dreams", "track", False)
+    assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Fleetwood Mac", "artist", True, "add")
     await a.play_music("Rumours", "album")
-    assert home.calls[-1] == ("play_music", "media_player.demo_speaker", "Rumours", "album", False)
+    assert ("play_music", "media_player.demo_speaker", "Rumours", "album", False) in home.calls
 
 
 def _one_song_queue(home, artist="Zach Bryan"):
@@ -327,34 +331,37 @@ async def test_a_song_with_nothing_after_it_carries_on_with_the_artists_radio():
     s = settings()
     home = FakeHome(s)
     a = Actions(home, Memory(":memory:"), s)
+    a._sleep = _no_sleep
     _one_song_queue(home)
     r = await a.play_music("Like Ida by Zach Bryan")          # no type given: Music Assistant found just the song
+    await a._follow
     assert r.ok and home.calls[-2:] == [("play_music", "media_player.demo_speaker", "Like Ida by Zach Bryan", None, False),
                                         ("play_music", "media_player.demo_speaker", "Zach Bryan", "artist", True, "add")]
 
 
 @pytest.mark.asyncio
-async def test_slow_radio_is_tried_twice_then_the_artists_top_tracks_follow():
+async def test_if_the_radio_fails_the_artists_top_tracks_follow_but_a_timeout_is_left_alone():
     s = settings()
     home = FakeHome(s)
     a = Actions(home, Memory(":memory:"), s)
-    real = home.play_music
-    async def slow_radio(entity, query, media_type=None, radio=False, enqueue="replace"):
+    a._sleep = _no_sleep
+    real, why = home.play_music, ["-> 500"]
+    async def no_radio(entity, query, media_type=None, radio=False, enqueue="replace"):
         if radio:
-            home.calls.append(("timed out", query))
-            raise HomeError("timed out")
+            home.calls.append(("failed", query))
+            raise HomeError(why[0])
         await real(entity, query, media_type, radio, enqueue)
-    home.play_music = slow_radio
+    home.play_music = no_radio
     _one_song_queue(home)
     r = await a.play_music("Like Ida", "track")
+    await a._follow
     assert r.ok and r.reply == "Playing Like Ida on Demo speaker."
-    assert home.calls == [("timed out", "Like Ida"), ("timed out", "Like Ida"),
-                          ("play_music", "media_player.demo_speaker", "Like Ida", "track", False),
+    assert home.calls == [("play_music", "media_player.demo_speaker", "Like Ida", "track", False), ("failed", "Zach Bryan"),
                           ("play_music", "media_player.demo_speaker", "Zach Bryan", "artist", False, "add")]
-    home.calls.clear()
-    await a.play_music("Something else")                       # radio not tried yet this time: twice, then top tracks
-    assert home.calls[-3:] == [("timed out", "Zach Bryan"), ("timed out", "Zach Bryan"),
-                               ("play_music", "media_player.demo_speaker", "Zach Bryan", "artist", False, "add")]
+    home.calls.clear(); why[0] = "music_assistant.play_media: ReadTimeout"
+    await a.play_music("Like Ida", "track")
+    await a._follow                                            # Music Assistant is still trying: nothing more is sent
+    assert home.calls[1:] == [("failed", "Zach Bryan")]
 
 
 @pytest.mark.asyncio

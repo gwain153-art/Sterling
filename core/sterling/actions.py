@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ from .upgrades import ACTIVE, WORDS
 
 REMIND = ["Reminders", "Phone"]
 CAL = ["Calendar"]
+log = logging.getLogger("sterling.actions")
 HA = "Home Assistant"
 NONE_OF = {"light": "There's no light connected, so I can't do that.",
            "heating": "There's no heating connected, so I can't do that.",
@@ -29,6 +31,9 @@ NONE_OF = {"light": "There's no light connected, so I can't do that.",
 # The "last command" label on a speaker tile. It's what Sterling sent, not what the speaker is doing
 # (HomePod status isn't read back), and it goes once the speaker has had no commands for an hour.
 MUSIC_IDLE = 3600
+MUSIC_GRACE = 4         # wait this long for music before replying; slower than that, it carries on in the background
+MUSIC_HOLD = 60         # after Spotify didn't answer, send it nothing more for this many seconds
+FOLLOW_DELAY = 10       # similar songs are queued this long after a song starts, so they can't slow its start
 SPOTIFY_SETTLE = 3      # seconds after stopping a stuck Spotify stream before playing again
 AUTO_MUSIC = (3, 600)   # watch_music restarts a stopped speaker at most this many times in this many seconds
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
@@ -203,8 +208,8 @@ def music_failure(err: str) -> str:
         return ("Spotify is stuck on an old stream (it allows one at a time) and stopping it didn't free it. "
                 "Restarting Music Assistant clears it.")
     if "Timeout" in err or "Connect" in err:
-        return ("The music didn't respond in time. Spotify is usually stuck on an old stream (it allows one at a time); "
-                "restarting Music Assistant clears it.")
+        return ("Spotify didn't answer in time, so the music may not start. It's probably limiting requests: "
+                "give it a few minutes before trying again.")
     if "-> 5" in err or "-> 4" in err:
         return ("Music Assistant couldn't do that: it couldn't find it, or Spotify is busy or still reconnecting. "
                 "Try again in a minute.")
@@ -269,7 +274,13 @@ class Actions:
         self._was_playing: set[str] = set()   # speakers playing at the last background tick (watch_music)
         self._auto_music: dict[str, list[float]] = {}   # entity -> times watch_music restarted it (see AUTO_MUSIC)
         self._busy_until = 0.0                # Spotify still stuck after a stop: don't pile more requests on it till then
+        self._busy_why = ""                   # the error that started that hold
         self._sleep = asyncio.sleep
+        self._music_job: asyncio.Task | None = None   # the play request under way (it may outlive the reply)
+        self._music_key: tuple | None = None          # what it's playing, so asking again doesn't start it again
+        self._follow: asyncio.Task | None = None      # queueing similar songs after a single one
+        self.asker = ("", False, False)    # who asked: (device kind, private, answer aloud), set by the hub each turn
+        self.on_music_late = None          # async (text, asker): music failed after the reply had gone, set by the hub
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
         self.host = Host(getattr(settings, "host_socket", None))
@@ -449,12 +460,51 @@ class Actions:
         n = names(devs)
         replies = {"play": f"Playing on {n}.", "pause": f"Paused {n}.", "next": f"Skipped on {n}.", "previous": f"Going back on {n}.",
                    "volume_up": f"Volume up on {n}.", "volume_down": f"Volume down on {n}."}
-        r = await self._do([self.home.music(d.id, action) for d in devs], [HA] + [d.name for d in devs], replies[action], music=True)
-        if r.ok:
-            for d in devs:
-                self.last_music[d.id] = (action, time.time())
-                self._auto_music.pop(d.id, None)
-        return r
+        if action in ("pause", "stop"):
+            self.cancel_music()   # a song still loading mustn't start after he's stopped the music
+        route = [HA] + [d.name for d in devs]
+
+        async def go() -> Result:
+            r = await self._do([self.home.music(d.id, action) for d in devs], route, replies[action], music=True)
+            if r.ok:
+                for d in devs:
+                    self.last_music[d.id] = (action, time.time())
+                    self._auto_music.pop(d.id, None)
+            return r
+        return await self._within_grace(asyncio.create_task(go()), f"Sent to {n}, but it hasn't answered yet. I'll say if it fails.", route)
+
+    # ---------- music in the background: Spotify can take minutes, and nothing else should wait for it ----------
+    async def _within_grace(self, task: asyncio.Task, pending: str, route: list) -> Result:
+        """The task's own result if it's quick. Otherwise `pending` now, and on_music_late if it fails later."""
+        asker = self.asker
+        await asyncio.wait({task}, timeout=MUSIC_GRACE)
+        if task.done():
+            return Result("Dropped that for a newer request.", route) if task.cancelled() else task.result()
+
+        def late(t: asyncio.Task) -> None:
+            if t.cancelled():
+                return
+            if t.exception() is not None:
+                log.error("music request failed", exc_info=t.exception())
+                text = "The music didn't start: something went wrong."
+            elif t.result().ok:
+                return
+            else:
+                text = t.result().reply
+            if self.on_music_late is not None:
+                self.on_music_late(text, asker)
+        task.add_done_callback(late)
+        return Result(pending, route, changed=True)
+
+    def music_loading(self) -> bool:
+        return self._music_job is not None and not self._music_job.done()
+
+    def cancel_music(self) -> None:
+        """Drop the play request under way and any similar songs about to be queued after it."""
+        for t in (self._music_job, self._follow):
+            if t is not None and not t.done():
+                t.cancel()
+        self._music_job = self._follow = self._music_key = None
 
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
                          radio: bool = False, enqueue: str = "replace") -> Result:
@@ -474,27 +524,47 @@ class Actions:
             d = next((x for x in able if x.playing), able[0])
         kind = media_type if media_type in ("track", "album", "artist", "playlist", "radio") else None
         enqueue = enqueue if enqueue in ("replace", "next", "add") else "replace"
-        if kind == "track" and enqueue == "replace":
-            radio = True   # one song alone ends the music and leaves nothing to skip to: carry on with similar ones
-        msg = {"replace": f"Playing {query} on {d.name}.", "next": f"{query} will play next on {d.name}.",
-               "add": f"Added {query} to the queue on {d.name}."}[enqueue]
-        media_id = query
-        if kind in ("playlist", None):   # his own playlist first: a public one with a similar name is someone else's
-            mine = await self._own_playlist(d, query)
-            if mine:
-                media_id, kind = mine["uri"], "playlist"
-                msg = msg.replace(query, mine["name"], 1)
-        self._auto_music.pop(d.id, None)   # George asked: watch_music may help this speaker again
-        if enqueue != "replace":
-            return await self._do([self._play(d, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
+        route = [HA, d.name]
+        pending = f"Loading {query} on {d.name}. It hasn't started yet; I'll say if it doesn't."
+        key = (d.id, query.lower(), kind, radio, enqueue)
+        if enqueue == "replace":
+            if self.music_loading() and self._music_key == key:
+                return Result(pending, route)   # asked again while it loads: more requests only slow Spotify down
+            self.cancel_music()
+            self._auto_music.pop(d.id, None)   # George asked: watch_music may help this speaker again
+            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio))
+            self._music_key = key
+        else:
+            task = asyncio.create_task(self._play_queued(d, query, kind, radio, enqueue, self._music_job))
+        return await self._within_grace(task, pending, route)
+
+    async def _resolve(self, d, query: str, kind: str | None) -> tuple[str, str | None, str]:
+        """(media id, type, name to show): his own playlist first, as a public one with a similar name is someone else's."""
+        if kind in ("playlist", None) and (mine := await self._own_playlist(d, query)):
+            return mine["uri"], "playlist", mine["name"]
+        return query, kind, query
+
+    async def _play_queued(self, d, query, kind, radio, enqueue, before: asyncio.Task | None) -> Result:
+        if before is not None and not before.done():
+            await asyncio.wait({before})   # the song it goes after is still loading
+        media_id, kind, name = await self._resolve(d, query, kind)
+        msg = f"{name} will play next on {d.name}." if enqueue == "next" else f"Added {name} to the queue on {d.name}."
+        return await self._do([self._play(d, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
+
+    async def _play_now(self, d, query: str, kind: str | None, radio: bool) -> Result:
+        """Start the music. A single song starts on its own, quickly; similar songs are queued once it's playing."""
+        media_id, kind, name = await self._resolve(d, query, kind)
+        msg = f"Playing {name} on {d.name}."
         r = await self._do([self._play(d, media_id, kind, radio)], [HA, d.name], msg, music=True)
-        if not r.ok and radio and not self._spotify_stuck():   # MA can be slow building the radio: once more, then the music alone
-            r = await self._do([self._play(d, media_id, kind, radio)], [HA, d.name], msg, music=True)
-            if not r.ok and not self._spotify_stuck():
-                r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
+        if not r.ok and radio and not self._spotify_stuck():   # the radio failed: the music alone
+            r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
         if r.ok:
             self.last_music[d.id] = ("play", time.time())
-            await self._keep_playing(d, "add", try_radio=not radio)   # radio already tried (worked, or slow twice)
+
+            async def follow():
+                await self._sleep(FOLLOW_DELAY)
+                await self._keep_playing(d, "add", try_radio=not radio)
+            self._follow = asyncio.create_task(follow())
         return r
 
     def _spotify_stuck(self) -> bool:
@@ -503,13 +573,16 @@ class Actions:
     async def _play(self, d, query: str, kind: str | None = None, radio: bool = False, enqueue: str = "replace") -> None:
         """play_media, freeing Spotify first if it is stuck. Spotify plays one stream at a time, and a song that stalls
         can keep holding it: every new request then waits 15 s and fails. There is one speaker, so the stuck stream is
-        its own: stop it and try once more. If it is still stuck, say so for 30 s instead of queueing more requests."""
+        its own: stop it and try once more. If it is still stuck, say so for 30 s instead of queueing more requests.
+        No answer at all usually means Spotify is limiting requests, and Music Assistant is already retrying: hold off too."""
         if self._spotify_stuck():
-            raise HomeError("Spotify has reached its limit of 1 simultaneous streams (still stuck)")
+            raise HomeError(self._busy_why)
         try:
             await self.home.play_music(d.id, query, kind, radio, enqueue)
             return
         except HomeError as e:
+            if enqueue == "replace" and "Timeout" in str(e):
+                self._hold(e, MUSIC_HOLD)
             if enqueue != "replace" or not spotify_busy(str(e)):
                 raise   # adding to the queue must not stop the song that's playing
         try:
@@ -517,13 +590,16 @@ class Actions:
             await self._sleep(SPOTIFY_SETTLE)
             await self.home.play_music(d.id, query, kind, radio, enqueue)
         except HomeError as e:
-            if spotify_busy(str(e)):
-                self._busy_until = time.time() + 30
+            if spotify_busy(str(e)) or "Timeout" in str(e):
+                self._hold(e, 30 if spotify_busy(str(e)) else MUSIC_HOLD)
             raise
+
+    def _hold(self, e: Exception, seconds: float) -> None:
+        self._busy_until, self._busy_why = time.time() + seconds, str(e)
 
     async def _keep_playing(self, d, enqueue: str, try_radio: bool = True, q: dict | None = None) -> bool:
         """If nothing is queued after the current song, carry on with similar music: Music Assistant's radio from
-        the song's artist (tried twice, as it can be slow), else the artist's top tracks. "add" puts them after
+        the song's artist, else the artist's top tracks. "add" puts them after
         the song; "replace" starts them now (the song has already ended)."""
         try:
             q = q if q is not None else await self.home.music_queue(d.id)
@@ -535,14 +611,15 @@ class Actions:
         artist = next((x.get("name") for x in (cur.get("media_item") or {}).get("artists") or [] if x.get("name")), "")
         if not artist:
             return False
-        for radio in ([True, True] if try_radio else []) + [False]:
+        for radio in ([True] if try_radio else []) + [False]:
             if self._spotify_stuck():
                 return False   # more requests would only queue up behind the stuck stream
             try:
                 await self._play(d, artist, "artist", radio, enqueue)
                 return True
-            except HomeError:
-                continue
+            except HomeError as e:
+                if "Timeout" in str(e):
+                    return False   # Music Assistant is still working on it: another request only adds to the queue
         return False
 
     async def watch_music(self) -> bool:
@@ -552,7 +629,7 @@ class Actions:
         for d in self.room.of("media"):
             was = d.id in self._was_playing
             (self._was_playing.add if d.playing else self._was_playing.discard)(d.id)
-            if not (was and d.idle and d.search) or self.last_music.get(d.id, ("",))[0] == "pause":
+            if not (was and d.idle and d.search) or self.music_loading() or self.last_music.get(d.id, ("",))[0] == "pause":
                 continue
             # A song that stalls also reads as stopped, and restarting into the same stall loops (each restart a fresh
             # Spotify search, which gets Music Assistant rate-limited). So only a few restarts per AUTO_MUSIC window,
@@ -989,6 +1066,7 @@ class Actions:
         """The alarm goes off: the wake-up light (not again for a snooze) and the music, starting quiet.
         The hub then runs ramp_alarm to turn it up."""
         done = []
+        self.asker = ("", False, False)   # nobody asked just now: a late failure only shows on the screens
         if self.room.of("light") and not a.get("snooze"):
             r = await self.wake_light()
             done += [r.reply] if r.ok else []
@@ -1025,6 +1103,7 @@ class Actions:
         if not r:
             return fail("No alarm is going off right now.", ["Alarm"])
         self.ringing = None
+        self.cancel_music()   # alarm music still loading mustn't start now
         if r["speaker"]:
             try:
                 await self.home.music(r["speaker"], "pause")

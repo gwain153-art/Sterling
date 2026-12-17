@@ -92,6 +92,8 @@ class Hub:
         self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
         self.actions.gmail = Gmail(settings.data_dir)
         self.actions.screen = self._screen
+        self.actions.on_music_late = lambda text, asker: self._background(self._music_late(text, asker))
+        self._watching: asyncio.Task | None = None   # watch_music running in the background
         self.actions.on_calendar = lambda: self._background(self.refresh_feeds())
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
@@ -381,6 +383,7 @@ class Hub:
         the chat or Sterling's conversation memory, nothing is said, and no phrase is shown. Only a failure gets
         a line on that screen, so George knows it didn't work."""
         async with self.lock:
+            self.actions.asker = (c.kind, False, False)
             result = await self.run(intent, target)
             await self._send(c, {"t": "route", "labels": result.route})
             if not result.ok:
@@ -400,6 +403,7 @@ class Hub:
         if not text:
             return
         async with self.lock:  # one conversation turn at a time
+            self.actions.asker = (c.kind, private, c.kind in ("wall", "voice"))
             mirror = c.kind == "phone" and not private
             walls = [w for w in self.clients if w.kind == "wall"]
             voices = [v for v in self.clients if v.kind == "voice"]
@@ -580,8 +584,8 @@ class Hub:
         if await self.check_away():
             changed = True
 
-        if await self.actions.watch_music():
-            changed = True
+        if self._watching is None or self._watching.done():   # in the background: slow music mustn't hold up reminders
+            self._watching = asyncio.create_task(self._watch_music())
 
         try:
             await self.proactive.tick()
@@ -742,6 +746,26 @@ class Hub:
         await self.to("phone", msg)
         if not self.night():
             await self.to("wall", msg)
+
+    async def _watch_music(self) -> None:
+        try:
+            if await self.actions.watch_music():
+                await self.push_state()
+        except Exception:
+            log.exception("watching the music failed")
+
+    async def _music_late(self, text: str, asker: tuple) -> None:
+        """Music George asked for failed after he'd had his reply. Said once, where he asked: aloud only if he asked
+        out loud or typed on the wall, and a private phone chat stays off the wall."""
+        kind, private, aloud = asker
+        self.mem.log("sterling", "sterling", text, private, kind="notice")
+        msg = {"t": "proactive", "label": "Music", "text": text, "route": [HA], "speak": False}
+        await self.to("phone", msg)
+        if not private and (kind in ("wall", "voice") or not self.night()):
+            await self.to("wall", msg)
+        if aloud:
+            await self._to_voice({"t": "speak", "text": text})
+        await self.push_state()
 
     async def _notify(self, text: str) -> None:
         try:

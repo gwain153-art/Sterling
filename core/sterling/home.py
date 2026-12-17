@@ -176,6 +176,7 @@ def sort_devices(devs: list[Device]) -> list[Device]:
 
 # Spotify allows one stream per account: when a new song starts, Music Assistant waits up to 15 s for the
 # old stream to let go before it answers, so play and skip can take far longer than a light switch.
+PLAY_TIMEOUT = 90     # starting music runs in the background, and Music Assistant retries by itself when Spotify limits it
 MUSIC_TIMEOUT = 30
 
 
@@ -426,7 +427,7 @@ class HomeAssistant:
             data["media_type"] = media_type
         if radio:
             data["radio_mode"] = True
-        await self._call("music_assistant", "play_media", data, timeout=MUSIC_TIMEOUT)
+        await self._call("music_assistant", "play_media", data, timeout=PLAY_TIMEOUT)
         if enqueue == "replace" and (d := self.room.find(entity, "media")):
             d.playing, d.idle = True, False
 

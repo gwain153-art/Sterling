@@ -9,7 +9,7 @@ from sterling.memory import Memory
 from helpers import FakeWS, settings
 
 RED = ("light", "light.bed", True, 40, {"rgb": [255, 0, 0]})
-PLAY = ("play_music", "media.sb", "Earned It by The Weeknd", "track", True)   # True: similar songs follow it
+PLAY = ("play_music", "media.sb", "Earned It by The Weeknd", "track", False)   # the song alone first: similar ones are queued later
 
 
 def make(spotify=True, colour=True):
