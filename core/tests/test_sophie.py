@@ -37,13 +37,12 @@ def test_other_talk_of_sophie_goes_to_claude(text):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["wall", "phone"])
-async def test_button_sets_the_scene_on_the_right_devices(kind):
+async def test_the_old_button_message_does_nothing(kind):
     hub = make()
     c = Client(FakeWS(), kind)
     await hub.join(c)
     await hub.handle(c, {"t": "sophie"})
-    assert sent(hub) == [RED, PLAY]   # not the desk lamp, or the TV
-    assert not c.ws.of("msg") and hub.mem.recent(5) == []   # a button, not a message
+    assert sent(hub) == []
 
 
 @pytest.mark.asyncio
@@ -53,7 +52,7 @@ async def test_voice_and_chat(kind):
     c = Client(FakeWS(), kind)
     await hub.join(c)
     await hub.say(c, "Sophie's here")
-    assert sent(hub) == [RED, PLAY]
+    assert sent(hub) == [RED, PLAY]   # not the desk lamp, or the TV
     assert "Playing Earned It by The Weeknd on Soundbar." in c.ws.of("msg")[-1]["text"]
 
 
@@ -62,7 +61,7 @@ async def test_light_still_goes_red_if_the_soundbar_cannot_play_it_and_he_is_tol
     hub = make(spotify=False)
     c = Client(FakeWS(), "phone")
     await hub.join(c)
-    await hub.handle(c, {"t": "sophie"})
+    await hub.say(c, "Sophie's here")
     assert sent(hub) == [RED]
     assert "can't play music by name on Soundbar" in c.ws.of("msg")[-1]["text"]
 
@@ -74,10 +73,9 @@ async def test_music_still_plays_if_the_light_cannot_go_red():
     assert not r.ok and "can't do colours" in r.reply and sent(hub) == [PLAY]
 
 
-def test_button_is_on_both_screens_in_black_and_white():
+def test_no_button_on_either_screen():
     c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
     for app in ("wall", "phone"):
-        assert 'id="sophie"' in c.get(f"/{app}").text
-        assert 'link.send({t: "sophie"})' in c.get(f"/s/{app}/{app}.js").text
-        css = c.get(f"/s/{app}/{app}.css").text
-        assert "color:#fff;background:#000;border:1px solid #fff" in css[css.index(".scene{"):].split("}")[0]
+        for path in (f"/{app}", f"/s/{app}/{app}.js", f"/s/{app}/{app}.css"):
+            r = c.get(path)
+            assert r.status_code == 200 and "sophie" not in r.text.lower()

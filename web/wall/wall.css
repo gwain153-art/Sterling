@@ -151,9 +151,6 @@ body.pointer .tile{cursor:pointer}
 .tile .slider .fill{background:repeating-linear-gradient(90deg,#fff 0 6px,transparent 6px 8px);box-shadow:0 0 8px rgba(255,255,255,.3)}
 .nudge{flex:none;display:grid;place-items:center;width:44px;height:44px;font:500 20px/1 var(--mono);color:#fff;background:#000;border:1px solid #fff}
 .nudge:active{background:#fff;color:#000}
-/* the "Sophie's here" button: black and white, inverted for a moment after a tap */
-.scene{height:44px;font:500 12px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#fff;background:#000;border:1px solid #fff}
-.scene:active,.scene:disabled{background:#fff;color:#000}
 .rem{font-size:18px;line-height:1.2;padding-left:10px;border-left:2px solid var(--ice2)}
 .rem small{display:block;font:400 11px var(--mono);color:var(--mute);margin-top:2px;letter-spacing:.06em}
 .rems .none{font:400 12px var(--mono);color:#3f5961;letter-spacing:.16em}

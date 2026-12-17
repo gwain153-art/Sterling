@@ -309,8 +309,6 @@ class Hub:
             await self.volume(c, str(msg.get("which", "")), msg.get("percent"))
         elif kind == "skip" and c.kind in ("wall", "phone"):  # the skip button in the Soundbar's tile
             await self.skip(c)
-        elif kind == "sophie" and c.kind in ("wall", "phone"):  # the "Sophie's here" button
-            await self.press(c, fastlane.Intent("sophie"))
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()

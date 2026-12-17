@@ -132,12 +132,6 @@ $("tiles").addEventListener("click", (e) => {
   else if (t.dataset.cal) { view("chat"); send("what's next"); }
 });
 
-$("sophie").onclick = () => {  // red light and the song; off for a moment so a double tap doesn't restart the music
-  link.send({t: "sophie"});
-  $("sophie").disabled = true;
-  setTimeout(() => { $("sophie").disabled = false; }, 3000);
-};
-
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 // The Soundbar's tile spans the row, with the music slider in place of its meter; the tiles wait while it's being dragged.
 function renderTiles(s) {
@@ -184,7 +178,6 @@ function render(s) {
   loadedVersion = loadedVersion || s.version;
   orb.setNodes(s.nodes);
   renderTiles(s);
-  $("sophie").hidden = !s.room.devices.some((d) => d.kind === "light" || d.kind === "media");
   renderWeather(s);
   renderSugg(s);
   $("ver").textContent = s.version ? `Sterling ${s.version}` : "";
