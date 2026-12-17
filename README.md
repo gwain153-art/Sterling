@@ -17,6 +17,8 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Speaking first:** the first time you show up after night mode (open the phone app, touch the wall, or talk to it) before midday, Sterling gives a short spoken briefing: calendar, weather, reminders, overnight upgrades and anything from memory that matters today. Then heads-ups (an event in 15 minutes, time to leave for work) and a welcome when you get home, if Home Assistant knows where your phone is. Nothing at night, at most `PROACTIVE_PER_HOUR` an hour, and "less of that" or "don't tell me about X" becomes a rule. It only ever talks: device changes still need you to ask. `PROACTIVE=off` silences it.
 
+**Lights off when you're out:** the one thing Sterling does unasked. When your phone (the Home Assistant app) has said you're away for 10 minutes, lights left on dim, then go off a minute later, and the light's tile says so. They never come back on by themselves, and it leaves them alone if a light was changed after you left. Switch it on or off at the bottom of the phone's Inbox, or just ask.
+
 **Safety rules built in:** phones need the PIN; heating above `HEATING_MAX` waits for your tap; Claude stops at `MONTHLY_TOKEN_CAP` tokens a month (cache reads count a twentieth, as they cost a twentieth).
 
 **Voice:** say "Hey Sterling" to the Jabra speakerphone, then the request, in one breath or after the chime. It shows on the wall and Sterling answers out loud. All offline on the box (see [Voice](#voice)).

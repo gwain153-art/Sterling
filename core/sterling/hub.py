@@ -14,6 +14,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 import asyncio
 import datetime as dt
 import itertools
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 
 from . import fastlane
-from .actions import Actions, Result, fmt_due, fmt_time
+from .actions import HA, Actions, Result, fmt_due, fmt_time, names
 from .brain import Brain, tools_for
 from .ideas import Ideas
 from .memorypass import MemoryPass
@@ -36,7 +37,10 @@ FEEDS_EVERY = 120           # seconds between refreshes of the calendar, mail an
 AGENDA_ITEMS, MAIL_ITEMS = 4, 4
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
 WAKE_WINDOW = 600           # the wake-up light still comes on this long after the alarm time (e.g. after a restart)
-SKIP_LOCK = 1.2             # seconds after a skip finishes that further skip presses are ignored (one press, one song)
+AWAY_AFTER = 600            # George has to be out this long without a break before the lights dim (GPS drifts),
+AWAY_DIM, AWAY_FADE = 10, 30   # to this percent, over this many seconds,
+AWAY_OFF = 60               # and they go off this long after that
+SKIP_LOCK = 1.2            # seconds after a skip finishes that further skip presses are ignored (one press, one song)
 _ids = itertools.count(1)
 
 
@@ -99,6 +103,7 @@ class Hub:
         self._upgrades_seen: list | None = None
         self._labels_seen: dict = {}
         self._alarm_seen: dt.datetime | None = None   # the phone's next alarm at the last tick
+        self._away: dict | None = None   # George is out and the lights aren't dealt with yet (see check_away)
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.recall = None
@@ -144,11 +149,14 @@ class Hub:
         return is_night(dt.datetime.now(), self.s.night_start, self.s.night_end)
 
     def room_state(self) -> dict:
-        """The room, with each speaker's "Last sent" label (the last command sent, not its live state)."""
-        room, labels = self.home.room.to_dict(), self.actions.music_labels()
+        """The room, with each speaker's "Last sent" label (the last command sent, not its live state), and a
+        note on each light that went off because George was out."""
+        room, labels, away = self.home.room.to_dict(), self.actions.music_labels(), self.actions.away_note()
         for d in room["devices"]:
             if d["kind"] == "media":
                 d["last_sent"] = labels.get(d["id"], "")
+            elif d["kind"] == "light":
+                d["note"] = away["text"] if away and d["id"] in away["ids"] and not d["on"] else ""
         return room
 
     def snapshot(self) -> dict:
@@ -161,6 +169,7 @@ class Hub:
             "missed": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.missed()],
             "night": self.night(),
             "deep": self.actions.deep(),
+            "away_light": self.actions.away_light(),
             "night_override": self.night_override,
             "demo": self.s.demo,
             "claude": self.brain.available,
@@ -302,6 +311,9 @@ class Hub:
             await self.push_state()
         elif kind == "deep" and c.kind in ("wall", "phone"):   # the wall's Deep Think button
             self.actions.set_deep(msg.get("on") is True)
+            await self.push_state()
+        elif kind == "away_light" and c.kind == "phone":   # the phone's "Lights off when I'm out" setting
+            self.actions.set_away_light(msg.get("on") is True)
             await self.push_state()
         elif kind == "active" and c.kind == "wall":  # someone touched the wall
             self.proactive.seen("at the wall screen")
@@ -557,6 +569,9 @@ class Hub:
         if await self.check_alarms():
             changed = True
 
+        if await self.check_away():
+            changed = True
+
         if await self.actions.watch_music():
             changed = True
 
@@ -655,6 +670,59 @@ class Hub:
         await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze."})
         self._background(self.actions.ramp_alarm())
         return True
+
+    async def check_away(self, now: float | None = None) -> bool:
+        """Lights left on when George goes out: dimmed once his phone has said he's away for AWAY_AFTER, then off.
+        Once per trip, never on again by itself, and not at all if a light was changed since he left."""
+        now = time.time() if now is None else now
+        room, a = self.home.room, self.actions
+        lights, presence = room.of("light"), getattr(room, "presence", "")
+        if (note := a.away_note()) and any(d.on and d.id in note["ids"] for d in lights):
+            self.mem.set("away_note", "")   # on again: the note on its tile is out of date
+        if presence == "home":
+            if self.mem.get("away_done", ""):
+                self.mem.set("away_done", "")
+            if self._away and (dim := [d for d in lights if d.on and d.id in self._away["dimmed"]]):
+                await self._tell_away(f"I dimmed {names(dim)} because your phone said you were out, and stopped there when you got back.", dim)
+        if presence != "away" or not a.away_light() or self.mem.get("away_done", ""):
+            self._away = None   # an unknown location counts as neither: the wait starts again
+            return False
+        if self._away is None:
+            self._away = {"since": now, "commands": a.light_commands, "levels": {d.id: d.brightness for d in lights}, "dimmed": []}
+            return False
+        w = self._away
+        if now - w["since"] < (AWAY_OFF if w["dimmed"] else AWAY_AFTER) or a.alarm_ringing():
+            return False
+        on = [d for d in lights if d.on and (not w["dimmed"] or d.id in w["dimmed"])]
+        # A command through Sterling, or a light now brighter than it was (the bulb's own app, a wall switch): someone wants it.
+        if not on or a.light_commands != w["commands"] or any(d.brightness > w["levels"].get(d.id, 0) + 5 for d in on):
+            self.mem.set("away_done", "1")
+            self._away = None
+            return False
+        for d in on:
+            w["commands"] += 1
+            r = await (a.lights(False, target=d.id) if w["dimmed"] else
+                       a.lights(True, min(d.brightness, AWAY_DIM), target=d.id, transition=AWAY_FADE))
+            if not r.ok:
+                log.warning("away lights: %s", r.reply)
+                return False   # tried again next tick
+        if not w["dimmed"]:
+            w["since"], w["dimmed"] = now, [d.id for d in on]
+            w["levels"] = {d.id: AWAY_DIM if d.dims else 100 for d in on}
+            return True
+        self.mem.set("away_done", "1")   # kept through a restart, so a light he turns on from afar stays on
+        self._away = None
+        self.mem.set("away_note", json.dumps({"ids": [d.id for d in on], "text": f"Turned off at {dt.datetime.now():%H:%M}, you were out"}))
+        await self._tell_away(f"You've been out for over 10 minutes, so I dimmed {names(on)} and then turned {'it' if len(on) == 1 else 'them'} off.", on)
+        return True
+
+    async def _tell_away(self, text: str, devs: list) -> None:
+        """On the screens, never spoken; the wall only outside night hours (the light's tile says it too)."""
+        self.mem.log("sterling", "sterling", text, kind="notice")
+        msg = {"t": "proactive", "label": "Away", "text": text, "route": [HA] + [d.name for d in devs], "speak": False}
+        await self.to("phone", msg)
+        if not self.night():
+            await self.to("wall", msg)
 
     async def _notify(self, text: str) -> None:
         try:

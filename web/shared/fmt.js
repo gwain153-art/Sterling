@@ -31,8 +31,9 @@ export function devText(d) {
   return "";
 }
 // Speakers show the last command Sterling sent (e.g. "Last sent: pause, 5 min ago"), not live speaker state.
+// A light that Sterling turned off because George was out says so.
 export const devSub = (d) => (d.kind === "heating" && d.target != null ? `set to ${fmtDeg(d.target)}`
-  : d.kind === "media" ? (d.last_sent || "") : "");
+  : d.kind === "media" ? (d.last_sent || "") : (d.note || ""));
 export const devOn = (d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.playing : false);
 // What a tap on a tile does (the same on the phone and the wall).
 export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" : "toggle"});

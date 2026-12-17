@@ -278,6 +278,7 @@ class Actions:
         self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
         self.gmail = None                  # George's Google account: Gmail and Calendar (gmail.Gmail), set by the hub
         self.on_calendar = lambda: None    # the hub refreshes the wall's calendar panel after an edit
+        self.light_commands = 0            # counts every light command, so the hub's away check can tell George made one
         self.cycle: dict | None = None     # the colour cycle running now: {"task", "ids", "seconds"}, in memory only
 
     @property
@@ -310,6 +311,7 @@ class Actions:
                      rgb: list[int] | None = None, kelvin: int | None = None, effect: str | None = None,
                      transition: float | None = None) -> Result:
         """Any change a light can make. Claude picks the values; this only checks the bulb can do them."""
+        self.light_commands += 1
         devs, err = self._pick("light", target, default_all=True)
         if err:
             return err
@@ -371,6 +373,7 @@ class Actions:
     async def colour_cycle(self, on: bool, brightness: int | None = None, seconds: float | None = None,
                            target: str | None = None, sleep=asyncio.sleep) -> Result:
         """Fade a light through the colours and back, over and over, until stopped or the light is changed."""
+        self.light_commands += 1
         if not on:
             return Result("Colour cycle stopped.", [HA], changed=True) if self._stop_cycle() else fail("No colour cycle is running.")
         devs, err = self._pick("light", target, default_all=True)
@@ -799,6 +802,28 @@ class Actions:
         return ("Wake-up light: the phone's alarm isn't in Home Assistant (in the Home Assistant companion app on Android, turn on "
                 "Settings > Companion app > Manage sensors > Next alarm; the iPhone app doesn't have it). "
                 + (f"Fixed wake time {fixed}." if fixed else "No fixed wake time set (set_wake_time)."))
+
+    # ---------- lights off when George is out (the hub's check_away does it) ----------
+    def away_light(self) -> bool:
+        return self.mem.get("away_light", "1") == "1"
+
+    def set_away_light(self, on: bool) -> Result:
+        self.mem.set("away_light", "1" if on else "0")
+        return Result("Lights will dim and go off when you've been out for about 10 minutes." if on
+                      else "Lights will stay as they are when you go out.", [HA], changed=True)
+
+    def away_note(self) -> dict:
+        """The lights turned off because George was out, until they're next on: {"ids": [...], "text": "..."}, or {}."""
+        return json.loads(self.mem.get("away_note", "") or "{}")
+
+    def away_status(self) -> str:
+        """For Claude: whether the lights go off when George is out, and whether they just did."""
+        if not self.away_light():
+            return "Lights off when he's out: switched off (set_away_light)."
+        note = self.away_note()
+        return ("Lights off when he's out: on; they dim, then go off, after about 10 minutes away, and never come back on by themselves."
+                + ("" if getattr(self.room, "presence_entity", "") else " It can't work yet: his phone's location isn't in Home Assistant.")
+                + (f" Last time: {note['text']}." if note else ""))
 
     # ---------- alarms: sound and light, kept in memory so they last through restarts ----------
     def alarms(self) -> list[dict]:
@@ -1610,6 +1635,7 @@ class Actions:
                 parts.append(self.wake_status())
             except ValueError:   # an odd alarm time from Home Assistant
                 pass
+            parts.append(self.away_status())
         if self.alarm_ringing():
             parts.append("An alarm is going off right now (stop_alarm stops or snoozes it).")
         if alarms := self.alarms():

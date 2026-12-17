@@ -212,6 +212,8 @@ function renderInbox() {
   const o = state.night_override;
   const choice = o === true ? "on" : o === false ? "off" : "auto";
   document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
+  $("awayWrap").hidden = !state.room.devices.some((d) => d.kind === "light");
+  document.querySelectorAll("#away button").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.v === "on") === !!state.away_light));
   $("vol").hidden = !renderVolume($("vol"), state);
 }
 bindVolume($("tiles"), (m) => link.send(m));  // music, in the Soundbar's tile
@@ -279,7 +281,9 @@ $("inbox").addEventListener("click", (e) => {
   const r = e.target.closest("[data-r]");
   if (r) { link.send({t: "done", id: +r.dataset.r}); return; }
   const n = e.target.closest("#night button");
-  if (n) link.send({t: "night", on: n.dataset.v === "auto" ? null : n.dataset.v === "on"});
+  if (n) { link.send({t: "night", on: n.dataset.v === "auto" ? null : n.dataset.v === "on"}); return; }
+  const w = e.target.closest("#away button");
+  if (w) link.send({t: "away_light", on: w.dataset.v === "on"});
 });
 
 // ---------- pairing ----------

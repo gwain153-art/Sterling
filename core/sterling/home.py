@@ -55,6 +55,7 @@ class Device:
     duration: float | None = None  # media: length of the current track, seconds
     current: float | None = None   # heating, °C now
     target: float | None = None    # heating, °C set
+    dims: bool = True          # light: False for one that only does on and off (HA then reports no brightness)
 
 
 @dataclass
@@ -107,6 +108,7 @@ def device_from_state(state: dict, name_override: str = "") -> Device | None:
         d.brightness = (round(b / 255 * 100) if b else 100) if d.on else 0
         modes = set(a.get("supported_color_modes") or [])
         d.colour, d.whites = bool(modes & COLOUR_MODES), bool(modes & WHITE_MODES)
+        d.dims = modes != {"onoff"}
         if d.whites and a.get("min_color_temp_kelvin") and a.get("max_color_temp_kelvin"):
             d.kelvin_range = (int(a["min_color_temp_kelvin"]), int(a["max_color_temp_kelvin"]))
         d.effects = [e for e in (a.get("effect_list") or []) if isinstance(e, str)]
