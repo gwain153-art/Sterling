@@ -1,4 +1,4 @@
-"""The "Sophie's here" scene: the bedroom light goes red and George's playlist "X." plays on the Soundbar."""
+"""The "Sophie's here" scene: the bedroom light goes red and "Earned It" by The Weeknd plays on the Soundbar."""
 import pytest
 from fastapi.testclient import TestClient
 from sterling.fastlane import parse
@@ -9,20 +9,15 @@ from sterling.memory import Memory
 from helpers import FakeWS, settings
 
 RED = ("light", "light.bed", True, 40, {"rgb": [255, 0, 0]})
-PLAY = ("play_music", "media.sb", "library://playlist/9", "playlist", False)
-MINE = [("Malcolm X", 7), ("X", 8), ("X.", 9)]
+PLAY = ("play_music", "media.sb", "Earned It by The Weeknd", "track", True)   # True: similar songs follow it
 
 
-def make(playlists=MINE, colour=True):
+def make(spotify=True, colour=True):
     s = settings()
     home = FakeHome(s, [Device("light.desk", "light", "Desk lamp", colour=True),
                         Device("light.bed", "light", "Bedroom light", colour=colour),
                         Device("media.tv", "media", "TV", playing=True, search=True, ma_entry="E"),
-                        Device("media.sb", "media", "Soundbar", search=True, ma_entry="E")])
-
-    async def library(*_, **__):
-        return {"items": [{"name": n, "uri": f"library://playlist/{i}"} for n, i in playlists]}
-    home.music_library = library
+                        Device("media.sb", "media", "Soundbar", search=spotify, ma_entry="E")])
     return Hub(s, home, Memory(":memory:"))
 
 
@@ -47,7 +42,7 @@ async def test_button_sets_the_scene_on_the_right_devices(kind):
     c = Client(FakeWS(), kind)
     await hub.join(c)
     await hub.handle(c, {"t": "sophie"})
-    assert sent(hub) == [RED, PLAY]   # not the desk lamp, the TV or a playlist with a similar name
+    assert sent(hub) == [RED, PLAY]   # not the desk lamp, or the TV
     assert not c.ws.of("msg") and hub.mem.recent(5) == []   # a button, not a message
 
 
@@ -59,17 +54,17 @@ async def test_voice_and_chat(kind):
     await hub.join(c)
     await hub.say(c, "Sophie's here")
     assert sent(hub) == [RED, PLAY]
-    assert "Playing X. on Soundbar." in c.ws.of("msg")[-1]["text"]
+    assert "Playing Earned It by The Weeknd on Soundbar." in c.ws.of("msg")[-1]["text"]
 
 
 @pytest.mark.asyncio
-async def test_without_his_playlist_nothing_else_plays_and_he_is_told():
-    hub = make([("Malcolm X", 7)])
+async def test_light_still_goes_red_if_the_soundbar_cannot_play_it_and_he_is_told():
+    hub = make(spotify=False)
     c = Client(FakeWS(), "phone")
     await hub.join(c)
     await hub.handle(c, {"t": "sophie"})
     assert sent(hub) == [RED]
-    assert 'couldn\'t find your playlist "X."' in c.ws.of("msg")[-1]["text"]
+    assert "can't play music by name on Soundbar" in c.ws.of("msg")[-1]["text"]
 
 
 @pytest.mark.asyncio

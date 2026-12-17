@@ -262,7 +262,7 @@ $("devs").addEventListener("click", (e) => {
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d)});
 });
-$("sophie").addEventListener("click", () => {  // red light and the playlist; off for a moment so a double tap doesn't restart the music
+$("sophie").addEventListener("click", () => {  // red light and the song; off for a moment so a double tap doesn't restart the music
   link.send({t: "sophie"});
   $("sophie").disabled = true;
   setTimeout(() => { $("sophie").disabled = false; }, 3000);

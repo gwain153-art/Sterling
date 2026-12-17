@@ -23,7 +23,7 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Voice:** say "Hey Sterling" to the Jabra speakerphone, then the request, in one breath or after the chime. It shows on the wall and Sterling answers out loud. All offline on the box (see [Voice](#voice)).
 
-**Sophie's here:** the button on the wall and phone, or saying or typing "Sophie's here", turns the bedroom light red at 40% and plays your playlist "X." on the Soundbar.
+**Sophie's here:** the button on the wall and phone, or saying or typing "Sophie's here", turns the bedroom light red at 40% and plays "Earned It" by The Weeknd on the Soundbar, then similar songs.
 
 **Deep Think:** the button at the top of the wall switches Sterling's answers to Claude Opus (`STERLING_DEEP_MODEL`, about twice the cost) and fades the whole screen to black, grey and white. It stays on, even through a restart, until you press it again.
 

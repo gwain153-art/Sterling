@@ -36,7 +36,7 @@ WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
 CYCLE_COLOURS = [[255, 0, 0], [255, 120, 0], [255, 230, 0], [0, 255, 0], [0, 60, 255], [140, 0, 255], [255, 0, 150]]
 CYCLE_SPEED = (1, 60, 5)   # seconds to fade from one colour to the next: fastest, slowest, default
-SOPHIE_LIGHT, SOPHIE_MUSIC = ([255, 0, 0], 40), "X."   # the "Sophie's here" scene: light colour and percent, George's playlist
+SOPHIE_LIGHT, SOPHIE_MUSIC = ([255, 0, 0], 40), "Earned It by The Weeknd"   # the "Sophie's here" scene: light colour and percent, song
 ALARM_WINDOW = 600  # an alarm still goes off this long after its time (e.g. after a restart); later, it's missed
 ALARM_MUSIC = "Morning Motivation"   # what an alarm plays until George picks his own default
 ALARM_VOLUME = (5, 40)   # the alarm music starts quiet and ramps up to this,
@@ -457,9 +457,8 @@ class Actions:
         return r
 
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
-                         radio: bool = False, enqueue: str = "replace", own: bool = False) -> Result:
-        """Play something by name (Spotify through Music Assistant) on one speaker. own: only George's own
-        playlist of exactly that name, never a similar or public one."""
+                         radio: bool = False, enqueue: str = "replace") -> Result:
+        """Play something by name (Spotify through Music Assistant) on one speaker."""
         query = " ".join(str(query or "").split())[:200]
         if not query:
             return fail("What should I play?")
@@ -482,8 +481,6 @@ class Actions:
         media_id = query
         if kind in ("playlist", None):   # his own playlist first: a public one with a similar name is someone else's
             mine = await self._own_playlist(d, query)
-            if own and (not mine or _norm_name(mine["name"]) != _norm_name(query)):
-                return fail(f"I couldn't find your playlist \"{query}\", so I haven't played anything.", [HA, d.name])
             if mine:
                 media_id, kind = mine["uri"], "playlist"
                 msg = msg.replace(query, mine["name"], 1)
@@ -771,13 +768,13 @@ class Actions:
         return next((d for d in media if "soundbar" in d.name.lower()), media[0] if media else None)
 
     async def sophie(self) -> Result:
-        """The "Sophie's here" scene: the bedroom light goes red and George's playlist plays on the Soundbar.
+        """The "Sophie's here" scene: the bedroom light goes red and "Earned It" plays on the Soundbar.
         If one half fails the other still happens, and the reply says what didn't."""
         rgb, percent = SOPHIE_LIGHT
         bed = next((d for d in self.room.of("light") if "bedroom" in d.name.lower()), None)
         light = await self.lights(True, percent, target=bed.id if bed else None, rgb=rgb)
         d = self.music_speaker()
-        music = await self.play_music(SOPHIE_MUSIC, "playlist", target=d.name, own=True) if d else fail(NONE_OF["media"])
+        music = await self.play_music(SOPHIE_MUSIC, "track", target=d.name) if d else fail(NONE_OF["media"])
         return Result(f"{light.reply} {music.reply}", list(dict.fromkeys(light.route + music.route)),
                       changed=light.changed or music.changed, ok=light.ok and music.ok)
 

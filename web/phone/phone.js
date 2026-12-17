@@ -132,7 +132,7 @@ $("tiles").addEventListener("click", (e) => {
   else if (t.dataset.cal) { view("chat"); send("what's next"); }
 });
 
-$("sophie").onclick = () => {  // red light and the playlist; off for a moment so a double tap doesn't restart the music
+$("sophie").onclick = () => {  // red light and the song; off for a moment so a double tap doesn't restart the music
   link.send({t: "sophie"});
   $("sophie").disabled = true;
   setTimeout(() => { $("sophie").disabled = false; }, 3000);
