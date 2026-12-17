@@ -97,7 +97,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 /* views */
 .app.home .chat,.app.home .inp,.app.home .send{display:none}
 .app.home .bar{justify-content:space-between;padding-left:24px;padding-right:24px}
-.app.chatv .tiles,.app.chatv .caption,.app.chatv .ask,.app.chatv #chatBtn,.app.chatv #labels{display:none}
+.app.chatv .tiles,.app.chatv .scene,.app.chatv .caption,.app.chatv .ask,.app.chatv #chatBtn,.app.chatv #labels{display:none}
 .app.chatv .orb{flex:0 0 auto;height:min(120px,16vh);min-height:80px}
 .app.chatv .back{display:grid}
 
@@ -161,6 +161,9 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .tile .slider .fill{background:repeating-linear-gradient(90deg,#fff 0 6px,transparent 6px 8px);box-shadow:0 0 8px rgba(255,255,255,.3)}
 .nudge{flex:none;display:grid;place-items:center;width:40px;height:40px;font:500 18px/1 var(--mono);color:#fff;background:#000;border:1px solid #fff}
 .nudge:active{background:#fff;color:#000}
+/* the "Sophie's here" button: black and white, inverted for a moment after a tap */
+.scene{flex:none;height:44px;margin:0 14px 8px;font:500 12px var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#fff;background:#000;border:1px solid #fff}
+.scene:active,.scene:disabled{background:#fff;color:#000}
 .seg{display:flex;border:1px solid var(--dim);padding:3px}
 .seg button{flex:1;height:40px;font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
 .seg button[aria-pressed=true]{background:rgba(111,227,255,.16);color:var(--ice)}

@@ -23,6 +23,8 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Voice:** say "Hey Sterling" to the Jabra speakerphone, then the request, in one breath or after the chime. It shows on the wall and Sterling answers out loud. All offline on the box (see [Voice](#voice)).
 
+**Sophie's here:** the button on the wall and phone, or saying or typing "Sophie's here", turns the bedroom light red at 40% and plays your playlist "X." on the Soundbar.
+
 **Deep Think:** the button at the top of the wall switches Sterling's answers to Claude Opus (`STERLING_DEEP_MODEL`, about twice the cost) and fades the whole screen to black, grey and white. It stays on, even through a restart, until you press it again.
 
 **Browser:** Sterling can use websites in its own Chrome window on the mini PC ("open OneFile and log two hours of shadowing"). You sign in there yourself; it can't read or type passwords, codes or card numbers. Anything that could submit, send, buy, save or delete waits for your tap in approvals, showing the page and what's in the form, and is refused if the page has changed since.

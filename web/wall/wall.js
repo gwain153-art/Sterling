@@ -175,6 +175,7 @@ function render(s) {
   const r = s.room;
   orb.setNodes(s.nodes);
   renderDevices(s);
+  $("sophie").hidden = !r.devices.some((d) => d.kind === "light" || d.kind === "media");
   renderVolume($("devs"), s);  // the music slider, in the Soundbar's tile
   $("w-vol").hidden = !renderVolume($("w-vol"), s);  // Sterling's voice
   renderAgenda(s.calendar_on ?? r.calendar, s.agenda || []);
@@ -260,6 +261,11 @@ $("devs").addEventListener("click", (e) => {
   if (e.target.closest(".vrow")) return;  // the music slider and its volume buttons (bindVolume)
   const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
   if (d) link.send({t: "device", ...tapAction(d)});
+});
+$("sophie").addEventListener("click", () => {  // red light and the playlist; off for a moment so a double tap doesn't restart the music
+  link.send({t: "sophie"});
+  $("sophie").disabled = true;
+  setTimeout(() => { $("sophie").disabled = false; }, 3000);
 });
 $("deep").addEventListener("click", () => link.send({t: "deep", on: !deep}));
 $("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted

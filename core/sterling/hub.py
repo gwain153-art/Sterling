@@ -309,6 +309,8 @@ class Hub:
             await self.volume(c, str(msg.get("which", "")), msg.get("percent"))
         elif kind == "skip" and c.kind in ("wall", "phone"):  # the skip button in the Soundbar's tile
             await self.skip(c)
+        elif kind == "sophie" and c.kind in ("wall", "phone"):  # the "Sophie's here" button
+            await self.press(c, fastlane.Intent("sophie"))
         elif kind == "night":
             self.night_override = msg.get("on")
             await self.push_state()
@@ -490,6 +492,8 @@ class Hub:
             return await self.actions.set_volume(a["percent"], target=target)
         if n == "alarm":
             return await self.actions.stop_alarm(snooze=a["action"] == "snooze")
+        if n == "sophie":
+            return await self.actions.sophie()
         return Result("Not sure what you meant.", [])
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:
