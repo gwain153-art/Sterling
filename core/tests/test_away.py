@@ -176,7 +176,44 @@ async def test_the_setting_switches_it_off():
 @pytest.mark.asyncio
 async def test_the_background_loop_runs_it():
     hub = make()
+    wall = Client(FakeWS(), "wall")
+    hub.clients.append(wall)
     await hub.tick()
     hub._away["since"] -= 600
+    hub._out_since -= 600
     await hub.tick()
     assert hub.home.calls == [DIM]
+    assert wall.ws.of("state")[-1]["screen_away"] is True
+    hub.home.room.presence = "home"
+    await hub.tick()
+    assert wall.ws.of("state")[-1]["screen_away"] is False   # back to normal by itself
+
+
+def test_the_wall_screen_goes_dark_after_ten_minutes_until_he_is_back():
+    hub = make()
+    hub.home.room.find(LAMP).on = False                      # whatever the lights are doing
+    assert not hub.check_screen(0) and not hub.check_screen(590) and not hub.snapshot()["screen_away"]
+    assert hub.check_screen(600) and hub.snapshot()["screen_away"]
+    assert not hub.check_screen(5000) and hub.snapshot()["screen_away"]
+    hub.home.room.presence = "home"
+    assert hub.check_screen(5010) and not hub.snapshot()["screen_away"]
+
+
+@pytest.mark.parametrize("blip", ["home", ""])
+def test_the_screen_waits_for_ten_minutes_without_a_break(blip):
+    hub = make()
+    hub.check_screen(0)
+    hub.home.room.presence = blip
+    hub.check_screen(510)
+    hub.home.room.presence = "away"
+    assert not hub.check_screen(520) and not hub.check_screen(1110)
+    assert hub.check_screen(1120)
+
+
+def test_the_setting_covers_the_screen_too():
+    hub = make()
+    hub.check_screen(0), hub.check_screen(600)
+    hub.actions.set_away_light(False)
+    assert not hub.snapshot()["screen_away"]                 # bright again at once
+    hub.check_screen(610), hub.check_screen(2000)
+    assert not hub.screen_away

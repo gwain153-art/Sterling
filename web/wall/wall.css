@@ -23,7 +23,8 @@ html,body{margin:0;height:100%;background:#000;color:var(--ink);font-family:var(
 #stage::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:5;   /* faint scanlines */
   background:repeating-linear-gradient(0deg,rgba(var(--ir),var(--ig),var(--ib),.025) 0 1px,transparent 1px 4px)}
 #stage.night{filter:brightness(.32)}
-#stage.night.awake{filter:none}  /* any input at night: full brightness for a minute */
+#stage.away{filter:grayscale(1) brightness(.1)}  /* George is out: nearly black, in black and white */
+#stage.night.awake,#stage.away.awake{filter:none}  /* any input at night or while he's out: full brightness for a minute */
 body.pointer,body.pointer *{cursor:default}
 body.pointer .tile{cursor:pointer}
 

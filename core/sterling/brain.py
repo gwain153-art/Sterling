@@ -242,7 +242,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "input_schema": {"type": "object", "properties": {"time": {"type": "string", "description": "HH:MM (24-hour), or 'off'."}},
                                        "required": ["time"]}})
         tools.append({"name": "set_away_light", "description": "Switch on or off the setting that dims the lights and then turns them off "
-                      "once George's phone says he has been out for about 10 minutes. It doesn't change the lights now.",
+                      "once George's phone says he has been out for about 10 minutes. The wall screen goes dark then too, until he's back. It doesn't change the lights now.",
                       "input_schema": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}})
     if heat:
         tools.append({"name": "set_heating", "description": "Set a heating target temperature in Celsius. Heating: " + ", ".join(d.name for d in heat) + ".",

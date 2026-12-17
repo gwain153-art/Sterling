@@ -200,6 +200,7 @@ function render(s) {
   $("mic").classList.toggle("muted", !!jabra.muted);
   $("mic").textContent = jabra.muted ? "JABRA MUTED" : "JABRA MIC ON";
   stage.classList.toggle("night", !!s.night);
+  stage.classList.toggle("away", !!s.screen_away);  // dark while George is out
   renderWeather(r.weather || "", s.forecast || []);
   $("where").textContent = (s.area || "Home").toUpperCase();
   const badge = s.demo ? "Demo mode" : !r.online ? "Home Assistant offline" : "";
@@ -226,7 +227,7 @@ link.on("state", render)
     caption($("said").textContent.replace(/^"|"$/g, ""), liveReply.trimStart(), 30000, true);
   })
   .on("proactive", (m) => {  // something Sterling says unprompted: a briefing or a heads-up
-    wake();
+    wakeForNews();
     orb.lightRoute(m.route || ["Claude"]);
     caption("", m.text, readMs(m.text, 20000));
     if (m.speak) { setState("speaking"); if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500); }
@@ -249,7 +250,7 @@ link.on("state", render)
   })
   .on("upgrade", (m) => { orb.lightRoute(["Claude Code"]); caption("", m.text); })
   .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); })
-  .on("music", (m) => { wake(); caption("", m.text, MUSIC_CAPTION_MS); });  // only sent when the action worked
+  .on("music", (m) => { wakeForNews(); caption("", m.text, MUSIC_CAPTION_MS); });  // only sent when the action worked
 
 // ---------- input ----------
 // Tiles: the same as a tap on the phone.
@@ -291,13 +292,15 @@ function active() {
   link.send({t: "active"});
 }
 
-// Night: any input brightens the screen for a minute, then it dims again.
+// Night, or while George is out: any input brightens the screen for a minute, then it dims again.
 let wakeTimer;
 function wake() {
   stage.classList.add("awake");
   clearTimeout(wakeTimer);
   wakeTimer = setTimeout(() => stage.classList.remove("awake"), WAKE_MS);
 }
+// A message of Sterling's brightens it too, but not for an empty room.
+function wakeForNews() { if (!last?.screen_away) wake(); }
 
 // Typing: any printable key opens the box. Enter asks Sterling as the wall. Esc or idle closes it.
 const ask = $("ask"), askIn = $("askIn");

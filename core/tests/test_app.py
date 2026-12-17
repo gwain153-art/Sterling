@@ -85,6 +85,13 @@ def test_weather_on_wall_and_phone_and_the_zoomed_out_wall_keeps_touch_targets_b
     assert px(".time", "font-size") < 118 and px(".v", "font-size") < 34   # smaller than before
 
 
+def test_wall_goes_dark_while_george_is_out():
+    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
+    js, css = c.get("/s/wall/wall.js").text, c.get("/s/wall/wall.css").text
+    assert 'toggle("away", !!s.screen_away)' in js and "if (!last?.screen_away) wake()" in js
+    assert "#stage.away{filter:grayscale(1) brightness(.1)}" in css and "#stage.away.awake{filter:none}" in css
+
+
 def test_wall_needs_pin_when_not_on_the_box():
     app = create_app(settings(pin="4321"), memory=Memory(":memory:"), background=False)
     with TestClient(app).websocket_connect("/ws?device=wall") as ws:

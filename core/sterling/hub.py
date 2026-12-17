@@ -104,6 +104,8 @@ class Hub:
         self._labels_seen: dict = {}
         self._alarm_seen: dt.datetime | None = None   # the phone's next alarm at the last tick
         self._away: dict | None = None   # George is out and the lights aren't dealt with yet (see check_away)
+        self._out_since: float | None = None   # when his phone first said he was out, for dimming the wall screen
+        self.screen_away = False        # the wall screen is dimmed because he's out (see check_screen)
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.recall = None
@@ -170,6 +172,7 @@ class Hub:
             "night": self.night(),
             "deep": self.actions.deep(),
             "away_light": self.actions.away_light(),
+            "screen_away": self.screen_away and self.actions.away_light(),
             "night_override": self.night_override,
             "demo": self.s.demo,
             "claude": self.brain.available,
@@ -569,6 +572,9 @@ class Hub:
         if await self.check_alarms():
             changed = True
 
+        if self.check_screen():
+            changed = True
+
         if await self.check_away():
             changed = True
 
@@ -670,6 +676,17 @@ class Hub:
         await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze."})
         self._background(self.actions.ramp_alarm())
         return True
+
+    def check_screen(self, now: float | None = None) -> bool:
+        """The wall screen goes dark once George's phone has said he's away for AWAY_AFTER, and back to normal when
+        it stops saying so. Same setting as the lights, but whatever the lights are doing. True if it changed."""
+        now = time.time() if now is None else now
+        if getattr(self.home.room, "presence", "") != "away" or not self.actions.away_light():
+            self._out_since = None   # an unknown location counts as neither, as in check_away
+        elif self._out_since is None:
+            self._out_since = now
+        before, self.screen_away = self.screen_away, self._out_since is not None and now - self._out_since >= AWAY_AFTER
+        return self.screen_away != before
 
     async def check_away(self, now: float | None = None) -> bool:
         """Lights left on when George goes out: dimmed once his phone has said he's away for AWAY_AFTER, then off.
