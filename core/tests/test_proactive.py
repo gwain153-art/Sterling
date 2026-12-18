@@ -170,6 +170,13 @@ async def test_welcome_home_after_being_out():
     hub.home.room.presence = "home"
     await hub.proactive.tick()
     await settle(hub)
+    assert not wall.ws.of("proactive") and 290 < hub.proactive._welcome["at"] - time.time() <= 300   # not at the door
+    hub.home.room.presence = "away"; await hub.proactive.tick()      # GPS drifts, or he pops out again: still one trip
+    assert hub.proactive._welcome is None and time.time() - hub.proactive._away_since > 3500
+    hub.home.room.presence = "home"; await hub.proactive.tick()
+    hub.proactive._welcome["at"] -= 300                             # five minutes in
+    await hub.proactive.tick()
+    await settle(hub)
     assert [m["text"] for m in wall.ws.of("proactive")] == ["Welcome back, George."]
     hub.home.room.presence = "away"; await hub.proactive.tick()
     hub.home.room.presence = "home"; await hub.proactive.tick()   # back after a minute: no fuss

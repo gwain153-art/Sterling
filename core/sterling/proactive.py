@@ -29,6 +29,7 @@ log = logging.getLogger("sterling.proactive")
 BRIEFING_UNTIL = 12          # no "morning" briefing after midday
 EVENT_AHEAD = 15 * 60        # heads-up this long before a calendar event
 CALENDAR_EVERY = 300         # read the calendar for upcoming events at most this often
+WELCOME_DELAY = 5 * 60       # and only once he's been in this long: let him get through the door
 LOW_BATTERY = 30             # percent: below this and not charging, a heads-up mentions his phone
 BATTERY_EVERY = 3 * 3600     # but at most this often
 HOME_AFTER = 30 * 60         # greet on arrival only after being out at least this long
@@ -65,6 +66,7 @@ class Proactive:
         self.busy = False
         self._cal_checked = 0.0
         self._battery_told = 0.0
+        self._welcome: dict | None = None   # he's just got in: {"at": when to greet him, "left": when he went out}
         self._presence = None          # last presence seen
         self._away_since: float | None = None
         self.clock = dt.datetime.now   # replaced in tests
@@ -252,21 +254,26 @@ class Proactive:
             return
         before, self._presence = self._presence, p
         if p == "away" and before != "away":
-            self._away_since = time.time()
+            # Out again before the welcome (or GPS drifting): no welcome, and it's still the same trip.
+            self._away_since = self._welcome["left"] if self._welcome else time.time()
+            self._welcome = None
         if before == "away" and p == "home":
-            away = time.time() - (self._away_since or time.time())
-            self._away_since = None
-            if away >= HOME_AFTER and self.allowed() and not self.busy:
+            left, self._away_since = self._away_since or time.time(), None
+            if time.time() - left >= HOME_AFTER:
+                self._welcome = {"at": time.time() + WELCOME_DELAY, "left": left}
+        if (w := self._welcome) and time.time() >= w["at"]:
+            self._welcome = None
+            if self.allowed() and not self.busy:
                 if self.briefing_due():  # first appearance of the morning: the briefing is the greeting
                     self.seen("arrived home")
                     return
                 self.busy = True
-                self.hub._background(self._greet(away))
+                self.hub._background(self._greet(w["at"] - WELCOME_DELAY - w["left"]))
 
     async def _greet(self, away: float) -> None:
         try:
             facts = await self._facts_for_today()
-            out = await self._ask(f"George has just come home after about {int(away // 60)} minutes out.\n{facts}\n"
+            out = await self._ask(f"George came home about five minutes ago, after about {int(away // 60)} minutes out.\n{facts}\n"
                                   "Welcome him back in one short spoken sentence; add a second only if something here is "
                                   "genuinely useful to him right now.", SAY_SCHEMA)
             if out.get("say", "").strip():
