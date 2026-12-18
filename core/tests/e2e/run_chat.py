@@ -64,6 +64,8 @@ with sync_playwright() as p:
     phone.goto(BASE + "/phone"); phone.wait_for_timeout(800)
     phone.click("#chatBtn")
     talk(phone, "#inp", "#chat", ".me", ".st", "#stop", "phone")
+    phone.click("#ctitle"); phone.wait_for_timeout(500)
+    phone.screenshot(path=str(SHOTS / "chat-phone-list.png"))
     wall = b.new_context(viewport={"width": 1600, "height": 900}).new_page()
     wall.goto(BASE + "/wall"); wall.wait_for_timeout(800)
     wall.click("#chatsB"); wall.click("#cNew"); wall.wait_for_timeout(400)

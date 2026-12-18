@@ -159,7 +159,7 @@ async def test_the_wall_never_sees_private_phone_chats():
     assert [c["id"] for c in wall.ws.of("chats")[-1]["chats"]] == [DEFAULT_CHAT]
 
 
-def test_chats_tab_on_phone_and_wall_in_mono_black_and_white():
+def test_chats_tab_on_phone_and_wall_in_the_same_colours_as_the_rest():
     c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
     phone, wall = c.get("/phone").text, c.get("/wall").text
     assert 'id="chatsBtn"' in phone and 'id="newChat"' in phone and 'id="chatList"' in phone and 'id="ctitle"' in phone
@@ -173,4 +173,4 @@ def test_chats_tab_on_phone_and_wall_in_mono_black_and_white():
     pcss, wcss = c.get("/s/phone/phone.css").text, c.get("/s/wall/wall.css").text
     for part in (pcss[pcss.index("/* chats"):], wcss[wcss.index("/* chats"):wcss.index("/* upgrades Sterling")]):
         part = re.sub(r"/\*.*?\*/", "", part, flags=re.S)
-        assert "#fff" in part and "#000" in part and "red" not in part and "--ice" not in part   # red stays for alerts
+        assert "--ice" in part and "#fff" not in part and "#000;" not in part and "--red" not in part   # red stays for alerts
