@@ -960,8 +960,8 @@ class Actions:
 
     def set_bed_light(self, on: bool) -> Result:
         self.mem.set("bed_light", "1" if on else "0")
-        return Result("At night, the lights will dim and go off when your phone goes on charge or a Focus comes on." if on
-                      else "Your phone charging or going into a Focus won't change the lights.", [HA], changed=True)
+        return Result("At night, the lights will dim and go off when your phone's Sleep Focus comes on." if on
+                      else "Your phone's Sleep Focus won't change the lights.", [HA], changed=True)
 
     def phone_status(self) -> str:
         """For Claude: what George's phone shares about itself, and whether the lights follow it at bedtime."""
@@ -971,7 +971,7 @@ class Actions:
         bits = ([f"battery {p['battery']}%"] if "battery" in p else []) \
             + ([("charging" if p["charging"] else "not charging")] if "charging" in p else []) \
             + ([f"Focus {'on' if p['focus'] else 'off'}"] if "focus" in p else [])
-        return ("His phone: " + ", ".join(bits) + ". Lights off at bedtime (at night, when it goes on charge or a Focus comes on): "
+        return ("His phone: " + ", ".join(bits) + ". Lights off at bedtime (at night, when its Sleep Focus comes on): "
                 + ("on." if self.bed_light() else "switched off (set_bed_light)."))
 
     def away_note(self) -> dict:

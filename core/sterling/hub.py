@@ -42,7 +42,7 @@ AWAY_AFTER = 600            # George has to be out this long without a break bef
 AWAY_DIM, AWAY_FADE = 10, 30   # to this percent, over this many seconds,
 AWAY_OFF = 60               # and they go off this long after that
 BED_OFF = 300                # at bedtime the lights go off this long after dimming: time to say otherwise
-BED_UNTIL = dt.time(4)      # after this, a phone going on charge isn't George going to bed
+BED_UNTIL = dt.time(4)      # after this, the Sleep Focus coming on isn't George going to bed
 SKIP_LOCK = 1.2            # seconds after a skip finishes that further skip presses are ignored (one press, one song)
 _ids = itertools.count(1)
 
@@ -108,7 +108,7 @@ class Hub:
         self._upgrades_seen: list | None = None
         self._labels_seen: dict = {}
         self._alarm_seen: dt.datetime | None = None   # the phone's next alarm at the last tick
-        self._phone_seen: dict = {}      # his phone's charging and Focus at the last tick (see check_bed)
+        self._phone_seen: dict = {}      # whether his phone was in the Sleep Focus at the last tick (see check_bed)
         self._bed: dict | None = None    # the lights are dimmed for bed and about to go off
         self._away: dict | None = None   # George is out and the lights aren't dealt with yet (see check_away)
         self._out_since: float | None = None   # when his phone first said he was out, for dimming the wall screen
@@ -813,13 +813,13 @@ class Hub:
         return True
 
     async def check_bed(self, now: dt.datetime | None = None) -> bool:
-        """Bedtime: at night, when George's phone goes on charge or a Focus comes on, the lights dim, then go off.
+        """Bedtime: at night, when the Sleep Focus comes on on George's phone, the lights dim, then go off.
         Once a night. Not while music plays (he isn't settling down yet), and any light command in between cancels it."""
         now = now or dt.datetime.now()
         room, a = self.home.room, self.actions
         phone = getattr(room, "phone", {})
         before = self._phone_seen
-        self._phone_seen = before | {k: phone[k] for k in ("charging", "focus") if k in phone}
+        self._phone_seen = before | {k: phone[k] for k in ("sleep",) if k in phone}
         lights = [d for d in room.of("light") if d.on]
         if a.alarm_ringing() or not a.bed_light():
             self._bed = None
@@ -838,7 +838,7 @@ class Hub:
                     return False   # tried again next tick
             self._bed = None
             return True
-        went = any(phone.get(k) and before.get(k) is False for k in ("charging", "focus"))
+        went = phone.get("sleep") and before.get("sleep") is False   # never charging: he plugs it in all the time
         night = str((now - dt.timedelta(hours=12)).date())   # one date for the whole night
         if not went or not is_night(now, self.s.night_start, self.s.night_end) or _hm(self.s.night_end) > now.time() >= BED_UNTIL \
                 or getattr(room, "presence", "") == "away" or not lights or any(d.playing for d in room.of("media")) \

@@ -259,7 +259,7 @@ function renderInbox() {
   document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
   $("awayWrap").hidden = !state.room.devices.some((d) => d.kind === "light");
   document.querySelectorAll("#away button").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.v === "on") === !!state.away_light));
-  $("bedWrap").hidden = !("charging" in (state.room.phone || {}) || "focus" in (state.room.phone || {}));
+  $("bedWrap").hidden = !("sleep" in (state.room.phone || {}));
   document.querySelectorAll("#bed button").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.v === "on") === !!state.bed_light));
   $("vol").hidden = !renderVolume($("vol"), state);
 }

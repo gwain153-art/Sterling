@@ -22,7 +22,7 @@ def make(mem=None):
     return hub
 
 
-async def plug_in(hub, at=NIGHT, key="charging"):
+async def plug_in(hub, at=NIGHT, key="sleep"):
     hub.home.room.phone = {key: False}
     await hub.check_bed(at)
     hub.home.room.phone = {key: True}
@@ -35,7 +35,15 @@ def lights(hub):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["charging", "focus"])
-async def test_lights_dim_then_go_off_once_a_night(key):
+async def test_plugging_in_or_another_focus_never_touches_the_lights(key):
+    hub = make()
+    await plug_in(hub, key=key)
+    await hub.check_bed(NIGHT + dt.timedelta(minutes=10))
+    assert lights(hub) == []
+
+
+@pytest.mark.asyncio
+async def test_lights_dim_then_go_off_once_a_night(key="sleep"):
     hub = make()
     phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
     hub.clients += [phone, wall]
@@ -69,14 +77,14 @@ async def test_not_in_the_evening_or_early_morning(at):
 
 
 @pytest.mark.asyncio
-async def test_not_with_music_on_or_when_he_is_out_or_switched_off_or_already_charging_at_start():
+async def test_not_with_music_on_or_when_he_is_out_or_switched_off_or_already_asleep_at_start():
     hub = make(); hub.home.room.of("media")[0].playing = True
     await plug_in(hub); assert lights(hub) == []
     hub = make(); hub.home.room.presence = "away"
     await plug_in(hub); assert lights(hub) == []
     hub = make(); hub.actions.set_bed_light(False)
     await plug_in(hub); assert lights(hub) == []
-    hub = make(); hub.home.room.phone = {"charging": True}      # Sterling restarted while it was on charge
+    hub = make(); hub.home.room.phone = {"sleep": True}      # Sterling restarted while Sleep was on
     await hub.check_bed(NIGHT); assert lights(hub) == []
 
 
@@ -105,7 +113,10 @@ def test_reading_the_iphone_sensors():
     s = {"device_tracker.gwains_iphone": st("home", source_type="gps"), "sensor.gwains_iphone_battery_level": st("42"),
          "sensor.gwains_iphone_battery_state": st("Not Charging"), "binary_sensor.gwains_iphone_focus": st("on"),
          "sensor.someone_else_battery_level": st("7")}
-    assert phone_of(s, now) == {"battery": 42, "charging": False, "focus": True}
+    assert phone_of(s, now) == {"battery": 42, "charging": False, "focus": True, "sleep": False}
+    s["sensor.gwains_iphone_focus_name"] = st("Sleep"); assert phone_of(s, now)["sleep"] is True
+    s["binary_sensor.gwains_iphone_focus"] = st("off"); assert phone_of(s, now)["sleep"] is False
+    s["binary_sensor.gwains_iphone_focus"] = st("on"); s["sensor.gwains_iphone_focus_name"] = st("Do Not Disturb")
     s["sensor.gwains_iphone_battery_state"] = st("Charging"); s["sensor.gwains_iphone_battery_level"] = st("42", ago=5)
-    assert phone_of(s, now) == {"charging": True, "focus": True}
+    assert phone_of(s, now) == {"charging": True, "focus": True, "sleep": False}
     assert phone_of({"device_tracker.gwains_iphone": st("unknown", source_type="gps")}, now) == {}

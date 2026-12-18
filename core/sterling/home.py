@@ -72,7 +72,7 @@ class Room:
     presence_entity: str = ""
     next_alarm: str = ""       # ISO time of the next alarm set on George's phone (companion app's Next alarm sensor)
     alarm_entity: str = ""
-    phone: dict = field(default_factory=dict)   # George's phone's own sensors: {"battery", "charging", "focus"}, see phone_of
+    phone: dict = field(default_factory=dict)   # George's phone's own sensors: {"battery", "charging", "focus", "sleep"}, see phone_of
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -168,7 +168,8 @@ def alarm_of(states: dict) -> tuple[str, str]:
 
 
 def phone_of(states: dict, now: dt.datetime | None = None) -> dict:
-    """What the Home Assistant app on George's phone says about it: {"battery": percent, "charging": bool, "focus": bool}.
+    """What the Home Assistant app on George's phone says about it: {"battery": percent, "charging": bool, "focus": bool,
+    "sleep": bool (the Focus that's on is Sleep)}.
     Only what it shares and what isn't hours old (a phone that's off or out of signal leaves its last reading behind).
     The phone is the one whose GPS tracker is in Home Assistant; its sensors share the tracker's name."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -191,6 +192,7 @@ def phone_of(states: dict, now: dt.datetime | None = None) -> dict:
             out["charging"] = power in ("charging", "full")
         if focus := read("binary_sensor.{}_focus"):
             out["focus"] = focus == "on"
+            out["sleep"] = focus == "on" and "sleep" in read("sensor.{}_focus_name")
         if out:
             return out
     return {}

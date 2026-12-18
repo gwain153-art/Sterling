@@ -247,7 +247,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "once George's phone says he has been out for about 10 minutes. The wall screen goes dark then too, until he's back. It doesn't change the lights now.",
                       "input_schema": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}})
         tools.append({"name": "set_bed_light", "description": "Switch on or off the setting that dims the lights and then turns them off "
-                      "at night when George's phone goes on charge or a Focus comes on. It doesn't change the lights now.",
+                      "at night when the Sleep Focus comes on on George's phone (never when it's charging). It doesn't change the lights now.",
                       "input_schema": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}})
     if heat:
         tools.append({"name": "set_heating", "description": "Set a heating target temperature in Celsius. Heating: " + ", ".join(d.name for d in heat) + ".",
