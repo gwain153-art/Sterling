@@ -36,6 +36,9 @@ MUSIC_HOLD = 60         # after Spotify didn't answer, send it nothing more for 
 FOLLOW_DELAY = 10       # similar songs are queued this long after a song starts, so they can't slow its start
 SPOTIFY_SETTLE = 3      # seconds after stopping a stuck Spotify stream before playing again
 AUTO_MUSIC = (3, 600)   # watch_music restarts a stopped speaker at most this many times in this many seconds
+MA_RESTART_GAP = 150    # music failing restarts Music Assistant at most once in this many seconds
+MA_RECONNECT = (60, 3)  # after that restart, wait up to this many seconds for it to answer, checking this often
+RESTARTED = "(still failing after restarting Music Assistant)"
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
@@ -204,6 +207,9 @@ def spotify_busy(err: str) -> bool:
 def music_failure(err: str) -> str:
     """What to tell George when the music didn't do what he asked. Home Assistant itself was fine: the music side
     (Music Assistant, Spotify) is what fails, so say that rather than blaming Home Assistant."""
+    if RESTARTED in err:
+        return ("The music didn't work, and it still didn't after I restarted Music Assistant to clear Spotify. "
+                "Give it a few minutes before trying again.")
     if spotify_busy(err):
         return ("Spotify is stuck on an old stream (it allows one at a time) and stopping it didn't free it. "
                 "Restarting Music Assistant clears it.")
@@ -275,6 +281,7 @@ class Actions:
         self._auto_music: dict[str, list[float]] = {}   # entity -> times watch_music restarted it (see AUTO_MUSIC)
         self._busy_until = 0.0                # Spotify still stuck after a stop: don't pile more requests on it till then
         self._busy_why = ""                   # the error that started that hold
+        self._ma_restarted = 0.0              # when music failing last restarted Music Assistant (see MA_RESTART_GAP)
         self._sleep = asyncio.sleep
         self._music_job: asyncio.Task | None = None   # the play request under way (it may outlive the reply)
         self._music_key: tuple | None = None          # what it's playing, so asking again doesn't start it again
@@ -465,7 +472,7 @@ class Actions:
         route = [HA] + [d.name for d in devs]
 
         async def go() -> Result:
-            r = await self._do([self.home.music(d.id, action) for d in devs], route, replies[action], music=True)
+            r = await self._do([self._command(d, action) for d in devs], route, replies[action], music=True)
             if r.ok:
                 for d in devs:
                     self.last_music[d.id] = (action, time.time())
@@ -555,7 +562,7 @@ class Actions:
         """Start the music. A single song starts on its own, quickly; similar songs are queued once it's playing."""
         media_id, kind, name = await self._resolve(d, query, kind)
         msg = f"Playing {name} on {d.name}."
-        r = await self._do([self._play(d, media_id, kind, radio)], [HA, d.name], msg, music=True)
+        r = await self._do([self._play(d, media_id, kind, radio, restart=True)], [HA, d.name], msg, music=True)
         if not r.ok and radio and not self._spotify_stuck():   # the radio failed: the music alone
             r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
         if r.ok:
@@ -570,7 +577,54 @@ class Actions:
     def _spotify_stuck(self) -> bool:
         return time.time() < self._busy_until
 
-    async def _play(self, d, query: str, kind: str | None = None, radio: bool = False, enqueue: str = "replace") -> None:
+    async def _restart_music(self, d, e: Exception) -> bool:
+        """Spotify allows one stream at a time and Music Assistant can leave an old one hanging, which only restarting
+        it clears. On a timeout or a stuck stream: restart music-assistant, wait till it answers again, and say to try
+        once more. At most once per MA_RESTART_GAP, so a fault that a restart doesn't fix can't loop."""
+        err = str(e)
+        if not d.search or not (spotify_busy(err) or "Timeout" in err) or time.time() - self._ma_restarted < MA_RESTART_GAP:
+            return False
+        self._ma_restarted = time.time()
+        log.warning("music failed (%s): restarting Music Assistant", err)
+        if not (await self.host.ask("restart", service="music-assistant")).get("ok"):
+            return False
+        wait, every = MA_RECONNECT
+        for _ in range(int(wait // every)):
+            await self._sleep(every)
+            try:
+                await self.home.music_queue(d.id)
+                break
+            except HomeError:
+                pass   # not reconnected yet (after the wait, it gets its one retry anyway)
+        self._busy_until = 0.0   # the stuck stream went with the old Music Assistant
+        return True
+
+    async def _command(self, d, action: str) -> None:
+        """A playback command (pause, skip...), retried once after restarting Music Assistant if Spotify was stuck."""
+        try:
+            await self.home.music(d.id, action)
+        except HomeError as e:
+            if not await self._restart_music(d, e):
+                raise
+            try:
+                await self.home.music(d.id, action)
+            except HomeError as again:
+                raise HomeError(f"{again} {RESTARTED}") from again
+
+    async def _play(self, d, query: str, kind: str | None = None, radio: bool = False, enqueue: str = "replace",
+                    restart: bool = False) -> None:
+        """_play_once; with `restart` (a request George made), retried once after restarting Music Assistant."""
+        try:
+            await self._play_once(d, query, kind, radio, enqueue)
+        except HomeError as e:
+            if not (restart and await self._restart_music(d, e)):
+                raise
+            try:
+                await self._play_once(d, query, kind, radio, enqueue)
+            except HomeError as again:
+                raise HomeError(f"{again} {RESTARTED}") from again
+
+    async def _play_once(self, d, query: str, kind: str | None = None, radio: bool = False, enqueue: str = "replace") -> None:
         """play_media, freeing Spotify first if it is stuck. Spotify plays one stream at a time, and a song that stalls
         can keep holding it: every new request then waits 15 s and fails. There is one speaker, so the stuck stream is
         its own: stop it and try once more. If it is still stuck, say so for 30 s instead of queueing more requests.

@@ -113,6 +113,68 @@ async def test_pausing_or_stopping_the_alarm_drops_music_still_loading(hub):
     assert not [c for c in hub.home.calls if c[0] == "play_music"]
 
 
+class RestartHost:
+    """The host helper: restarting Music Assistant frees Spotify (clears the home's error) unless `fixes` is False."""
+    available = True
+    def __init__(self, home, fixes=True): self.home, self.fixes, self.asked = home, fixes, []
+    async def ask(self, op, **a):
+        self.asked.append((op, a.get("service")))
+        if self.fixes:
+            self.home.error = None
+        return {"ok": True, "text": "Restarted music-assistant."}
+
+
+def restarts(hub, fixes=True):
+    async def nap(_): pass
+    hub.actions._sleep, hub.actions.host = nap, RestartHost(hub.home, fixes)
+    hub.home.gate.set()
+    return hub.actions.host
+
+
+@pytest.mark.asyncio
+async def test_stuck_music_restarts_music_assistant_and_plays_without_telling_george(hub):
+    host, wall = restarts(hub), await join(hub, "wall")
+    hub.home.error = SLOW
+    await hub.say(wall, "Sophie's here"); await settle()
+    assert host.asked == [("restart", "music-assistant")]
+    assert len(hub.home.asked) == 2 and hub.home.room.of("media")[0].playing
+    assert "Playing Earned It" in wall.ws.of("msg")[-1]["text"] and not wall.ws.of("proactive")
+
+
+@pytest.mark.asyncio
+async def test_only_one_restart_per_request_and_none_again_within_a_couple_of_minutes(hub):
+    host, a = restarts(hub, fixes=False), hub.actions
+    hub.home.error = "music_assistant.play_media -> 500 too many simultaneous streams"
+    r = await a.play_music("One", "track", radio=True)
+    assert not r.ok and "still didn't after I restarted Music Assistant" in r.reply
+    assert host.asked == [("restart", "music-assistant")]
+    a._busy_until = 0
+    assert not (await a.play_music("Two", "track")).ok and len(host.asked) == 1   # too soon for another
+    a._ma_restarted -= actions_mod.MA_RESTART_GAP; a._busy_until = 0
+    await a.play_music("Three", "track")
+    assert len(host.asked) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_playback_command_restarts_and_retries_once(hub):
+    host, sent = restarts(hub), []
+    async def stuck_once(entity, action):
+        sent.append(action)
+        if len(sent) == 1:
+            raise HomeError("media_player.media_pause: ReadTimeout")
+    hub.home.music = stuck_once
+    assert (await hub.actions.music("pause")).ok
+    assert sent == ["pause", "pause"] and host.asked == [("restart", "music-assistant")]
+
+
+@pytest.mark.asyncio
+async def test_other_music_failures_do_not_restart_anything(hub):
+    host = restarts(hub, fixes=False)
+    hub.home.error = "music_assistant.play_media -> 404 not found"
+    assert not (await hub.actions.play_music("Nothing by that name", "track")).ok
+    assert host.asked == [] and len(hub.home.asked) == 1
+
+
 @pytest.mark.asyncio
 async def test_slow_music_does_not_hold_up_reminders(hub):
     c = await join(hub, "phone")
