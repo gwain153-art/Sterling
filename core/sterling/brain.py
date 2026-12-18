@@ -325,6 +325,12 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                   "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}})
     tools.append({"name": "list_reminders", "description": "List George's saved reminders, numbered, with the time each is set for.",
                   "input_schema": {"type": "object", "properties": {}}})
+    if getattr(room, "todo_entity", ""):
+        tools.append({"name": "iphone_reminders", "description": "Read the reminders on George's iPhone (synced through Home Assistant). These are "
+                      "separate from the ones you hold (list_reminders): check both whenever he asks about his reminders, to-dos, or something "
+                      "he may have noted down, such as when to cancel a trial. Read-only: you can't tick off, change or delete them, so say so if "
+                      "asked. Only bring them up when he asks; to be reminded at a time, save one with add_reminder.",
+                      "input_schema": {"type": "object", "properties": {}}})
     tools.append({"name": "cancel_reminder", "description": "Cancel one saved reminder, by its number from list_reminders or by its text.",
                   "input_schema": {"type": "object", "properties": {"reminder": {"type": "string", "description": "E.g. '2' or 'call mum'."}},
                                    "required": ["reminder"]}})
@@ -609,6 +615,8 @@ class Brain:
             return await self.a.remind(text, due)
         if name == "list_reminders":
             return self.a.list_reminders()
+        if name == "iphone_reminders":
+            return await self.a.iphone_reminders()
         if name == "cancel_reminder":
             return self.a.cancel_reminder(args.get("reminder", ""))
         if name == "calendar":
@@ -774,7 +782,7 @@ class Brain:
                         r = await self._tool(b.name, b.input if isinstance(b.input, dict) else {})
                         route += [x for x in r.route if x not in route]
                         changed = changed or r.changed
-                        if b.name not in ("recall", "calendar", "weather_forecast", "upgrade_status", "list_reminders", "list_alarms",
+                        if b.name not in ("recall", "calendar", "weather_forecast", "upgrade_status", "list_reminders", "iphone_reminders", "list_alarms",
                                           "email_search", "email_read", "calendar_find", "system_status", "browser_look") or not r.ok:
                             # a browser reply is the whole page: only its first line is what was done
                             acts.append({"r": r.reply.split("\n")[0][:300] if b.name.startswith("browser_") else r.reply, "ok": r.ok})

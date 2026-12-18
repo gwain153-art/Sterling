@@ -1197,6 +1197,21 @@ class Actions:
         return Result("\n".join(f"{i}. {r['text']} ({fmt_due(r['due']) if r['due'] else 'no time set'})"
                                 for i, r in enumerate(rems, 1)), ["Reminders"])
 
+    async def iphone_reminders(self) -> Result:
+        """His iPhone's reminders, as its Home Assistant app last synced them. Read-only."""
+        route = [HA, "iPhone reminders"]
+        if not getattr(self.room, "todo_entity", ""):
+            return fail("His iPhone reminders aren't in Home Assistant.", route)
+        try:
+            items = [i for i in await self.home.todo() if i.get("summary")]
+        except HomeError:
+            return fail("I couldn't read the iPhone reminders from Home Assistant just now.", route)
+        if not items:
+            return Result("No open iPhone reminders.", route)
+        return Result("Open on his iPhone, as last synced (a date may only be in the words, and \"tomorrow\" was true when he wrote it):\n"
+                      + "\n".join(f"- {i['summary']}" + (f" (due {i['due']})" if i.get("due") else "")
+                                  + (f": {i['description'][:200]}" if i.get("description") else "") for i in items[:100]), route)
+
     def cancel_reminder(self, which: str) -> Result:
         """Cancel one reminder by its number in list_reminders or by its text."""
         which = str(which or "").strip().rstrip(".")

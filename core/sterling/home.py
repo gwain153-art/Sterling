@@ -72,6 +72,7 @@ class Room:
     presence_entity: str = ""
     next_alarm: str = ""       # ISO time of the next alarm set on George's phone (companion app's Next alarm sensor)
     alarm_entity: str = ""
+    todo_entity: str = ""      # the list his iPhone reminders sync into (Home Assistant's shopping list)
     phone: dict = field(default_factory=dict)   # George's phone's own sensors: {"battery", "charging", "focus", "sleep"}, see phone_of
 
     def to_dict(self) -> dict:
@@ -336,6 +337,7 @@ class HomeAssistant:
         room.presence_entity, room.presence = presence_of(states, getattr(self.s, "presence_entity", ""))
         room.alarm_entity, room.next_alarm = alarm_of(states)
         room.phone = phone_of(states)
+        room.todo_entity = next((e for e in sorted(states) if e.startswith("todo.") and live(e)), "")
         self.room = room
         return room
 
@@ -472,6 +474,14 @@ class HomeAssistant:
         if media_type:
             data["media_type"] = [media_type]
         return await self._call_response("music_assistant", "search", data)
+
+    async def todo(self) -> list[dict]:
+        """The open items on the synced reminders list: [{"summary", "due", "description"}]."""
+        e = self.room.todo_entity
+        if not e:
+            return []
+        r = await self._call_response("todo", "get_items", {"entity_id": e, "status": ["needs_action"]})
+        return (r.get(e) or {}).get("items") or [] if isinstance(r, dict) else []
 
     async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
         data = {"config_entry_id": entry, "media_type": media_type, "limit": limit, "order_by": "name"}
