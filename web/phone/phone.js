@@ -100,8 +100,53 @@ function typing(on) {
 function send(text) {
   text = text.trim();
   if (!text) return;
-  link.send({t: "say", text, private: isPrivate});
+  link.send({t: "say", text, private: isPrivate, chat: shown});
 }
+
+// ---------- chats ----------
+// Like the Claude app: start a new chat, or open, rename or delete a past one. Each keeps its own conversation;
+// all of them share Sterling's memory. Chat 0, "Hey Sterling", is where spoken chats carry on: it can't be deleted.
+const CHAT_KEY = "sterling.chat";
+let chatList = [], shown = 0, editing = null, deleting = null;
+let want = 0;   // the chat to come back to after a reconnect (which shows Hey Sterling first)
+try { want = +localStorage.getItem(CHAT_KEY) || 0; } catch { /* ignore */ }
+function wantChat(id) { want = id; try { localStorage.setItem(CHAT_KEY, String(id)); } catch { /* ignore */ } }
+function openChat(id) { wantChat(id); link.send({t: "chat", op: "open", id}); $("chats").classList.remove("open"); view("chat"); }
+function chatTitle() { return (chatList.find((c) => c.id === shown) || {}).title || "Hey Sterling"; }
+function renderChats() {
+  $("ctitle").textContent = chatTitle();
+  $("chatList").innerHTML = chatList.map((c) => {
+    const head = `<button class="open" data-c="open"><b>${esc(c.title)}</b><span>${esc(c.when ? when(c.when) : "No messages yet")}${c.default ? " · voice" : ""}</span></button>`;
+    if (editing === c.id) return `<div class="item chat" data-id="${c.id}"><input aria-label="Chat name" value="${esc(c.title)}" maxlength="80">`
+      + `<div class="acts"><button data-c="cancel">Cancel</button><button class="yes" data-c="save">Save</button></div></div>`;
+    if (deleting === c.id) return `<div class="item chat" data-id="${c.id}">${head}<span class="ask-del">Delete this chat? Its messages go; what Sterling learned stays in memory.</span>`
+      + `<div class="acts"><button data-c="cancel">Cancel</button><button class="yes" data-c="really">Delete</button></div></div>`;
+    return `<div class="item chat${c.id === shown ? " cur" : ""}" data-id="${c.id}">${head}`
+      + (c.default ? "" : `<div class="acts"><button data-c="rename">Rename</button><button data-c="delete">Delete</button></div>`) + "</div>";
+  }).join("");
+  $("chatList").querySelector("input")?.focus();
+}
+function showChats() { editing = deleting = null; renderChats(); $("chats").classList.add("open"); }
+$("chatsBtn").onclick = showChats;
+$("ctitle").onclick = showChats;
+$("closeChats").onclick = () => $("chats").classList.remove("open");
+$("newChat").onclick = () => { link.send({t: "chat", op: "new", private: isPrivate}); $("chats").classList.remove("open"); view("chat"); };
+$("chats").addEventListener("click", (e) => {
+  if (e.target.id === "chats") { $("chats").classList.remove("open"); return; }
+  const b = e.target.closest("[data-c]"), it = b && b.closest(".item.chat");
+  if (!it) return;
+  const id = +it.dataset.id, act = b.dataset.c;
+  if (act === "open") openChat(id);
+  else if (act === "rename") { editing = id; deleting = null; renderChats(); }
+  else if (act === "delete") { deleting = id; editing = null; renderChats(); }   // asks first
+  else if (act === "really") { link.send({t: "chat", op: "delete", id}); deleting = null; }
+  else if (act === "save") {
+    const title = it.querySelector("input").value.trim();
+    if (title) link.send({t: "chat", op: "rename", id, title});
+    editing = null; renderChats();
+  } else if (act === "cancel") { editing = deleting = null; renderChats(); }
+});
+$("chatList").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) e.target.closest(".item").querySelector('[data-c="save"]').click(); });
 $("bar").addEventListener("submit", (e) => { e.preventDefault(); send($("inp").value); $("inp").value = ""; });
 
 // ---------- private mode ----------
@@ -309,14 +354,25 @@ const link = connect("phone", {
 });
 
 link.on("state", render)
-  .on("history", (m) => {
+  .on("history", (m) => {   // one chat's messages: Hey Sterling on connecting, or the chat just opened
+    shown = m.chat || 0;
+    if (shown) wantChat(shown);   // a new chat is the one to come back to
+    live = null; typing(false);
     chat.innerHTML = "";
-    if (!m.messages.length) chat.innerHTML = `<div class="empty-chat">Say hello to Sterling.</div>`;
+    if (!m.messages.length) chat.innerHTML = `<div class="empty-chat">${shown ? "New chat. Sterling still knows you." : "Say hello to Sterling."}</div>`;
     m.messages.forEach((x) => addMsg(x.role, x.text, [], x.private));
+    renderChats();
   })
-  .on("delta", (m) => streamMsg(m.text))
+  .on("chats", (m) => {
+    chatList = m.chats || [];
+    if (!chatList.some((c) => c.id === want)) wantChat(0);   // deleted
+    if (want !== shown) link.send({t: "chat", op: "open", id: want});
+    renderChats();
+  })
+  .on("delta", (m) => { if ((m.chat || 0) === shown) streamMsg(m.text); })
   .on("msg", (m) => {
     typing(false);
+    if ((m.chat || 0) !== shown) { if (m.role === "sterling") caption(m.text); return; }   // George switched chats while it answered
     if (m.role === "sterling" && live) { live.innerHTML = msgHtml(m.text, m.chips || []); live.classList.remove("live"); live = null; }
     else addMsg(m.role, m.text, m.chips || [], isPrivate);
     if (m.role === "sterling") {
@@ -334,14 +390,14 @@ link.on("state", render)
     caption(m.text);
   })
   .on("upgrade", (m) => {
-    addMsg("sterling", m.text, ["Claude Code"]);
+    if (!shown) addMsg("sterling", m.text, ["Claude Code"]);   // announcements belong to Hey Sterling
     caption(m.text); toast(m.text);
     if (app.classList.contains("home")) $("unread").classList.add("on");
   })
   .on("toast", (m) => toast(m.text))
   .on("memory", renderMemory)
   .on("proactive", (m) => {
-    addMsg("sterling", m.text, ["Unprompted"]);
+    if (!shown) addMsg("sterling", m.text, ["Unprompted"]);
     caption(m.text);
     if (app.classList.contains("home")) $("unread").classList.add("on");
   })

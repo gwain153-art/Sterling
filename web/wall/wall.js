@@ -69,6 +69,36 @@ const sheetOpen = () => !$("apprSheet").hidden;
 function openApprovals() { renderApprovals(); $("apprSheet").hidden = false; }
 function closeApprovals() { $("apprSheet").hidden = true; }
 
+// Chats: the same as the phone's Chats tab. Start a new chat, or open, rename or delete a past one (asked first).
+// Each keeps its own conversation and all share Sterling's memory. The quick box (just start typing) and
+// "Hey Sterling" stay in the default chat. Private phone chats never come here.
+let chatList = [], shown = 0, editing = null, deleting = null, cLive = null;
+const chatsOpen = () => !$("chatSheet").hidden;
+function cMsg(role, text) {
+  $("cLog").querySelector(".none")?.remove();
+  const d = document.createElement("div");
+  d.className = `cmsg ${role === "user" ? "me" : "st"}`;
+  d.textContent = text;
+  $("cLog").appendChild(d);
+  $("cLog").scrollTop = $("cLog").scrollHeight;
+  return d;
+}
+function renderChats() {
+  $("cHead").textContent = (chatList.find((c) => c.id === shown) || {}).title || "Hey Sterling";
+  $("cList").innerHTML = chatList.map((c) => {
+    const head = `<button class="copen" data-c="open"><b>${esc(c.title)}</b><small>${esc(c.when ? when(c.when) : "No messages yet")}${c.default ? " · voice" : ""}</small></button>`;
+    if (editing === c.id) return `<div class="citem" data-id="${c.id}"><input aria-label="Chat name" value="${esc(c.title)}" maxlength="80">`
+      + `<div class="cacts"><button data-c="cancel">Cancel</button><button class="yes" data-c="save">Save</button></div></div>`;
+    if (deleting === c.id) return `<div class="citem" data-id="${c.id}">${head}<p>Delete this chat? What Sterling learned stays in memory.</p>`
+      + `<div class="cacts"><button data-c="cancel">Cancel</button><button class="yes" data-c="really">Delete</button></div></div>`;
+    return `<div class="citem${c.id === shown ? " cur" : ""}" data-id="${c.id}">${head}`
+      + (c.default ? "" : `<div class="cacts"><button data-c="rename">Rename</button><button data-c="delete">Delete</button></div>`) + "</div>";
+  }).join("");
+  $("cList").querySelector("input")?.focus();
+}
+function openChats() { editing = deleting = null; $("chatSheet").hidden = false; link.send({t: "chat", op: "open", id: shown}); renderChats(); $("cIn").focus(); }
+function closeChats() { $("chatSheet").hidden = true; $("cIn").blur(); }
+
 let capTimer;
 function caption(said, reply, ms, live = false) {
   clearTimeout(capTimer);
@@ -225,6 +255,18 @@ link.on("state", render)
   .on("delta", (m) => {  // the answer to the wall's own (or a spoken) question, as it's written
     liveReply += m.text;
     caption($("said").textContent.replace(/^"|"$/g, ""), liveReply.trimStart(), 30000, true);
+    if ((m.chat || 0) === shown) { cLive = cLive || cMsg("sterling", ""); cLive.textContent = liveReply.trimStart(); $("cLog").scrollTop = $("cLog").scrollHeight; }
+  })
+  .on("chats", (m) => {
+    chatList = m.chats || [];
+    if (!chatList.some((c) => c.id === shown)) { shown = 0; if (chatsOpen()) link.send({t: "chat", op: "open", id: 0}); }   // deleted
+    renderChats();
+  })
+  .on("history", (m) => {  // the chat just opened
+    shown = m.chat || 0; cLive = null;
+    $("cLog").innerHTML = m.messages.length ? "" : `<div class="none">${shown ? "New chat. Sterling still knows you." : "Nothing yet"}</div>`;
+    m.messages.forEach((x) => cMsg(x.role, x.text));
+    renderChats();
   })
   .on("proactive", (m) => {  // something Sterling says unprompted: a briefing or a heads-up
     wakeForNews();
@@ -233,6 +275,9 @@ link.on("state", render)
     if (m.speak) { setState("speaking"); if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500); }
   })
   .on("msg", (m) => {  // only arrives when the wall itself asked
+    if ((m.chat || 0) === shown) {   // into the open chat as well (Hey Sterling gets the spoken ones)
+      if (m.role === "sterling" && cLive) { cLive.textContent = m.text; cLive = null; } else cMsg(m.role, m.text);
+    }
     if (m.role === "user") { liveReply = ""; caption(m.text, ""); return; }
     liveReply = "";
     caption($("said").textContent.replace(/^"|"$/g, ""), m.text);
@@ -265,6 +310,30 @@ $("deep").addEventListener("click", () => link.send({t: "deep", on: !deep}));
 $("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted
 bindVolume($("devs"), (m) => link.send(m));   // music, in the Soundbar's tile
 bindVolume($("w-vol"), (m) => link.send(m));  // Sterling's own voice
+$("chatsB").addEventListener("click", openChats);
+$("cClose").addEventListener("click", closeChats);
+$("cNew").addEventListener("click", () => link.send({t: "chat", op: "new"}));
+$("cForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("cIn").value.trim();
+  if (text) link.send({t: "say", text, chat: shown});
+  $("cIn").value = "";
+});
+$("cList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-c]"), it = b && b.closest(".citem");
+  if (!it) return;
+  const id = Number(it.dataset.id), act = b.dataset.c;
+  if (act === "open") { link.send({t: "chat", op: "open", id}); $("cIn").focus(); }
+  else if (act === "rename") { editing = id; deleting = null; renderChats(); }
+  else if (act === "delete") { deleting = id; editing = null; renderChats(); }   // asks first
+  else if (act === "really") { link.send({t: "chat", op: "delete", id}); deleting = null; }
+  else if (act === "save") {
+    const title = it.querySelector("input").value.trim();
+    if (title) link.send({t: "chat", op: "rename", id, title});
+    editing = null; renderChats();
+  } else if (act === "cancel") { editing = deleting = null; renderChats(); }
+});
+$("cList").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) e.target.closest(".citem").querySelector('[data-c="save"]').click(); });
 $("appr").addEventListener("click", openApprovals);
 $("apprClose").addEventListener("click", closeApprovals);
 $("apprSheet").addEventListener("click", (e) => {
@@ -319,6 +388,11 @@ askIn.addEventListener("input", askIdle);
 addEventListener("keydown", (e) => {
   wake(); active();
   if (sheetOpen()) { if (e.key === "Escape") closeApprovals(); return; }
+  if (chatsOpen()) {   // typing goes to the open chat, not the quick box
+    if (e.key === "Escape") { if (editing !== null || deleting !== null) { editing = deleting = null; renderChats(); } else closeChats(); return; }
+    if (!e.target.matches?.("input") && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) $("cIn").focus();
+    return;
+  }
   if (e.key === "Escape") { closeAsk(); return; }
   if (!ask.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key.length === 1 && e.key !== " ") {

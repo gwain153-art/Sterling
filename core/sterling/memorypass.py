@@ -16,6 +16,7 @@ import time
 
 from . import costs
 from .brain import HISTORY_TOKENS, TOPICS, est_tokens
+from .memory import DEFAULT_CHAT
 from .privacy import looks_secret
 
 log = logging.getLogger("sterling.memorypass")
@@ -81,9 +82,11 @@ class MemoryPass:
         return self.mem.messages_since(int(self.mem.get("facts_cursor", "0") or 0))
 
     def _overflow(self) -> tuple[list[dict], int | None]:
-        """Messages to fold into the summary, and the new start of the recent history (or [], None)."""
+        """Messages to fold into the summary, and the new start of the recent history (or [], None).
+        Only the default chat is summarised: the other chats each keep their own history (facts from every chat
+        are still filed, from _since_cursor)."""
         after = int(self.mem.get("history_from", "0") or 0)
-        msgs = self.mem.messages_since(after, limit=2000)
+        msgs = self.mem.messages_since(after, limit=2000, chat=DEFAULT_CHAT)
         if sum(est_tokens(m["text"]) + 8 for m in msgs) <= HISTORY_TOKENS * COMPACT_AT:
             return [], None
         keep, total = len(msgs), 0

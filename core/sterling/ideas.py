@@ -64,6 +64,8 @@ APP = """Built into the app already:
 - Phone: a tile for each connected device (a tap does its main action, e.g. play/pause), music and voice volume
   sliders, chat with Sterling, and an inbox with approvals, reminders, these upgrade
   ideas, every upgrade with its status and summary, and a night-mode switch.
+- Chats tab on the phone and the wall: new chat, past chats with titles and dates, open, rename, delete; each keeps its
+  own history and all share Sterling's memory ("Hey Sterling" voice chats carry on in a default chat).
 - Wall screen: a Deep Think button (Claude Opus and a black-and-white look), the same device tiles (clickable), a text box that opens when you type and gets a spoken reply,
   night dimming that wakes for 60 seconds on any input, captions for reminders and finished upgrades.
 - Self-upgrades: Sterling proposes, George approves, Claude Code builds, tests and deploys, and Sterling reports back."""

@@ -21,6 +21,7 @@ from . import costs
 from .actions import Actions, Result, fmt_time
 from .fastlane import parse_when
 from .host import SERVICES, SETTINGS
+from .memory import DEFAULT_CHAT
 from .privacy import looks_secret
 from .recall import BAND, CORE_TOPICS, MIN_SCORE, TOP_K, format_hits
 
@@ -43,6 +44,7 @@ Memory
 - Each turn's note may also list memory matched to his message: other facts, past chats, and his own notes (his brain vault, which he keeps with Claude). Use what helps and ignore the rest. Notes carry a status and an updated date: paused, done, dead or archived means not current, and a time-relative claim in an old note ("next week") has probably expired.
 - When he tells you something durable about himself (who he is, work, routine, people, preferences, plans), save it with remember. If it changes something you already know, use update_memory on that fact instead of adding another. Don't save small talk or one-offs.
 - When he says "from now on", "always", "never", "stop doing X", "don't tell me about X", "less of that" or the like, save it as a rule with remember straight away, confirm in a few words, and follow it from then on.
+- He keeps separate chats (the Chats tab), like threads; spoken "Hey Sterling" conversations are their own chat. The conversation you see is this chat's only, but your memory is shared by every chat: what you save in one is known in all, and recall searches them all.
 - Never invent facts about him. If you don't know, use recall before saying so: it searches everything you remember, his past messages and his notes.
 - Never save passwords, PINs, card or bank numbers, codes or keys, even if asked.
 - Asked what you know about him, give a straight, complete answer from your memory, plainly.
@@ -491,10 +493,17 @@ class Brain:
                 {"type": "text", "text": PERSONA},
                 {"type": "text", "text": memory_block(facts, self.mem.get("summary", "") or ""), "cache_control": CACHE}]
 
-    def history(self) -> list[dict]:
-        """Recent chat since the running summary's cut-off (memorypass moves it forward when the chat grows)."""
+    def _window(self, chat: int = DEFAULT_CHAT) -> list[dict]:
+        """The logged messages this chat's history is built from. The default chat starts at the running summary's
+        cut-off (memorypass moves it forward when the chat grows); any other chat is read back by size alone."""
+        if chat != DEFAULT_CHAT:
+            return self.mem.recent(250, visible_only=True, chat=chat)
         after = int(self.mem.get("history_from", "0") or 0)
-        return build_history([m for m in self.mem.recent(250, visible_only=True) if m["id"] > after])
+        return [m for m in self.mem.recent(250, visible_only=True, chat=DEFAULT_CHAT) if m["id"] > after]
+
+    def history(self, chat: int = DEFAULT_CHAT) -> list[dict]:
+        """This chat's recent conversation, for Claude."""
+        return build_history(self._window(chat))
 
     def turn_note(self, device: str, text: str, relevant: str = "") -> str:
         now = dt.datetime.now().astimezone()
@@ -642,8 +651,9 @@ class Brain:
                 f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in words))
         return Result("\n\n".join(parts) if parts else "Nothing found in memory, past messages or his notes.")
 
-    async def relevant(self, text: str) -> str:
-        """Memory matched to this message, for the turn note. Empty without the recall index."""
+    async def relevant(self, text: str, chat: int = DEFAULT_CHAT) -> str:
+        """Memory matched to this message, for the turn note: from every chat, less what this chat already shows.
+        Empty without the recall index."""
         r = self.recall
         if r is None or not r.ready:
             return ""
@@ -651,11 +661,15 @@ class Brain:
             await asyncio.to_thread(r.sync, ("fact",), False)   # a fact saved last turn is findable now
             query = text
             if len(text.split()) < 6:   # "and tomorrow?" means little alone: add what he said before
-                prev = [m for m in self.mem.recent(6, visible_only=True) if m["role"] == "user" and m["text"] != text]
+                prev = [m for m in self.mem.recent(6, visible_only=True, chat=chat) if m["role"] == "user" and m["text"] != text]
                 if prev:
                     query = prev[-1]["text"] + " " + text
-            after = int(self.mem.get("history_from", "0") or 0)
-            hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, after + 1, BAND)
+            if chat == DEFAULT_CHAT:
+                after = int(self.mem.get("history_from", "0") or 0)
+                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, after + 1, BAND)
+            else:
+                shown = {str(m["id"]) for m in self._window(chat)}
+                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, None, BAND, shown)
         except Exception:
             log.exception("recall failed")
             return ""
@@ -691,11 +705,13 @@ class Brain:
         return Result(f"Forgot {kind} {iid}." if ok else f"There's no {kind} {iid}.", ["Memory"] if ok else [], changed=ok, ok=ok)
 
     # ---------- the turn ----------
-    async def respond(self, text: str, from_george: bool = True, device: str = "phone", on_text=None) -> Result:
+    async def respond(self, text: str, from_george: bool = True, device: str = "phone", on_text=None,
+                      chat: int = DEFAULT_CHAT) -> Result:
         """`text` has already been logged to memory as the latest user message.
         from_george: typed by George on the phone or wall. Only then may upgrades be proposed.
         device: where George is (phone, wall or voice), which sets how long the reply should be.
-        on_text: async callback for each piece of the reply as it streams in."""
+        on_text: async callback for each piece of the reply as it streams in.
+        chat: which chat this is: its own history, with the long-term memory every chat shares."""
         self._from_george = from_george
         model = self.model   # the same one for the whole turn, even if Deep Think is switched during it
         self.last_ttfw = None
@@ -705,12 +721,12 @@ class Brain:
             return Result("I've hit this month's API limit, so only fixed commands work until the 1st.", ["Claude"], kind="error")
 
         started = time.perf_counter()
-        history = self.history()
+        history = self.history(chat)
         if not history or history[-1]["role"] != "user":
             history.append({"role": "user", "content": text})
         if len(history) > 1:  # cache the conversation up to this turn
             history[-2] = _cached(history[-2])
-        messages = history + [{"role": "system", "content": self.turn_note(device, text, await self.relevant(text))}]
+        messages = history + [{"role": "system", "content": self.turn_note(device, text, await self.relevant(text, chat))}]
         tools = tools_for(self.a.room, upgrades=from_george and self.a.upgrades is not None, web=self.s.web_search,
                           jabra=self.a.voice_on(), system=True, host=self.a.host.available, gmail=self.a.gmail is not None and self.a.gmail.connected)
         system = self.system()

@@ -7,6 +7,8 @@ Chat log: every message has a kind, which decides whether Claude reads it back a
 - error: "couldn't reach Claude", "no key", the token cap, crashes (never read back)
 - notice: system announcements such as upgrade results and approvals (never read back)
 Sterling's replies also carry `actions`: what its tools actually did that turn, so later turns can see it.
+Every message belongs to a chat (the Chats tab). Chat 0 is the default "Hey Sterling" chat: voice, the wall's
+quick box, announcements, and everything from before chats existed. Long-term memory is shared by all chats.
 
 Long-term memory: facts about George and his standing rules ("from now on…"), each editable on the phone.
 Also reminders, approvals, upgrade notices, ideas, missed requests and API usage.
@@ -34,8 +36,12 @@ create table if not exists usage(month text primary key, tokens integer);
 create table if not exists upgrade_notices(job text, status text, ts real, primary key(job, status));
 create table if not exists ideas(id integer primary key, batch real, title text, why text, details text, status text default 'new');
 create table if not exists missed(id integer primary key, ts real, text text);
+create table if not exists chats(id integer primary key, title text default '', created real, updated real, private integer default 0);
 """
 MISSED_KEEP = 20
+DEFAULT_CHAT = 0          # the "Hey Sterling" chat: voice, the wall's quick box, and everything from before chats
+DEFAULT_TITLE = "Hey Sterling"
+TITLE_CHARS = 48
 
 # Old Sterling replies (from before message kinds) that were errors, announcements, fast-lane actions,
 # or false "corrections" where it doubted actions it had in fact done. Used once, by _clean_history.
@@ -67,6 +73,14 @@ def classify_old_reply(text: str) -> str | None:
     return None
 
 
+def chat_title(text: str) -> str:
+    """A chat's name: one line, cut at a word near TITLE_CHARS."""
+    t = " ".join(str(text).split())
+    if len(t) <= TITLE_CHARS:
+        return t
+    return t[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(" ,.;:") + "…"
+
+
 def _row(r) -> dict:
     d = dict(r)
     if "actions" in d:
@@ -91,6 +105,8 @@ class Memory:
                 self.db.execute("alter table messages add column kind text default 'chat'")
             if "actions" not in cols:
                 self.db.execute("alter table messages add column actions text default ''")
+            if "chat" not in cols:   # every message from before chats belongs to the default chat
+                self.db.execute(f"alter table messages add column chat integer default {DEFAULT_CHAT}")
             ucols = {r[1] for r in self.db.execute("pragma table_info(usage)")}
             if "usd" not in ucols:
                 self.db.execute("alter table usage add column usd real default 0")
@@ -115,26 +131,77 @@ class Memory:
 
     # ---------- chat ----------
     def log(self, device: str, role: str, text: str, private: bool = False, kind: str = "chat",
-            actions: list | None = None) -> int:
-        return self._q("insert into messages(ts,device,role,text,private,kind,actions) values(?,?,?,?,?,?,?)",
-                       (time.time(), device, role, text, int(private), kind,
-                        json.dumps(actions) if actions else "")).lastrowid
+            actions: list | None = None, chat: int = DEFAULT_CHAT) -> int:
+        now = time.time()
+        if chat != DEFAULT_CHAT:
+            if role == "user":   # a new chat is named after George's first message in it
+                self._q("update chats set title=?, private=? where id=? and title=''",
+                        (chat_title(text), int(private), chat))
+            self._q("update chats set updated=? where id=?", (now, chat))
+        return self._q("insert into messages(ts,device,role,text,private,kind,actions,chat) values(?,?,?,?,?,?,?,?)",
+                       (now, device, role, text, int(private), kind,
+                        json.dumps(actions) if actions else "", chat)).lastrowid
 
-    def recent(self, limit: int = 30, include_private: bool = True, visible_only: bool = False) -> list[dict]:
-        """The newest `limit` messages, oldest first. visible_only drops errors and notices."""
-        where = []
+    def recent(self, limit: int = 30, include_private: bool = True, visible_only: bool = False,
+               chat: int | None = None) -> list[dict]:
+        """The newest `limit` messages, oldest first. visible_only drops errors and notices.
+        chat: only that chat's messages (None: every chat)."""
+        where, args = [], []
         if not include_private:
             where.append("private=0")
         if visible_only:
             where.append("kind not in ('error','notice')")
+        if chat is not None:
+            where.append("chat=?")
+            args.append(chat)
         w = ("where " + " and ".join(where)) if where else ""
-        rows = self._q(f"select * from messages {w} order by id desc limit ?", (limit,)).fetchall()
+        rows = self._q(f"select * from messages {w} order by id desc limit ?", (*args, limit)).fetchall()
         return [_row(r) for r in reversed(rows)]
 
-    def messages_since(self, after_id: int, limit: int = 400, visible_only: bool = True) -> list[dict]:
+    def messages_since(self, after_id: int, limit: int = 400, visible_only: bool = True,
+                       chat: int | None = None) -> list[dict]:
         w = " and kind not in ('error','notice')" if visible_only else ""
-        rows = self._q(f"select * from messages where id>?{w} order by id limit ?", (after_id, limit)).fetchall()
+        args: list = [after_id]
+        if chat is not None:
+            w += " and chat=?"
+            args.append(chat)
+        rows = self._q(f"select * from messages where id>?{w} order by id limit ?", (*args, limit)).fetchall()
         return [_row(r) for r in rows]
+
+    # ---------- chats (the Chats tab): each keeps its own history; memory is shared by all ----------
+    def chats(self, include_private: bool = True) -> list[dict]:
+        """The default chat first, then the rest, most recently used first."""
+        last = self._q("select max(ts) as ts from messages where chat=?", (DEFAULT_CHAT,)).fetchone()["ts"]
+        out = [{"id": DEFAULT_CHAT, "title": DEFAULT_TITLE, "updated": last or 0.0, "default": True}]
+        w = "" if include_private else "where private=0"
+        rows = self._q(f"select id,title,updated from chats {w} order by updated desc, id desc").fetchall()
+        return out + [{"id": r["id"], "title": r["title"] or "New chat", "updated": r["updated"], "default": False} for r in rows]
+
+    def has_chat(self, cid: int) -> bool:
+        return cid == DEFAULT_CHAT or self._q("select 1 from chats where id=?", (cid,)).fetchone() is not None
+
+    def chat_private(self, cid: int) -> bool:
+        row = self._q("select private from chats where id=?", (cid,)).fetchone()
+        return bool(row and row["private"])
+
+    def add_chat(self, private: bool = False) -> int:
+        now = time.time()
+        return self._q("insert into chats(title,created,updated,private) values('',?,?,?)", (now, now, int(private))).lastrowid
+
+    def rename_chat(self, cid: int, title: str) -> bool:
+        title = chat_title(title)
+        if cid == DEFAULT_CHAT or not title:
+            return False
+        return self._q("update chats set title=? where id=?", (title, cid)).rowcount > 0
+
+    def delete_chat(self, cid: int) -> bool:
+        """A chat and its messages. What Sterling learned from it stays in long-term memory."""
+        if cid == DEFAULT_CHAT:
+            return False
+        ok = self._q("delete from chats where id=?", (cid,)).rowcount > 0
+        if ok:
+            self._q("delete from messages where chat=?", (cid,))
+        return ok
 
     def last_message(self) -> dict | None:
         row = self._q("select * from messages order by id desc limit 1").fetchone()

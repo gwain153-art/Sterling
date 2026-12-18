@@ -120,6 +120,36 @@ body.pointer .tile{cursor:pointer}
 .aacts button:disabled{opacity:.4}
 .shut{width:100%;margin-top:22px}
 .alist .none{font:400 14px var(--mono);color:var(--mute);letter-spacing:.16em}
+/* chats, opened from the header pill: the list on the left, the open chat on the right. Mono black and white
+   like the music buttons; red stays for alerts */
+.pill.chatsb{animation:none;color:#fff;background:#000;border-color:#fff}
+.sheet.chats{background:rgba(0,0,0,.88)}
+.cbox{width:1240px;height:740px;display:flex;background:#000;border:1px solid #fff}
+.clist{flex:none;width:400px;display:flex;flex-direction:column;border-right:1px solid #444;padding:20px}
+#cList{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#fff transparent;display:flex;flex-direction:column;gap:10px}
+.cnew,.citem button,.cform button{font:500 14px var(--mono);letter-spacing:.18em;text-transform:uppercase;cursor:pointer;color:#fff;background:#000;border:1px solid #fff;height:52px;padding:0 18px}
+.cnew{background:#fff;color:#000;margin-bottom:16px}
+.cnew:active,.citem button:active,.cform button:active{background:#fff;color:#000}
+.citem{border:1px solid #444;border-left:2px solid #fff;padding:12px 14px}
+.citem.cur{border-color:#fff}
+.citem .copen{all:unset;display:block;width:100%;cursor:pointer}
+.citem b{display:block;font-size:20px;font-weight:500;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.citem small{font:400 12px var(--mono);letter-spacing:.08em;color:#999}
+.citem .cacts{display:flex;gap:10px;margin-top:10px}
+.citem .cacts button{flex:1;height:44px;font-size:12px}
+.citem .cacts .yes{background:#fff;color:#000}
+.citem input{width:100%;height:48px;box-sizing:border-box;background:#000;color:#fff;border:1px solid #fff;font:500 18px var(--disp);padding:0 12px;outline:none}
+.citem p{font:400 14px/1.4 var(--mono);color:#fff;margin:10px 0 0}
+.clist .shut{color:#fff;background:#000;border-color:#fff;margin-top:16px}
+.cpane{flex:1;display:flex;flex-direction:column;padding:20px 24px;min-width:0}
+.chead{font:500 14px var(--mono);letter-spacing:.24em;text-transform:uppercase;color:#fff;padding-bottom:12px;border-bottom:1px solid #444;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clog{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#fff transparent;display:flex;flex-direction:column;gap:12px;padding:16px 0}
+.cmsg{max-width:80%;font-size:19px;line-height:1.35;padding:10px 14px;white-space:pre-line;overflow-wrap:anywhere;color:#fff}
+.cmsg.me{align-self:flex-end;border:1px solid #fff}
+.cmsg.st{align-self:flex-start;border-left:2px solid #fff;background:#111}
+.clog .none{margin:auto;font:400 14px var(--mono);color:#999;letter-spacing:.16em;text-transform:uppercase}
+.cform{display:flex;gap:12px}
+.cform input{flex:1;height:52px;background:#000;color:#fff;border:1px solid #fff;font:500 20px var(--disp);padding:0 16px;outline:none;caret-color:#fff}
 /* upgrades Sterling is building on itself: title, status, how long ago */
 .ups{display:flex;flex-direction:column;gap:8px}
 .up{padding-left:10px;border-left:2px solid var(--dim)}

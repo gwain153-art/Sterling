@@ -25,6 +25,7 @@ from . import fastlane
 from .actions import HA, Actions, Result, fmt_due, fmt_time, names
 from .brain import Brain, tools_for
 from .ideas import Ideas
+from .memory import DEFAULT_CHAT
 from .memorypass import MemoryPass
 from .recall import Embedder, Recall
 from .privacy import looks_secret
@@ -236,10 +237,58 @@ class Hub:
         else:
             await self._send(c, self.snapshot())
         if c.kind == "phone":
-            await self._send(c, {"t": "history", "messages": [
-                {"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in self.mem.recent(40)]})
+            await self._send(c, self.history(c, DEFAULT_CHAT))
             await self._send(c, self.memory_state())
             self.proactive.seen("opened the phone app")
+        if c.kind in ("wall", "phone"):
+            await self._send(c, self.chats_state(c))
+
+    # ---------- chats (the Chats tab on the phone and the wall) ----------
+    def chats_state(self, c: Client) -> dict:
+        """Every chat with its title and when it was last used. Private phone chats stay off the wall."""
+        return {"t": "chats", "chats": [{"id": x["id"], "title": x["title"], "default": x["default"],
+                                         "when": dt.datetime.fromtimestamp(x["updated"]).astimezone().isoformat() if x["updated"] else ""}
+                                        for x in self.mem.chats(include_private=c.kind == "phone")]}
+
+    def history(self, c: Client, chat: int) -> dict:
+        """One chat's messages, to show when it's opened (the wall never sees private ones)."""
+        msgs = self.mem.recent(40, include_private=c.kind == "phone", chat=chat)
+        return {"t": "history", "chat": chat,
+                "messages": [{"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in msgs]}
+
+    async def push_chats(self) -> None:
+        for c in [c for c in self.clients if c.kind in ("wall", "phone")]:
+            await self._send(c, self.chats_state(c))
+
+    def _chat_ok(self, c: Client, chat: int) -> bool:
+        return self.mem.has_chat(chat) and not (c.kind == "wall" and self.mem.chat_private(chat))
+
+    async def chat_op(self, c: Client, msg: dict) -> None:
+        """George starts, opens, renames or deletes a chat (each screen asks him before it sends a delete)."""
+        op = msg.get("op")
+        try:
+            cid = int(msg.get("id") or 0)
+        except (TypeError, ValueError):
+            return
+        if op == "new":
+            cid = self.mem.add_chat(private=c.kind == "phone" and bool(msg.get("private")))
+            await self.push_chats()
+            await self._send(c, self.history(c, cid))
+        elif op == "open":
+            if not self._chat_ok(c, cid):
+                await self._send(c, {"t": "toast", "text": "That chat has been deleted."})
+                cid = DEFAULT_CHAT
+            await self._send(c, self.history(c, cid))
+        elif op == "rename" and self._chat_ok(c, cid):
+            if not self.mem.rename_chat(cid, str(msg.get("title", ""))[:200]):
+                await self._send(c, {"t": "toast", "text": "The Hey Sterling chat keeps its name." if cid == DEFAULT_CHAT else "Give it a name first."})
+            await self.push_chats()
+        elif op == "delete" and self._chat_ok(c, cid):
+            if self.mem.delete_chat(cid):
+                await self._send(c, {"t": "toast", "text": "Chat deleted. What I learned from it stays in my memory."})
+            else:
+                await self._send(c, {"t": "toast", "text": "The Hey Sterling chat can't be deleted."})
+            await self.push_chats()   # a screen with it open goes back to Hey Sterling
 
     # ---------- long-term memory (phone's Memory screen) ----------
     def memory_state(self) -> dict:
@@ -287,7 +336,13 @@ class Hub:
     async def handle(self, c: Client, msg: dict) -> None:
         kind = msg.get("t")
         if kind == "say":
-            await self.say(c, str(msg.get("text", ""))[:2000], bool(msg.get("private")))
+            try:
+                chat = int(msg.get("chat") or DEFAULT_CHAT)
+            except (TypeError, ValueError):
+                chat = DEFAULT_CHAT
+            await self.say(c, str(msg.get("text", ""))[:2000], bool(msg.get("private")), chat=chat)
+        elif kind == "chat" and c.kind in ("wall", "phone"):
+            await self.chat_op(c, msg)
         elif kind == "approve":
             await self.approve(c, int(msg.get("id", 0)), bool(msg.get("ok")))
         elif kind == "device":
@@ -398,9 +453,15 @@ class Hub:
             self.proactive.seen("at the wall screen")
 
     async def say(self, c: Client, text: str, private: bool = False, intent: fastlane.Intent | None = None,
-                  target: str | None = None) -> None:
+                  target: str | None = None, chat: int = DEFAULT_CHAT) -> None:
         text = text.strip()
         if not text:
+            return
+        if c.kind == "voice":
+            chat = DEFAULT_CHAT   # "Hey Sterling" always carries on in the default chat
+        if not self._chat_ok(c, chat):
+            await self._send(c, {"t": "toast", "text": "That chat has been deleted. Start a new one or pick another."})
+            await self._send(c, self.chats_state(c))
             return
         async with self.lock:  # one conversation turn at a time
             self.actions.asker = (c.kind, private, c.kind in ("wall", "voice"))
@@ -409,9 +470,9 @@ class Hub:
             voices = [v for v in self.clients if v.kind == "voice"]
             # Spoken to the room: the walls show it as their own question and the voice service answers aloud.
             room = walls if c.kind == "voice" else []
-            self.mem.log(c.kind, "user", text, private)
+            self.mem.log(c.kind, "user", text, private, chat=chat)
             for x in [c] + room:
-                await self._send(x, {"t": "msg", "role": "user", "text": text})
+                await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat})
             if mirror:
                 await self.to("wall", {"t": "convo", "from": "phone", "q": text})
 
@@ -434,7 +495,7 @@ class Hub:
                     await self._send(x, {"t": "mode", "mode": "thinking"})
                 # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
                 result = await self.brain.respond(text, from_george=c.kind != "voice", device=c.kind,
-                                                  on_text=self._streamer(c, text, room, mirror))
+                                                  on_text=self._streamer(c, text, room, mirror, chat), chat=chat)
             else:
                 result = await self.run(intent, target)
                 if result.kind == "chat":  # a command Sterling carried out (or tried to): Claude sees it later
@@ -443,13 +504,13 @@ class Hub:
 
             for x in audience:
                 await self._send(x, {"t": "route", "labels": result.route})
-            self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions)
+            self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions, chat=chat)
             # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser.
             speaker = voices[:1] if c.kind in ("wall", "voice") else []
             await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips,
-                                 "speak": c.kind == "voice" or (c.kind == "wall" and not voices)})
+                                 "speak": c.kind == "voice" or (c.kind == "wall" and not voices), "chat": chat})
             for w in room:
-                await self._send(w, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "speak": False})
+                await self._send(w, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "speak": False, "chat": chat})
             if c.kind == "wall":
                 for v in speaker:
                     await self._send(v, {"t": "speak", "text": result.reply})
@@ -462,17 +523,18 @@ class Hub:
         if "Memory" in result.route:
             await self.push_memory()
         await self.push_state()
+        await self.push_chats()   # its title and date
         if c.kind in ("wall", "voice"):
             self.proactive.seen("spoke to Sterling" if c.kind == "voice" else "at the wall screen")
 
-    def _streamer(self, c: Client, q: str, room: list[Client], mirror: bool):
+    def _streamer(self, c: Client, q: str, room: list[Client], mirror: bool, chat: int = DEFAULT_CHAT):
         """Sends each piece of Claude's reply as it's written: to the device that asked (and the walls showing
         a spoken question), and as the growing answer on the wall's phone card when a phone chat is mirrored."""
         state = {"text": "", "sent": 0.0}
         async def on_text(piece: str) -> None:
             state["text"] += piece
             for x in [c] + room:
-                await self._send(x, {"t": "delta", "text": piece})
+                await self._send(x, {"t": "delta", "text": piece, "chat": chat})
             if mirror and time.monotonic() - state["sent"] > 0.3:
                 state["sent"] = time.monotonic()
                 await self.to("wall", {"t": "convo", "from": "phone", "q": q, "a": state["text"].strip() + " …"})

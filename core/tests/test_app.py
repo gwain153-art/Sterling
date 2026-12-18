@@ -16,6 +16,7 @@ def test_pin_required_off_box_and_pages_served():
         assert ws.receive_json() == {"t": "auth", "ok": True}
         assert ws.receive_json()["t"] == "state"
         assert ws.receive_json()["t"] == "history"
+        assert [ws.receive_json()["t"] for _ in range(2)] == ["memory", "chats"]
         ws.send_json({"t": "say", "text": "lights off"})
         seen = [ws.receive_json() for _ in range(4)]
         assert any(m.get("text") == "Demo lamp off." for m in seen)

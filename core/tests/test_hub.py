@@ -285,9 +285,9 @@ async def test_voice_question_shows_on_wall_and_voice_speaks_it():
         await hub.join(c)
     await hub.say(voice, "lights off")
     assert hub.home.room.of("light")[0].on is False
-    assert voice.ws.of("msg")[-1] == {"t": "msg", "role": "sterling", "text": "Demo lamp off.", "chips": ["Fast lane", "Home Assistant", "Demo lamp"], "speak": True}
+    assert voice.ws.of("msg")[-1] == {"t": "msg", "role": "sterling", "text": "Demo lamp off.", "chips": ["Fast lane", "Home Assistant", "Demo lamp"], "speak": True, "chat": 0}
     said = wall.ws.of("msg")
-    assert said[0] == {"t": "msg", "role": "user", "text": "lights off"}
+    assert said[0] == {"t": "msg", "role": "user", "text": "lights off", "chat": 0}   # the default Hey Sterling chat
     assert said[-1]["text"] == "Demo lamp off." and said[-1]["speak"] is False  # the voice service speaks, not the browser
     assert wall.ws.of("route")[-1]["labels"] == ["Home Assistant", "Demo lamp"]
     assert not phone.ws.of("msg") and not phone.ws.of("convo")

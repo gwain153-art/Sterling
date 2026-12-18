@@ -242,9 +242,10 @@ class Recall:
 
     # ---------- searching ----------
     def search(self, query: str, k: int = TOP_K, min_score: float = MIN_SCORE,
-               skip_chat_after: int | None = None, band: float | None = None) -> list[Hit]:
-        """The closest pieces to `query`. skip_chat_after: leave out chat from this message id on
-        (it's already in the conversation Claude reads)."""
+               skip_chat_after: int | None = None, band: float | None = None,
+               skip_refs: set[str] | None = None) -> list[Hit]:
+        """The closest pieces to `query`. skip_chat_after: leave out chat from this message id on;
+        skip_refs: leave out these message ids (either way, it's already in the conversation Claude reads)."""
         query = query.strip()
         if not query or not self.ready or not len(self._keys):
             return []
@@ -256,7 +257,8 @@ class Recall:
             if s < min_score or len(out) >= k or (band is not None and out and s < out[0].score - band):
                 break
             kind, ref, title, text = self._rows[i]
-            if kind == "chat" and skip_chat_after is not None and int(ref) >= skip_chat_after:
+            if kind == "chat" and ((skip_chat_after is not None and int(ref) >= skip_chat_after)
+                                   or (skip_refs and ref in skip_refs)):
                 continue
             out.append(Hit(kind, ref, title, text, s))
         return out

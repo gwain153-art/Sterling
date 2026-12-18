@@ -20,6 +20,7 @@
   <header class="top">
     <button class="icon back" id="back" aria-label="Back to home"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="brand"><b>Sterling</b><span class="status"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span></div>
+    <button class="icon" id="chatsBtn" aria-label="Chats"><svg viewBox="0 0 24 24"><path d="M4 5h11v8H8l-4 3z"/><path d="M9 16h7l4 3v-9h-2"/></svg></button>
     <button class="icon" id="memBtn" aria-label="Memory"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 00-5.6-1.5A3 3 0 004 8a3 3 0 00.5 5.5A3.5 3.5 0 008 19a3 3 0 004 1z"/><path d="M12 5a3 3 0 015.6-1.5A3 3 0 0120 8a3 3 0 01-.5 5.5A3.5 3.5 0 0116 19a3 3 0 01-4 1z"/><path d="M12 5v15"/></svg></button>
     <button class="icon" id="inboxBtn" aria-label="Inbox"><svg viewBox="0 0 24 24"><path d="M4 13l2.5-8h11L20 13v6H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg><span class="badge" id="badge" hidden></span></button>
   </header>
@@ -32,6 +33,7 @@
     <div class="vrow" data-which="voice" hidden><span>Voice</span><div class="slider" role="slider" tabindex="0" aria-label="Sterling's voice volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></div><b></b></div>
   </div>
 
+  <button class="ctitle" id="ctitle" aria-label="Chats">Hey Sterling</button>
   <main class="chat" id="chat" aria-live="polite"></main>
 
   <form class="bar" id="bar" autocomplete="off">
@@ -63,6 +65,14 @@
   <h3>Now</h3><div class="item" id="wxNow"></div>
   <div id="fcWrap" hidden><h3>Next few days</h3><div id="fc"></div></div>
   <button class="close" id="closeWeather">Close</button>
+</div></div>
+
+<div class="sheet-bg" id="chats"><div class="sheet mono" role="dialog" aria-modal="true" aria-labelledby="chT">
+  <h2 id="chT">Chats</h2>
+  <p class="hint">Each chat keeps its own conversation. They all share Sterling's memory, so it knows you in every one. "Hey Sterling" is where spoken chats carry on.</p>
+  <button class="newchat" id="newChat">+ New chat</button>
+  <div id="chatList"></div>
+  <button class="close" id="closeChats">Close</button>
 </div></div>
 
 <div class="sheet-bg" id="memory"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="memT">

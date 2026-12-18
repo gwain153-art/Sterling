@@ -111,6 +111,8 @@ def test_search_finds_relevant_and_skips_chat_already_in_view(tmp_path):
     assert "You: Noted, Tuesday at nine." in hits[-1].text or "You: Noted, Tuesday at nine." in hits[0].text
     ids = sorted(int(h.ref) for h in hits)
     assert len(r.search("when is the dentist", min_score=0.1, skip_chat_after=ids[-1])) == 1
+    # another chat (the Chats tab) leaves out its own messages, whatever their ids
+    assert [h.ref for h in r.search("when is the dentist", min_score=0.1, skip_refs={str(ids[0])})] == [str(ids[-1])]
     assert r.search("parking in salisbury", min_score=0.2)[0].ref == "20-areas/motorbike.md#1"
     assert r.search("quantum chromodynamics", min_score=0.2) == []
 
