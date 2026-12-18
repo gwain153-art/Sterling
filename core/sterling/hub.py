@@ -742,13 +742,11 @@ class Hub:
 
     async def check_alarms(self, now: dt.datetime | None = None) -> bool:
         """Sterling's own alarms (set by chat): lights fade up and the music plays, getting louder until George
-        says stop or snooze. Not if his phone says he's out."""
+        says stop or snooze. Even if his phone says he's out: one bad GPS reading mustn't make him late."""
         now = now or dt.datetime.now().astimezone()
         due = self.actions.due_alarms(now)
         if not due:
             return False
-        if getattr(self.home.room, "presence", "") == "away":
-            return True
         r = await self.actions.ring_alarm(due[0])
         if not r.ok:
             log.warning("alarm: nothing came on")

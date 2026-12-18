@@ -118,13 +118,18 @@ async def test_stop_and_snooze_by_voice():
 
 
 @pytest.mark.asyncio
-async def test_nothing_when_away_and_snooze_without_an_alarm():
+@pytest.mark.parametrize("presence", ["away", "home", ""])
+async def test_rings_wherever_his_phone_says_he_is(presence):
     hub = make()
-    hub.home.room.presence = "away"
+    hub.home.room.presence = presence
     hub.actions.set_alarm("07:00", now=at(6, 0))
     assert await hub.check_alarms(at(7, 0) + dt.timedelta(seconds=5))
-    assert hub.home.calls == [] and hub.actions.alarm_ringing() is None
-    assert not (await hub.actions.stop_alarm(snooze=True)).ok
+    assert hub.actions.alarm_ringing() and any(c[0] == "play_music" for c in hub.home.calls)
+
+
+@pytest.mark.asyncio
+async def test_snooze_without_an_alarm():
+    assert not (await make().actions.stop_alarm(snooze=True)).ok
 
 
 def test_alarm_tools_need_a_light_or_speaker():
