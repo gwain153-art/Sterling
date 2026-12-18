@@ -72,6 +72,7 @@ class Room:
     presence_entity: str = ""
     next_alarm: str = ""       # ISO time of the next alarm set on George's phone (companion app's Next alarm sensor)
     alarm_entity: str = ""
+    phone: dict = field(default_factory=dict)   # George's phone's own sensors: {"battery", "charging", "focus"}, see phone_of
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -136,6 +137,9 @@ def device_from_state(state: dict, name_override: str = "") -> Device | None:
     return d
 
 
+PHONE_STALE = dt.timedelta(hours=3)   # a battery reading older than this says nothing about now
+
+
 def presence_of(states: dict, configured: str = "") -> tuple[str, str]:
     """George's home/away from Home Assistant: PRESENCE_ENTITY if set, else a person with a phone tracker,
     else a GPS device tracker (the Home Assistant iPhone app). Returns (entity, "home"/"away"/"")."""
@@ -161,6 +165,35 @@ def alarm_of(states: dict) -> tuple[str, str]:
             v = states[e].get("state", "")
             return e, "" if v in GONE or not v else v
     return "", ""
+
+
+def phone_of(states: dict, now: dt.datetime | None = None) -> dict:
+    """What the Home Assistant app on George's phone says about it: {"battery": percent, "charging": bool, "focus": bool}.
+    Only what it shares and what isn't hours old (a phone that's off or out of signal leaves its last reading behind).
+    The phone is the one whose GPS tracker is in Home Assistant; its sensors share the tracker's name."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    for e in sorted(states):
+        if not (e.startswith("device_tracker.") and states[e].get("attributes", {}).get("source_type") == "gps"):
+            continue
+        name = e.split(".", 1)[1]
+        def read(entity, name=name):
+            s = states.get(entity.format(name), {})
+            return "" if s.get("state", "") in GONE else str(s.get("state", "")).lower()
+        out = {}
+        level = states.get(f"sensor.{name}_battery_level", {})
+        try:
+            seen = dt.datetime.fromisoformat(level.get("last_reported") or level.get("last_updated") or "")
+            if now - seen < PHONE_STALE:
+                out["battery"] = int(float(level["state"]))
+        except (ValueError, TypeError, KeyError):
+            pass
+        if power := read("sensor.{}_battery_state"):
+            out["charging"] = power in ("charging", "full")
+        if focus := read("binary_sensor.{}_focus"):
+            out["focus"] = focus == "on"
+        if out:
+            return out
+    return {}
 
 
 def event_of(e: dict) -> dict:
@@ -300,6 +333,7 @@ class HomeAssistant:
             room.weather_entity = weather
         room.presence_entity, room.presence = presence_of(states, getattr(self.s, "presence_entity", ""))
         room.alarm_entity, room.next_alarm = alarm_of(states)
+        room.phone = phone_of(states)
         self.room = room
         return room
 

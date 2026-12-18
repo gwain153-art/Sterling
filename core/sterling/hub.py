@@ -41,6 +41,8 @@ WAKE_WINDOW = 600           # the wake-up light still comes on this long after t
 AWAY_AFTER = 600            # George has to be out this long without a break before the lights dim (GPS drifts),
 AWAY_DIM, AWAY_FADE = 10, 30   # to this percent, over this many seconds,
 AWAY_OFF = 60               # and they go off this long after that
+BED_OFF = 300                # at bedtime the lights go off this long after dimming: time to say otherwise
+BED_UNTIL = dt.time(4)      # after this, a phone going on charge isn't George going to bed
 SKIP_LOCK = 1.2            # seconds after a skip finishes that further skip presses are ignored (one press, one song)
 _ids = itertools.count(1)
 
@@ -106,6 +108,8 @@ class Hub:
         self._upgrades_seen: list | None = None
         self._labels_seen: dict = {}
         self._alarm_seen: dt.datetime | None = None   # the phone's next alarm at the last tick
+        self._phone_seen: dict = {}      # his phone's charging and Focus at the last tick (see check_bed)
+        self._bed: dict | None = None    # the lights are dimmed for bed and about to go off
         self._away: dict | None = None   # George is out and the lights aren't dealt with yet (see check_away)
         self._out_since: float | None = None   # when his phone first said he was out, for dimming the wall screen
         self.screen_away = False        # the wall screen is dimmed because he's out (see check_screen)
@@ -175,6 +179,7 @@ class Hub:
             "night": self.night(),
             "deep": self.actions.deep(),
             "away_light": self.actions.away_light(),
+            "bed_light": self.actions.bed_light(),
             "screen_away": self.screen_away and self.actions.away_light(),
             "night_override": self.night_override,
             "demo": self.s.demo,
@@ -374,6 +379,9 @@ class Hub:
             await self.push_state()
         elif kind == "away_light" and c.kind == "phone":   # the phone's "Lights off when I'm out" setting
             self.actions.set_away_light(msg.get("on") is True)
+            await self.push_state()
+        elif kind == "bed_light" and c.kind == "phone":    # the phone's "Lights off at bedtime" setting
+            self.actions.set_bed_light(msg.get("on") is True)
             await self.push_state()
         elif kind == "active" and c.kind == "wall":  # someone touched the wall
             self.proactive.seen("at the wall screen")
@@ -646,6 +654,9 @@ class Hub:
         if await self.check_away():
             changed = True
 
+        if await self.check_bed():
+            changed = True
+
         if self._watching is None or self._watching.done():   # in the background: slow music mustn't hold up reminders
             self._watching = asyncio.create_task(self._watch_music())
 
@@ -799,6 +810,50 @@ class Hub:
         self._away = None
         self.mem.set("away_note", json.dumps({"ids": [d.id for d in on], "text": f"Turned off at {dt.datetime.now():%H:%M}, you were out"}))
         await self._tell_away(f"You've been out for over 10 minutes, so I dimmed {names(on)} and then turned {'it' if len(on) == 1 else 'them'} off.", on)
+        return True
+
+    async def check_bed(self, now: dt.datetime | None = None) -> bool:
+        """Bedtime: at night, when George's phone goes on charge or a Focus comes on, the lights dim, then go off.
+        Once a night. Not while music plays (he isn't settling down yet), and any light command in between cancels it."""
+        now = now or dt.datetime.now()
+        room, a = self.home.room, self.actions
+        phone = getattr(room, "phone", {})
+        before = self._phone_seen
+        self._phone_seen = before | {k: phone[k] for k in ("charging", "focus") if k in phone}
+        lights = [d for d in room.of("light") if d.on]
+        if a.alarm_ringing() or not a.bed_light():
+            self._bed = None
+            return False
+        if b := self._bed:
+            if a.light_commands != b["commands"] or not lights:
+                self._bed = None
+                return False
+            if now < b["off_at"]:
+                return False
+            for d in [d for d in lights if d.id in b["ids"]]:
+                b["commands"] += 1
+                r = await a.lights(False, target=d.id)
+                if not r.ok:
+                    log.warning("bedtime lights: %s", r.reply)
+                    return False   # tried again next tick
+            self._bed = None
+            return True
+        went = any(phone.get(k) and before.get(k) is False for k in ("charging", "focus"))
+        night = str((now - dt.timedelta(hours=12)).date())   # one date for the whole night
+        if not went or not is_night(now, self.s.night_start, self.s.night_end) or _hm(self.s.night_end) > now.time() >= BED_UNTIL \
+                or getattr(room, "presence", "") == "away" or not lights or any(d.playing for d in room.of("media")) \
+                or self.mem.get("bed_done", "") == night:
+            return False
+        for d in lights:
+            r = await a.lights(True, min(d.brightness or 100, AWAY_DIM), target=d.id, transition=AWAY_FADE)
+            if not r.ok:
+                log.warning("bedtime lights: %s", r.reply)
+                return False
+        self.mem.set("bed_done", night)
+        self._bed = {"off_at": now + dt.timedelta(seconds=BED_OFF), "commands": a.light_commands, "ids": [d.id for d in lights]}
+        text = f"Dimming {names(lights)} for bed, and off in five minutes. Change the light if you're staying up."
+        self.mem.log("sterling", "sterling", text, kind="notice")
+        await self.to("phone", {"t": "proactive", "label": "Bedtime", "text": text, "route": [HA] + [d.name for d in lights], "speak": False})
         return True
 
     async def _tell_away(self, text: str, devs: list) -> None:

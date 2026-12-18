@@ -955,6 +955,25 @@ class Actions:
         return Result("Lights will dim and go off when you've been out for about 10 minutes." if on
                       else "Lights will stay as they are when you go out.", [HA], changed=True)
 
+    def bed_light(self) -> bool:
+        return self.mem.get("bed_light", "1") == "1"
+
+    def set_bed_light(self, on: bool) -> Result:
+        self.mem.set("bed_light", "1" if on else "0")
+        return Result("At night, the lights will dim and go off when your phone goes on charge or a Focus comes on." if on
+                      else "Your phone charging or going into a Focus won't change the lights.", [HA], changed=True)
+
+    def phone_status(self) -> str:
+        """For Claude: what George's phone shares about itself, and whether the lights follow it at bedtime."""
+        p = getattr(self.room, "phone", {})
+        if not p:
+            return "His phone isn't sharing its battery, charging or Focus with Home Assistant yet."
+        bits = ([f"battery {p['battery']}%"] if "battery" in p else []) \
+            + ([("charging" if p["charging"] else "not charging")] if "charging" in p else []) \
+            + ([f"Focus {'on' if p['focus'] else 'off'}"] if "focus" in p else [])
+        return ("His phone: " + ", ".join(bits) + ". Lights off at bedtime (at night, when it goes on charge or a Focus comes on): "
+                + ("on." if self.bed_light() else "switched off (set_bed_light)."))
+
     def away_note(self) -> dict:
         """The lights turned off because George was out, until they're next on: {"ids": [...], "text": "..."}, or {}."""
         return json.loads(self.mem.get("away_note", "") or "{}")
@@ -1781,6 +1800,7 @@ class Actions:
             except ValueError:   # an odd alarm time from Home Assistant
                 pass
             parts.append(self.away_status())
+            parts.append(self.phone_status())
         if self.alarm_ringing():
             parts.append("An alarm is going off right now (stop_alarm stops or snoozes it).")
         if alarms := self.alarms():

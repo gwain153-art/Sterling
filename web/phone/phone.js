@@ -259,6 +259,8 @@ function renderInbox() {
   document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
   $("awayWrap").hidden = !state.room.devices.some((d) => d.kind === "light");
   document.querySelectorAll("#away button").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.v === "on") === !!state.away_light));
+  $("bedWrap").hidden = !("charging" in (state.room.phone || {}) || "focus" in (state.room.phone || {}));
+  document.querySelectorAll("#bed button").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.v === "on") === !!state.bed_light));
   $("vol").hidden = !renderVolume($("vol"), state);
 }
 bindVolume($("tiles"), (m) => link.send(m));  // music, in the Soundbar's tile
@@ -328,7 +330,9 @@ $("inbox").addEventListener("click", (e) => {
   const n = e.target.closest("#night button");
   if (n) { link.send({t: "night", on: n.dataset.v === "auto" ? null : n.dataset.v === "on"}); return; }
   const w = e.target.closest("#away button");
-  if (w) link.send({t: "away_light", on: w.dataset.v === "on"});
+  if (w) { link.send({t: "away_light", on: w.dataset.v === "on"}); return; }
+  const bed = e.target.closest("#bed button");
+  if (bed) link.send({t: "bed_light", on: bed.dataset.v === "on"});
 });
 
 // ---------- pairing ----------

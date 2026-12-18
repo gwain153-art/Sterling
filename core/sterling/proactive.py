@@ -29,6 +29,8 @@ log = logging.getLogger("sterling.proactive")
 BRIEFING_UNTIL = 12          # no "morning" briefing after midday
 EVENT_AHEAD = 15 * 60        # heads-up this long before a calendar event
 CALENDAR_EVERY = 300         # read the calendar for upcoming events at most this often
+LOW_BATTERY = 30             # percent: below this and not charging, a heads-up mentions his phone
+BATTERY_EVERY = 3 * 3600     # but at most this often
 HOME_AFTER = 30 * 60         # greet on arrival only after being out at least this long
 
 WRITER = """You write the things Sterling, George's home assistant, says to him unprompted. Sterling is composed,
@@ -62,6 +64,7 @@ class Proactive:
         self.mem, self.s = hub.mem, hub.s
         self.busy = False
         self._cal_checked = 0.0
+        self._battery_told = 0.0
         self._presence = None          # last presence seen
         self._away_since: float | None = None
         self.clock = dt.datetime.now   # replaced in tests
@@ -206,8 +209,18 @@ class Proactive:
                 p["done"] = True
                 self.mem.set("plan", json.dumps(plan))
                 if (now - at).total_seconds() < 1800:  # don't nudge about something long gone
-                    await self.deliver(p["text"], "Heads-up")
+                    await self.deliver(p["text"] + self._battery(), "Heads-up")
                 return
+
+    def _battery(self) -> str:
+        """Added to a heads-up (he's about to go somewhere or start something): his phone needs charging first."""
+        room = self.hub.home.room
+        p = getattr(room, "phone", {})
+        if p.get("charging") is not False or p.get("battery", 100) >= LOW_BATTERY or getattr(room, "presence", "") == "away" \
+                or time.time() - self._battery_told < BATTERY_EVERY:
+            return ""
+        self._battery_told = time.time()
+        return f" Your phone's at {p['battery']}%, so give it some charge first."
 
     async def _calendar(self) -> None:
         room = self.hub.home.room
@@ -229,7 +242,7 @@ class Proactive:
             out = await self._ask(f"Now: {self.clock():%H:%M}. Coming up in George's calendar: {fmt_cal(e)}.\n"
                                   "Give him a one-sentence heads-up, or an empty message if his rules say not to.", SAY_SCHEMA)
             if out.get("say", "").strip():
-                await self.deliver(out["say"].strip(), "Heads-up", route=["Calendar"])
+                await self.deliver(out["say"].strip() + self._battery(), "Heads-up", route=["Calendar"])
             return
 
     async def _presence_check(self) -> None:

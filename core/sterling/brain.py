@@ -246,6 +246,9 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         tools.append({"name": "set_away_light", "description": "Switch on or off the setting that dims the lights and then turns them off "
                       "once George's phone says he has been out for about 10 minutes. The wall screen goes dark then too, until he's back. It doesn't change the lights now.",
                       "input_schema": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}})
+        tools.append({"name": "set_bed_light", "description": "Switch on or off the setting that dims the lights and then turns them off "
+                      "at night when George's phone goes on charge or a Focus comes on. It doesn't change the lights now.",
+                      "input_schema": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}})
     if heat:
         tools.append({"name": "set_heating", "description": "Set a heating target temperature in Celsius. Heating: " + ", ".join(d.name for d in heat) + ".",
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(heat), "temperature": {"type": "number"}}, "required": ["temperature"]}})
@@ -550,6 +553,8 @@ class Brain:
             return self.a.set_wake_time(args.get("time", ""))
         if name == "set_away_light":
             return self.a.set_away_light(args.get("on") is True)
+        if name == "set_bed_light":
+            return self.a.set_bed_light(args.get("on") is True)
         if name == "set_alarm":
             days = args.get("days")
             return self.a.set_alarm(args.get("time", ""), args.get("date") or None, days if isinstance(days, list) else None,
