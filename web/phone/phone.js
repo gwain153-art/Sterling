@@ -1,6 +1,8 @@
 // Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
+import {chatLog, sendOnEnter} from "/s/shared/chatlog.js";
+import {plain} from "/s/shared/md.js";
 import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
@@ -73,30 +75,11 @@ $("ask").onclick = () => { view("chat"); setTimeout(() => $("inp").focus(), 60);
 chat.addEventListener("touchstart", () => $("inp").blur(), {passive: true});
 
 // ---------- chat ----------
-function msgHtml(text, chips = []) {
-  return esc(text) + (chips.length ? `<div class="meta">${chips.map((c) => `<span class="chip${c === "Fast lane" ? " fast" : ""}">${esc(c)}</span>`).join("")}</div>` : "");
-}
-function addMsg(role, text, chips = [], priv = false) {
-  chat.querySelector(".empty-chat")?.remove();
-  const d = document.createElement("div");
-  d.className = `msg ${role === "user" ? "me" : "st"}${priv ? " priv" : ""}`;
-  d.innerHTML = msgHtml(text, chips);
-  chat.appendChild(d);
-  chat.scrollTop = chat.scrollHeight;
-  return d;
-}
-// Sterling's reply arrives word by word; the final message then replaces the streamed text.
-let live = null, liveText = "";
-function streamMsg(piece) {
-  if (!live) { typing(false); live = addMsg("sterling", "", [], isPrivate); live.classList.add("live"); liveText = ""; }
-  liveText += piece;
-  live.innerHTML = esc(liveText.trimStart());
-  chat.scrollTop = chat.scrollHeight;
-}
-function typing(on) {
-  chat.querySelector(".typing")?.remove();
-  if (on) { const t = document.createElement("div"); t.className = "typing"; t.textContent = "Sterling is thinking…"; chat.appendChild(t); chat.scrollTop = chat.scrollHeight; }
-}
+const log = chatLog(chat, {cls: (role) => `msg ${role === "user" ? "me" : "st"}`, onBusy: (on) => $("bar").classList.toggle("busy", on)});
+const priv = () => (isPrivate ? "priv" : "");
+const addMsg = (role, text, chips = []) => log.add(role, text, {chips, extra: priv()});
+$("stop").onclick = () => link.send({t: "stop", chat: shown});
+sendOnEnter($("inp"), $("bar"));
 function send(text) {
   text = text.trim();
   if (!text) return;
@@ -361,10 +344,10 @@ link.on("state", render)
   .on("history", (m) => {   // one chat's messages: Hey Sterling on connecting, or the chat just opened
     shown = m.chat || 0;
     if (shown) wantChat(shown);   // a new chat is the one to come back to
-    live = null; typing(false);
-    chat.innerHTML = "";
-    if (!m.messages.length) chat.innerHTML = `<div class="empty-chat">${shown ? "New chat. Sterling still knows you." : "Say hello to Sterling."}</div>`;
-    m.messages.forEach((x) => addMsg(x.role, x.text, [], x.private));
+    log.clear();
+    if (!m.messages.length) chat.innerHTML = `<div class="empty-chat" data-empty>${shown ? "New chat. Sterling still knows you." : "Say hello to Sterling."}</div>`;
+    m.messages.forEach((x) => log.add(x.role, x.text, {extra: x.private ? "priv" : ""}));
+    log.end();
     renderChats();
   })
   .on("chats", (m) => {
@@ -373,18 +356,19 @@ link.on("state", render)
     if (want !== shown) link.send({t: "chat", op: "open", id: want});
     renderChats();
   })
-  .on("delta", (m) => { if ((m.chat || 0) === shown) streamMsg(m.text); })
+  .on("delta", (m) => { if ((m.chat || 0) === shown) log.delta(m.text, priv()); })
+  .on("step", (m) => { if ((m.chat || 0) === shown) log.step(m.text); })
+  .on("split", (m) => { if ((m.chat || 0) === shown) log.split(priv()); })
+  .on("busy", (m) => { if ((m.chat || 0) === shown) log.busy(m.on, m.steps || [], m.text || "", priv()); })
   .on("msg", (m) => {
-    typing(false);
-    if ((m.chat || 0) !== shown) { if (m.role === "sterling") caption(m.text); return; }   // George switched chats while it answered
-    if (m.role === "sterling" && live) { live.innerHTML = msgHtml(m.text, m.chips || []); live.classList.remove("live"); live = null; }
-    else addMsg(m.role, m.text, m.chips || [], isPrivate);
+    if ((m.chat || 0) !== shown) { if (m.role === "sterling") caption(plain(m.text)); return; }   // George switched chats while it answered
+    log.msg(m, priv());
     if (m.role === "sterling") {
-      caption(m.text);
+      caption(plain(m.text));
       if (app.classList.contains("home")) $("unread").classList.add("on");
     }
   })
-  .on("mode", (m) => { setState(m.mode); typing(m.mode === "thinking"); })
+  .on("mode", (m) => { setState(m.mode); })
   .on("route", (m) => orb.lightRoute(m.labels))
   .on("alert", (m) => {
     alertOn = true;

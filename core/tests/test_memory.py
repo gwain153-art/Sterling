@@ -182,6 +182,7 @@ async def test_phone_can_see_add_edit_and_delete_memory_but_the_wall_cannot():
 async def test_claude_saving_a_fact_refreshes_the_phone_screen():
     s = settings(anthropic_key="x")
     hub = Hub(s, FakeHome(s), Memory(":memory:"))
+    hub.think_up_ideas = lambda *x: None   # it would use up the scripted replies
     hub.brain.client = FakeClaude([resp("tool_use", tool("remember", {"kind": "fact", "text": "Allergic to cats."})),
                                    resp("end_turn", text("Noted."))])
     phone = Client(FakeWS(), "phone"); await hub.join(phone)

@@ -6,6 +6,7 @@ if the room has none of a kind, the action says so and changes nothing.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime as dt
 import json
 import logging
@@ -24,6 +25,7 @@ from .upgrades import ACTIVE, WORDS
 REMIND = ["Reminders", "Phone"]
 CAL = ["Calendar"]
 log = logging.getLogger("sterling.actions")
+_ASKER: contextvars.ContextVar[tuple] = contextvars.ContextVar("asker", default=("", False, False))
 HA = "Home Assistant"
 NONE_OF = {"light": "There's no light connected, so I can't do that.",
            "heating": "There's no heating connected, so I can't do that.",
@@ -286,7 +288,6 @@ class Actions:
         self._music_job: asyncio.Task | None = None   # the play request under way (it may outlive the reply)
         self._music_key: tuple | None = None          # what it's playing, so asking again doesn't start it again
         self._follow: asyncio.Task | None = None      # queueing similar songs after a single one
-        self.asker = ("", False, False)    # who asked: (device kind, private, answer aloud), set by the hub each turn
         self.on_music_late = None          # async (text, asker): music failed after the reply had gone, set by the hub
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
@@ -303,6 +304,16 @@ class Actions:
     @property
     def room(self):
         return self.home.room
+
+    @property
+    def asker(self) -> tuple:
+        """Who asked: (device kind, private, answer aloud), set by the hub for each request. Each request sees its
+        own: chats can be answering at the same time as someone presses a button."""
+        return _ASKER.get()
+
+    @asker.setter
+    def asker(self, who: tuple) -> None:
+        _ASKER.set(who)
 
     def _pick(self, kind: str, target: str | None, default_all: bool):
         """Resolve which devices an action is for. Returns (devices, error Result or None)."""

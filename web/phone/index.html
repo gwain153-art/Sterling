@@ -39,7 +39,8 @@
   <form class="bar" id="bar" autocomplete="off">
     <button type="button" class="icon wall" id="wall" aria-label="Show chats on the wall: on"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
     <button type="button" class="ask" id="ask" aria-label="Ask Sterling"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
-    <input class="inp" id="inp" placeholder="Ask Sterling" enterkeyhint="send" aria-label="Message">
+    <textarea class="inp" id="inp" rows="1" placeholder="Ask Sterling" enterkeyhint="send" aria-label="Message"></textarea>
+    <button type="button" class="icon stop" id="stop" aria-label="Stop"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10"/></svg></button>
     <button type="submit" class="icon send" id="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
     <button type="button" class="icon" id="chatBtn" aria-label="Open chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="unread" id="unread"></span></button>
   </form>

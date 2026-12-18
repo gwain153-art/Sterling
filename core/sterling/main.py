@@ -146,18 +146,25 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
         client = Client(socket, device)
         await hub.join(client)
         try:
-            while True:
-                msg = await socket.receive_json()
-                if isinstance(msg, dict):
+            async def handle(msg: dict) -> None:
                     try:
                         await hub.handle(client, msg)
                     except Exception:  # one failed request must not cut the device off without a reply
                         logging.getLogger("sterling").exception("handling %s from %s failed", msg.get("t"), device)
                         if msg.get("t") == "say":  # logged as an error, so the request isn't left unanswered in the history
                             hub.mem.log("sterling", "sterling", "Sorry, something went wrong with that one.", kind="error")
-                        await socket.send_json({"t": "msg", "role": "sterling", "text": "Sorry, something went wrong with that one.",
-                                                "chips": [], "speak": device in ("wall", "voice")})
-                        await socket.send_json({"t": "mode", "mode": "idle"})
+                        await hub._send(client, {"t": "msg", "role": "sterling", "text": "Sorry, something went wrong with that one.",
+                                                 "chips": [], "speak": device in ("wall", "voice")})
+                        await hub._send(client, {"t": "mode", "mode": "idle"})
+
+            while True:
+                msg = await socket.receive_json()
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("t") == "say" and device != "voice":
+                    hub._background(handle(msg))   # so he can stop it, add to it or use the room while it's answered
+                else:
+                    await handle(msg)
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:

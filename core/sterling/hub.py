@@ -23,7 +23,7 @@ from fastapi import WebSocket
 
 from . import fastlane
 from .actions import HA, Actions, Result, fmt_due, fmt_time, names
-from .brain import Brain, tools_for
+from .brain import Brain, Turn, strip_records, tools_for
 from .ideas import Ideas
 from .memory import DEFAULT_CHAT
 from .memorypass import MemoryPass
@@ -52,6 +52,7 @@ class Client:
     ws: WebSocket
     kind: str  # "wall", "phone" or "voice"
     id: int = field(default_factory=lambda: next(_ids))
+    chat: int = DEFAULT_CHAT   # the chat open on this screen
 
 
 def _hm(s: str) -> dt.time:
@@ -103,7 +104,10 @@ class Hub:
         self.night_override: bool | None = None
         self._night_last: bool | None = None
         self._alerted: set[str] = set()
-        self.lock = asyncio.Lock()
+        self.lock = asyncio.Lock()      # the default chat's: one reply at a time in each chat, but chats don't wait for each other
+        self.locks: dict[int, asyncio.Lock] = {DEFAULT_CHAT: self.lock}
+        self.act_lock = asyncio.Lock()  # buttons and fixed commands, in order; they never wait for a reply being written
+        self.turns: dict[int, Turn] = {}   # the reply being worked on in each chat
         self.version = version
         self._upgrades_seen: list | None = None
         self._labels_seen: dict = {}
@@ -278,12 +282,12 @@ class Hub:
         if op == "new":
             cid = self.mem.add_chat(private=c.kind == "phone" and bool(msg.get("private")))
             await self.push_chats()
-            await self._send(c, self.history(c, cid))
+            await self._open(c, cid)
         elif op == "open":
             if not self._chat_ok(c, cid):
                 await self._send(c, {"t": "toast", "text": "That chat has been deleted."})
                 cid = DEFAULT_CHAT
-            await self._send(c, self.history(c, cid))
+            await self._open(c, cid)
         elif op == "rename" and self._chat_ok(c, cid):
             if not self.mem.rename_chat(cid, str(msg.get("title", ""))[:200]):
                 await self._send(c, {"t": "toast", "text": "The Hey Sterling chat keeps its name." if cid == DEFAULT_CHAT else "Give it a name first."})
@@ -294,6 +298,19 @@ class Hub:
             else:
                 await self._send(c, {"t": "toast", "text": "The Hey Sterling chat can't be deleted."})
             await self.push_chats()   # a screen with it open goes back to Hey Sterling
+
+    async def _open(self, c: Client, chat: int) -> None:
+        """Show a chat on this screen, with the reply being written in it, if there is one."""
+        c.chat = chat
+        await self._send(c, self.history(c, chat))
+        t = self.turns.get(chat)
+        if t is not None and not (t.private and c.kind == "wall"):
+            await self._send(c, {"t": "busy", "chat": chat, "on": True, "steps": t.steps, "text": t.text[t.cut or 0:]})
+
+    def _viewers(self, c: Client, chat: int) -> list[Client]:
+        """Who sees a reply being written: the screen that asked, and any of the same kind with that chat open
+        (the same phone, back after its screen locked)."""
+        return [x for x in self.clients if x is c or (x.kind == c.kind != "voice" and x.chat == chat)]
 
     # ---------- long-term memory (phone's Memory screen) ----------
     def memory_state(self) -> dict:
@@ -345,7 +362,15 @@ class Hub:
                 chat = int(msg.get("chat") or DEFAULT_CHAT)
             except (TypeError, ValueError):
                 chat = DEFAULT_CHAT
-            await self.say(c, str(msg.get("text", ""))[:2000], bool(msg.get("private")), chat=chat)
+            typed = c.kind == "phone" or (c.kind == "wall" and msg.get("typed") is True)
+            await self.say(c, str(msg.get("text", ""))[:20000 if typed else 2000], bool(msg.get("private")), chat=chat, typed=typed)
+        elif kind == "stop" and c.kind in ("wall", "phone"):   # the chat's Stop button
+            try:
+                turn = self.turns.get(int(msg.get("chat") or DEFAULT_CHAT))
+            except (TypeError, ValueError):
+                return
+            if turn is not None and not (turn.private and c.kind == "wall"):
+                turn.stop()
         elif kind == "chat" and c.kind in ("wall", "phone"):
             await self.chat_op(c, msg)
         elif kind == "approve":
@@ -445,7 +470,7 @@ class Hub:
         """A button, tile or slider on a screen: do it and show the result. It isn't a message: nothing goes in
         the chat or Sterling's conversation memory, nothing is said, and no phrase is shown. Only a failure gets
         a line on that screen, so George knows it didn't work."""
-        async with self.lock:
+        async with self.act_lock:
             self.actions.asker = (c.kind, False, False)
             result = await self.run(intent, target)
             await self._send(c, {"t": "route", "labels": result.route})
@@ -460,74 +485,56 @@ class Hub:
         if c.kind == "wall":
             self.proactive.seen("at the wall screen")
 
+    def _intent(self, text: str, private: bool) -> fastlane.Intent | None:
+        """The fixed command in `text`, if it is one that can be carried out; otherwise None: Claude answers."""
+        intent = fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
+        ringing = self.actions.alarm_ringing()
+        if intent and ringing and intent.name == "music" and intent.args.get("bare"):
+            intent = fastlane.Intent("alarm", {"action": "stop"})   # "stop" while the alarm goes off
+        elif intent and intent.name == "alarm" and not ringing:
+            intent = None   # Claude answers (he may mean cancel one)
+        if intent and not self.actions.connected(intent.name):
+            if not private:  # remembered in the phone inbox as something George wanted
+                self.mem.add_missed(text)
+            intent = None   # Claude answers instead, knowing what is and isn't there
+        elif intent and intent.args.pop("bare", False) and not any(d.playing for d in self.home.room.of("media")):
+            intent = None   # "stop" with nothing playing isn't about the music
+        return intent
+
     async def say(self, c: Client, text: str, private: bool = False, intent: fastlane.Intent | None = None,
-                  target: str | None = None, chat: int = DEFAULT_CHAT) -> None:
+                  target: str | None = None, chat: int = DEFAULT_CHAT, typed: bool = False) -> None:
+        """A message from George. typed: in a chat he reads (the phone, or the wall's Chats screen), so nothing is spoken."""
         text = text.strip()
         if not text:
             return
+        typed = typed or c.kind == "phone"
         if c.kind == "voice":
             chat = DEFAULT_CHAT   # "Hey Sterling" always carries on in the default chat
         if not self._chat_ok(c, chat):
             await self._send(c, {"t": "toast", "text": "That chat has been deleted. Start a new one or pick another."})
             await self._send(c, self.chats_state(c))
             return
-        async with self.lock:  # one conversation turn at a time
-            self.actions.asker = (c.kind, private, c.kind in ("wall", "voice"))
-            mirror = c.kind == "phone" and not private
-            walls = [w for w in self.clients if w.kind == "wall"]
-            voices = [v for v in self.clients if v.kind == "voice"]
-            # Spoken to the room: the walls show it as their own question and the voice service answers aloud.
-            room = walls if c.kind == "voice" else []
-            self.mem.log(c.kind, "user", text, private, chat=chat)
-            for x in [c] + room:
-                await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat})
-            if mirror:
-                await self.to("wall", {"t": "convo", "from": "phone", "q": text})
-
+        intent = intent or self._intent(text, private)
+        t = self.turns.get(chat)
+        if intent is None and t is not None and t.open and t.kind == c.kind != "voice" and t.private == private:
+            # He's added something to the reply being worked on: it's taken in at the next step.
+            self.mem.log(c.kind, "user", text, private, kind="steer", chat=chat)
+            t.inbox.append(text)
+            for x in self._viewers(c, chat):
+                await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat, "typed": typed, "added": True})
+            return
+        lock = self.act_lock if intent else self.locks.setdefault(chat, asyncio.Lock())
+        async with lock:
+            turn = None
             if intent is None:
-                intent = fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
-                ringing = self.actions.alarm_ringing()
-                if intent and ringing and intent.name == "music" and intent.args.get("bare"):
-                    intent = fastlane.Intent("alarm", {"action": "stop"})   # "stop" while the alarm goes off
-                elif intent and intent.name == "alarm" and not ringing:
-                    intent = None   # Claude answers (he may mean cancel one)
-                if intent and not self.actions.connected(intent.name):
-                    if not private:  # remembered in the phone inbox as something George wanted
-                        self.mem.add_missed(text)
-                    intent = None   # Claude answers instead, knowing what is and isn't there
-                elif intent and intent.args.pop("bare", False) and not any(d.playing for d in self.home.room.of("media")):
-                    intent = None   # "stop" with nothing playing isn't about the music
-            audience = [c] + (walls if mirror else room)
-            if intent is None:
-                for x in audience:
-                    await self._send(x, {"t": "mode", "mode": "thinking"})
-                # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
-                result = await self.brain.respond(text, from_george=c.kind != "voice", device=c.kind,
-                                                  on_text=self._streamer(c, text, room, mirror, chat), chat=chat)
-            else:
-                result = await self.run(intent, target)
-                if result.kind == "chat":  # a command Sterling carried out (or tried to): Claude sees it later
-                    result.kind, result.actions = "fast", [{"r": result.reply, "ok": result.ok}]
-            chips = (["Fast lane"] if intent else []) + [r for r in result.route if r != "Claude" or not intent]
-
-            for x in audience:
-                await self._send(x, {"t": "route", "labels": result.route})
-            self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions, chat=chat)
-            # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser.
-            speaker = voices[:1] if c.kind in ("wall", "voice") else []
-            await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips,
-                                 "speak": c.kind == "voice" or (c.kind == "wall" and not voices), "chat": chat})
-            for w in room:
-                await self._send(w, {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "speak": False, "chat": chat})
-            if c.kind == "wall":
-                for v in speaker:
-                    await self._send(v, {"t": "speak", "text": result.reply})
-            if mirror:
-                await self.to("wall", {"t": "convo", "from": "phone", "q": text, "a": result.reply})
-            if intent and intent.name == "music" and result.ok and not private:
-                await self.to("wall", {"t": "music", "text": music_caption(intent.args["action"], result.route[1:])})
-            for x in audience:
-                await self._send(x, {"t": "mode", "mode": "idle"})
+                turn = self.turns[chat] = Turn(chat, c.kind, private)
+            try:
+                result = await self._answer(c, text, private, intent, target, chat, typed, turn)
+            finally:
+                if turn is not None:
+                    self.turns.pop(chat, None)
+                    for x in self._viewers(c, chat):
+                        await self._send(x, {"t": "busy", "chat": chat, "on": False})
         if "Memory" in result.route:
             await self.push_memory()
         await self.push_state()
@@ -535,17 +542,87 @@ class Hub:
         if c.kind in ("wall", "voice"):
             self.proactive.seen("spoke to Sterling" if c.kind == "voice" else "at the wall screen")
 
-    def _streamer(self, c: Client, q: str, room: list[Client], mirror: bool, chat: int = DEFAULT_CHAT):
+    async def _answer(self, c: Client, text: str, private: bool, intent, target, chat: int, typed: bool, turn: Turn | None) -> Result:
+        self.actions.asker = (c.kind, private, c.kind in ("wall", "voice") and not typed)
+        mirror = c.kind == "phone" and not private
+        walls = [w for w in self.clients if w.kind == "wall"]
+        voices = [v for v in self.clients if v.kind == "voice"]
+        # Spoken to the room: the walls show it as their own question and the voice service answers aloud.
+        room = walls if c.kind == "voice" else []
+        self.mem.log(c.kind, "user", text, private, chat=chat)
+        for x in self._viewers(c, chat) + room:
+            await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat, "typed": typed})
+        if mirror:
+            await self.to("wall", {"t": "convo", "from": "phone", "q": text})
+        audience = [c] + (walls if mirror else room)
+        if turn is not None:
+            for x in audience:
+                await self._send(x, {"t": "mode", "mode": "thinking"})
+            for x in self._viewers(c, chat):
+                await self._send(x, {"t": "busy", "chat": chat, "on": True, "steps": [], "text": ""})
+
+            async def on_step(label: str) -> None:
+                turn.steps.append(label)
+                for x in self._viewers(c, chat):
+                    await self._send(x, {"t": "step", "chat": chat, "text": label})
+
+            async def on_added() -> None:   # the rest of the reply goes under what he added
+                for x in self._viewers(c, chat):
+                    await self._send(x, {"t": "split", "chat": chat})
+            turn.on_added = on_added
+            # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
+            turn.task = asyncio.create_task(self.brain.respond(
+                text, from_george=c.kind != "voice", device="chat" if typed else c.kind, chat=chat, turn=turn, on_step=on_step,
+                on_text=self._streamer(c, text, room, mirror, chat, typed, turn)))
+            try:
+                if turn.stopped:
+                    turn.task.cancel()
+                result = await turn.task
+            except asyncio.CancelledError:
+                if not turn.stopped:
+                    raise
+                sofar = strip_records(turn.text)
+                result = Result(f"{sofar}\n\n(Stopped.)" if sofar else "Stopped.", ["Claude"], changed=bool(turn.acts), actions=turn.acts)
+        else:
+            result = await self.run(intent, target)
+            if result.kind == "chat":  # a command Sterling carried out (or tried to): Claude sees it later
+                result.kind, result.actions = "fast", [{"r": result.reply, "ok": result.ok}]
+        chips = (["Fast lane"] if intent else []) + [r for r in result.route if r != "Claude" or not intent]
+
+        for x in audience:
+            await self._send(x, {"t": "route", "labels": result.route})
+        self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions, chat=chat)
+        # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser. Typed chats are only read.
+        out = {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "chat": chat, "typed": typed, "quick": turn is None}
+        if turn is not None and turn.cut is not None:   # he added something part-way: only what's been said since goes below it
+            out["tail"] = strip_records(turn.text[turn.cut:]) or result.reply
+        for x in self._viewers(c, chat):
+            await self._send(x, {**out, "speak": x is c and not typed and (c.kind == "voice" or (c.kind == "wall" and not voices))})
+        for w in room:
+            await self._send(w, {**out, "speak": False})
+        if c.kind == "wall" and not typed:
+            for v in voices[:1]:
+                await self._send(v, {"t": "speak", "text": result.reply})
+        if mirror:
+            await self.to("wall", {"t": "convo", "from": "phone", "q": text, "a": result.reply})
+        if intent and intent.name == "music" and result.ok and not private:
+            await self.to("wall", {"t": "music", "text": music_caption(intent.args["action"], result.route[1:])})
+        if not any(t is not turn for t in self.turns.values()):   # another chat may still be thinking
+            for x in audience:
+                await self._send(x, {"t": "mode", "mode": "idle"})
+        return result
+
+    def _streamer(self, c: Client, q: str, room: list[Client], mirror: bool, chat: int, typed: bool, turn: Turn):
         """Sends each piece of Claude's reply as it's written: to the device that asked (and the walls showing
         a spoken question), and as the growing answer on the wall's phone card when a phone chat is mirrored."""
-        state = {"text": "", "sent": 0.0}
+        sent = [0.0]
         async def on_text(piece: str) -> None:
-            state["text"] += piece
-            for x in [c] + room:
-                await self._send(x, {"t": "delta", "text": piece, "chat": chat})
-            if mirror and time.monotonic() - state["sent"] > 0.3:
-                state["sent"] = time.monotonic()
-                await self.to("wall", {"t": "convo", "from": "phone", "q": q, "a": state["text"].strip() + " …"})
+            turn.text += piece
+            for x in self._viewers(c, chat) + room:
+                await self._send(x, {"t": "delta", "text": piece, "chat": chat, "typed": typed})
+            if mirror and time.monotonic() - sent[0] > 0.3:
+                sent[0] = time.monotonic()
+                await self.to("wall", {"t": "convo", "from": "phone", "q": q, "a": turn.text.strip() + " …"})
         return on_text
 
     async def run(self, intent: fastlane.Intent, target: str | None = None) -> Result:

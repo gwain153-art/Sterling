@@ -3,6 +3,8 @@
 // the pointer hides when idle, and at night any input brightens the screen for a minute.
 import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
+import {chatLog, sendOnEnter} from "/s/shared/chatlog.js";
+import {plain} from "/s/shared/md.js";
 import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
@@ -72,17 +74,11 @@ function closeApprovals() { $("apprSheet").hidden = true; }
 // Chats: the same as the phone's Chats tab. Start a new chat, or open, rename or delete a past one (asked first).
 // Each keeps its own conversation and all share Sterling's memory. The quick box (just start typing) and
 // "Hey Sterling" stay in the default chat. Private phone chats never come here.
-let chatList = [], shown = 0, editing = null, deleting = null, cLive = null;
+let chatList = [], shown = 0, editing = null, deleting = null;
 const chatsOpen = () => !$("chatSheet").hidden;
-function cMsg(role, text) {
-  $("cLog").querySelector(".none")?.remove();
-  const d = document.createElement("div");
-  d.className = `cmsg ${role === "user" ? "me" : "st"}`;
-  d.textContent = text;
-  $("cLog").appendChild(d);
-  $("cLog").scrollTop = $("cLog").scrollHeight;
-  return d;
-}
+const log = chatLog($("cLog"), {cls: (role) => `cmsg ${role === "user" ? "me" : "st"}`, links: false, showChips: false, onBusy: (on) => $("cForm").classList.toggle("busy", on)});
+$("cStop").addEventListener("click", () => { link.send({t: "stop", chat: shown}); $("cIn").focus(); });
+sendOnEnter($("cIn"), $("cForm"));
 function renderChats() {
   $("cHead").textContent = (chatList.find((c) => c.id === shown) || {}).title || "Hey Sterling";
   $("cList").innerHTML = chatList.map((c) => {
@@ -251,21 +247,26 @@ link.on("state", render)
   .on("reload", () => location.reload())
   .on("mode", (m) => setState(m.mode))
   .on("route", (m) => orb.lightRoute(m.labels))
-  .on("convo", (m) => phoneCard(m.q, m.a))
+  .on("convo", (m) => phoneCard(m.q, plain(m.a)))
   .on("delta", (m) => {  // the answer to the wall's own (or a spoken) question, as it's written
+    if ((m.chat || 0) === shown) log.delta(m.text);
+    if (m.typed) return;   // a typed chat is read in its window
     liveReply += m.text;
     caption($("said").textContent.replace(/^"|"$/g, ""), liveReply.trimStart(), 30000, true);
-    if ((m.chat || 0) === shown) { cLive = cLive || cMsg("sterling", ""); cLive.textContent = liveReply.trimStart(); $("cLog").scrollTop = $("cLog").scrollHeight; }
   })
+  .on("step", (m) => { if ((m.chat || 0) === shown) log.step(m.text); })
+  .on("split", (m) => { if ((m.chat || 0) === shown) log.split(); })
+  .on("busy", (m) => { if ((m.chat || 0) === shown) log.busy(m.on, m.steps || [], m.text || ""); })
   .on("chats", (m) => {
     chatList = m.chats || [];
     if (!chatList.some((c) => c.id === shown)) { shown = 0; if (chatsOpen()) link.send({t: "chat", op: "open", id: 0}); }   // deleted
     renderChats();
   })
   .on("history", (m) => {  // the chat just opened
-    shown = m.chat || 0; cLive = null;
-    $("cLog").innerHTML = m.messages.length ? "" : `<div class="none">${shown ? "New chat. Sterling still knows you." : "Nothing yet"}</div>`;
-    m.messages.forEach((x) => cMsg(x.role, x.text));
+    shown = m.chat || 0;
+    log.clear(m.messages.length ? "" : `<div class="none" data-empty>${shown ? "New chat. Sterling still knows you." : "Nothing yet"}</div>`);
+    m.messages.forEach((x) => log.add(x.role, x.text));
+    log.end();
     renderChats();
   })
   .on("proactive", (m) => {  // something Sterling says unprompted: a briefing or a heads-up
@@ -275,9 +276,8 @@ link.on("state", render)
     if (m.speak) { setState("speaking"); if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500); }
   })
   .on("msg", (m) => {  // only arrives when the wall itself asked
-    if ((m.chat || 0) === shown) {   // into the open chat as well (Hey Sterling gets the spoken ones)
-      if (m.role === "sterling" && cLive) { cLive.textContent = m.text; cLive = null; } else cMsg(m.role, m.text);
-    }
+    if ((m.chat || 0) === shown) log.msg(m);   // into the open chat as well (Hey Sterling gets the spoken ones)
+    if (m.typed) { if (m.role === "sterling" && !chatsOpen()) caption("", plain(m.text)); return; }   // he closed the window while it answered
     if (m.role === "user") { liveReply = ""; caption(m.text, ""); return; }
     liveReply = "";
     caption($("said").textContent.replace(/^"|"$/g, ""), m.text);
@@ -316,7 +316,7 @@ $("cNew").addEventListener("click", () => link.send({t: "chat", op: "new"}));
 $("cForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const text = $("cIn").value.trim();
-  if (text) link.send({t: "say", text, chat: shown});
+  if (text) link.send({t: "say", text, chat: shown, typed: true});
   $("cIn").value = "";
 });
 $("cList").addEventListener("click", (e) => {
@@ -390,7 +390,7 @@ addEventListener("keydown", (e) => {
   if (sheetOpen()) { if (e.key === "Escape") closeApprovals(); return; }
   if (chatsOpen()) {   // typing goes to the open chat, not the quick box
     if (e.key === "Escape") { if (editing !== null || deleting !== null) { editing = deleting = null; renderChats(); } else closeChats(); return; }
-    if (!e.target.matches?.("input") && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) $("cIn").focus();
+    if (!e.target.matches?.("input,textarea") && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) $("cIn").focus();
     return;
   }
   if (e.key === "Escape") { closeAsk(); return; }

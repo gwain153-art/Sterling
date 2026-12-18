@@ -72,7 +72,6 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
 .chip{font:400 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mute);border:1px solid var(--line);padding:2px 7px}
 .chip.fast{color:var(--ice);border-color:var(--ice2)}
-.typing{align-self:flex-start;color:var(--ice);font:400 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;padding:4px 2px}
 .empty-chat{margin:auto;color:var(--mute);font:400 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;text-align:center}
 
 /* bottom bar */
@@ -193,7 +192,22 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .addmem{display:flex;gap:8px;margin:4px 0 8px}
 .addmem input{flex:1;height:44px;background:rgba(111,227,255,.04);border:1px solid var(--dim);color:var(--ink);padding:0 12px;font:inherit;font-size:15px;min-width:0}
 .addmem button{height:44px;border:1px solid var(--ice2);padding:0 14px;font-size:15px;color:var(--ice)}
-.msg.live::after{content:"▍";color:var(--ice);margin-left:1px;animation:beat 1s infinite}
+
+/* chat replies: formatting, and the steps Sterling is taking */
+.md{white-space:normal}
+.md p,.md ul,.md ol,.md pre,.md .tbl{margin:0 0 .6em}.md>:last-child{margin-bottom:0}
+.md ul,.md ol{padding-left:1.3em}.md li{margin:.15em 0}.md .h{font-weight:700}
+.md code{font-family:var(--mono);font-size:.88em;background:rgba(255,255,255,.1);padding:1px 4px}
+.md pre{overflow-x:auto;background:rgba(255,255,255,.06);padding:8px 10px}.md pre code{background:none;padding:0}
+.md .tbl{overflow-x:auto}.md table{border-collapse:collapse}.md th,.md td{border:1px solid #444;padding:4px 8px;text-align:left;vertical-align:top}
+.md a{color:inherit;text-decoration:underline}
+.steps{font:400 12px/1.6 var(--mono);color:#999;margin-bottom:6px}
+.steps summary{cursor:pointer;list-style:none}.steps summary::before{content:"▸ "}.steps[open] summary::before{content:"▾ "}
+.steps .now{color:#fff;animation:working 1.4s ease-in-out infinite}
+@keyframes working{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.steps .now{animation:none}}
+textarea.inp{min-height:44px;height:auto;max-height:30vh;box-sizing:border-box;field-sizing:content;resize:none;padding:11px 14px;line-height:20px}
+.bar .stop{display:none}.app.chatv .bar.busy .stop{display:grid}
 
 /* chats: Mono black and white, like the music buttons (red stays for alerts) */
 .ctitle{display:none;flex:none;margin:0 16px;padding:8px 0;border-bottom:1px solid #333;text-align:left;font:500 12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

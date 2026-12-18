@@ -17,6 +17,7 @@ def hub_with(script, **kw):
     s = settings(anthropic_key="x", **kw)
     hub = Hub(s, FakeHome(s), Memory(":memory:"))
     hub.brain.client = FakeClaude(script)
+    hub.think_up_ideas = lambda *a: None   # the background idea generator would use up the scripted replies
     return hub, hub.brain.client
 
 
@@ -30,7 +31,6 @@ async def test_fast_lane_actions_are_visible_to_claude_later():
     """#40, #93, #96: after "Skip track" / "Play" on the fast lane, Claude saw only Sterling's words with no
     action behind them, decided it had lied, and apologised for skips that had really happened."""
     hub, fake = hub_with([resp("end_turn", text("Here are some ideas."))])
-    hub.think_up_ideas = lambda *a: None   # the background idea generator would use up the scripted reply
     phone = Client(FakeWS(), "phone"); await hub.join(phone)
     await hub.say(phone, "next track")
     await hub.say(phone, "upgrade ideas")

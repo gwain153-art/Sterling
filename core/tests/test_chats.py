@@ -100,6 +100,7 @@ def make():
 async def test_phone_starts_a_chat_and_talks_in_it():
     hub = make()
     hub.brain.client = FakeClaude([resp("end_turn", text("Lisbon is lovely in spring."))])
+    hub.think_up_ideas = lambda *x: None
     phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
     await hub.join(phone); await hub.join(wall)
     assert phone.ws.of("history")[-1]["chat"] == DEFAULT_CHAT
