@@ -509,3 +509,9 @@ async def test_spoken_replies_think_less_and_deep_think_thinks_more():
     await b.respond("hello", device="wall")
     assert [c["output_config"]["effort"] for c in fake.calls] == ["low", "medium", "high"]
     assert [c["model"] for c in fake.calls] == [s.model, s.model, s.deep_model]
+
+
+def test_sterling_knows_what_it_looks_like():
+    # On 21 Dec it told George everything was "Mono" black and white and saved that as a rule for every upgrade,
+    # when the screens had been the ice-blue HUD for a week.
+    assert "ice blue (#6FE3FF) on black" in PERSONA and "Mono" in PERSONA and "are history" in PERSONA
