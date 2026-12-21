@@ -105,7 +105,7 @@ GAP_SECONDS = 3600         # a time marker goes before a message that comes afte
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TYPED = ("phone", "chat")  # typed and read, not spoken
 # Tools that only look something up: stopping needn't wait for them.
-LOOKS = {"recall", "calendar", "calendar_find", "weather_forecast", "upgrade_status", "list_reminders", "iphone_reminders", "list_alarms",
+LOOKS = {"recall", "journal", "calendar", "calendar_find", "weather_forecast", "upgrade_status", "list_reminders", "iphone_reminders", "list_alarms",
          "email_search", "email_read", "system_status", "music_search", "music_library", "music_queue", "browser_look", "browser_open", "browser_go"}
 _RECORD = re.compile(r"\s*\[(?:done|failed):[^\]]*\]\s*")
 CACHE = {"type": "ephemeral"}
@@ -164,7 +164,7 @@ def step_label(name: str, args: dict) -> str:
     return f"{words}: {q}" if q else words
 
 
-STEPS = {"recall": "Searching memory and notes", "calendar": "Checking the calendar", "calendar_find": "Checking the calendar",
+STEPS = {"recall": "Searching memory and notes", "journal": "Reading your work journal", "calendar": "Checking the calendar", "calendar_find": "Checking the calendar",
          "calendar_add": "Adding to the calendar", "calendar_change": "Changing the calendar", "calendar_delete": "Deleting from the calendar",
          "email_search": "Searching email", "email_read": "Reading an email", "email_draft": "Writing a draft", "email_send": "Writing an email for your OK",
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "add_reminder": "Saving a reminder",
@@ -287,9 +287,16 @@ MEMORY_TOOLS = [
      "input_schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["fact", "rule"]}, "id": {"type": "integer"}},
                       "required": ["kind", "id"]}},
     {"name": "recall", "description": "Search everything you remember about George: facts, his past messages to you (with your "
-     "replies), and his own notes (projects, money, work, people, plans). Use it before saying you don't know something about him.",
+     "replies), his work journal and his own notes (projects, money, work, people, plans). Use it before saying you don't know something about him.",
      "input_schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you're looking for, in a few words or a question."}},
                       "required": ["query"]}},
+    {"name": "journal", "description": "Read George's work journal (the entries he dictated, tidied into notes), newest first: "
+     "by date, by keywords, or both; with neither, the latest entries. Use it when he asks what he wrote or said in his journal. "
+     "He starts and ends an entry himself by saying \"start my work journal\" and \"end journal\".",
+     "input_schema": {"type": "object", "properties": {
+         "date": {"type": "string", "description": "YYYY-MM-DD for one day, or YYYY-MM for a month."},
+         "query": {"type": "string", "description": "Words that must all be in the entry."},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 20}}}},
 ]
 
 
@@ -567,6 +574,7 @@ class Brain:
         self.a, self.mem, self.s = actions, memory, settings
         self.client = client
         self.recall = recall          # contextual memory (recall.Recall), or None: every fact in every prompt
+        self.journal = None           # the work journal (journal.Journal), set by the hub
         self._from_george = True
         self.last_ttfw: float | None = None   # seconds to the first streamed word of the last reply
         if self.client is None and settings.anthropic_key:
@@ -739,6 +747,14 @@ class Brain:
             return self._memory_tool(name, args)
         if name == "recall":
             return await self._recall(str(args.get("query", "")))
+        if name == "journal":
+            from .journal import Journal   # late import: journal imports actions
+            j = self.journal or Journal(self.mem, self, self.s)
+            try:
+                limit = int(args.get("limit") or 5)
+            except (TypeError, ValueError):
+                limit = 5
+            return j.search(str(args.get("query", "") or ""), str(args.get("date", "") or ""), limit)
         return Result(f"Unknown tool {name}. Nothing was done.", ok=False)
 
     async def _recall(self, query: str) -> Result:
@@ -751,7 +767,11 @@ class Brain:
         if words:
             parts.append("Past messages with those words:\n" + "\n".join(
                 f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in words))
-        return Result("\n\n".join(parts) if parts else "Nothing found in memory, past messages or his notes.")
+        entries = self.mem.journal(query, limit=3)
+        if entries:
+            parts.append("Work journal entries with those words:\n" + "\n".join(
+                f"[{fmt_time(e['ts'])}] {e['title']}: {' '.join(e['notes'].split())[:600]}" for e in entries))
+        return Result("\n\n".join(parts) if parts else "Nothing found in memory, past messages, his journal or his notes.")
 
     async def relevant(self, text: str, chat: int = DEFAULT_CHAT) -> str:
         """Memory matched to this message, for the turn note: from every chat, less what this chat already shows.
@@ -903,7 +923,7 @@ class Brain:
                             turn.acting = False
                         route += [x for x in r.route if x not in route]
                         changed = changed or r.changed
-                        if b.name not in ("recall", "calendar", "weather_forecast", "upgrade_status", "list_reminders", "iphone_reminders", "list_alarms",
+                        if b.name not in ("recall", "journal", "calendar", "weather_forecast", "upgrade_status", "list_reminders", "iphone_reminders", "list_alarms",
                                           "email_search", "email_read", "calendar_find", "system_status", "browser_look") or not r.ok:
                             # a browser reply is the whole page: only its first line is what was done
                             acts.append({"r": r.reply.split("\n")[0][:300] if b.name.startswith("browser_") else r.reply, "ok": r.ok})

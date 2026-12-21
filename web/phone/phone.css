@@ -209,6 +209,30 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 textarea.inp{min-height:44px;height:auto;max-height:30vh;box-sizing:border-box;field-sizing:content;resize:none;padding:11px 14px;line-height:20px}
 .bar .stop{display:none}.app.chatv .bar.busy .stop{display:grid}
 
+/* work journal: Mono, black, greys and white only (red stays for alerts) */
+.mono{--ice:#fff;--ice2:rgba(255,255,255,.55);--dim:rgba(255,255,255,.18);--line:rgba(255,255,255,.14);--panel:rgba(255,255,255,.04);--mute:#8c8c8c;background:rgba(0,0,0,.78)}
+.mono .sheet{background:linear-gradient(180deg,#101010,#000);box-shadow:0 -10px 40px rgba(255,255,255,.05)}
+.mono .acts button{background:rgba(255,255,255,.04)}
+.mono .acts .yes,.mono .newchat{color:#000}
+.rec{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:#fff;box-shadow:0 0 6px #fff;display:none;animation:beat 1.6s infinite}
+.rec.on{display:block}
+.jlive p{margin:6px 0 0;font-size:15px;color:var(--ink)}
+.jlive b{font:500 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:#bdbdbd}
+.jtext{width:100%;min-height:88px;background:rgba(255,255,255,.04);color:#fff;border:1px solid var(--ice2);padding:10px 12px;font:inherit;font-size:16px;resize:vertical}
+.jtext:focus{outline:none;border-color:#fff}
+.jfind{display:flex;gap:8px;margin:4px 0 10px}
+.jfind input{flex:1;height:44px;background:rgba(255,255,255,.04);border:1px solid var(--dim);color:#fff;padding:0 10px;font:inherit;font-size:15px;color-scheme:dark}
+.jfind input[type=date]{flex:0 0 140px}
+.jfind button{height:44px;border:1px solid var(--ice2);padding:0 12px;font-size:15px;color:#fff}
+.jitem{display:block;width:100%;text-align:left}
+.jitem em{display:block;margin-top:4px;font-style:normal;font-size:13px;color:#bdbdbd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jitem span{font:400 11px var(--mono);letter-spacing:.08em}
+.jwhen{font:400 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--mute);margin:0 0 10px}
+.jnotes{white-space:pre-wrap;font-size:16px;line-height:1.5;color:#fff}
+.jtrans{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
+.jtrans summary{font:500 11px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);cursor:pointer}
+.jtrans p{white-space:pre-wrap;font-size:14px;color:#bdbdbd}
+
 /* chats: the same ice-blue HUD as the rest (red stays for alerts) */
 .ctitle{display:none;flex:none;margin:0 16px;padding:8px 0;border-bottom:1px solid var(--line);text-align:left;font:500 12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ice);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ctitle::after{content:" ▾";color:var(--mute)}

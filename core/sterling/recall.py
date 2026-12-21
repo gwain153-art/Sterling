@@ -5,6 +5,7 @@ Everything Sterling could know is split into short pieces and embedded with a sm
 - facts: the long-term facts in memory (the core ones, about who he is, are always in the prompt anyway)
 - chat: George's older messages, each with Sterling's reply
 - vault: George's own notes (his brain vault, a git repo kept in sync on the host and mounted read-only)
+- journal: his work journal entries (journal.py), the tidied notes
 
 Each turn, the message is embedded and the closest pieces above a score go into that turn's note, so
 Claude sees what's relevant and not the rest. The `recall` tool searches the same index on demand.
@@ -149,6 +150,17 @@ def vault_chunks(root: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def journal_pieces(notes: str) -> list[str]:
+    """A journal entry's notes, cut at paragraphs near CHUNK_CHARS."""
+    out, buf = [], ""
+    for para in [p.strip() for p in notes.split("\n") if p.strip()]:
+        if buf and len(buf) + len(para) > CHUNK_CHARS:
+            out.append(buf)
+            buf = ""
+        buf = f"{buf}\n{para}" if buf else para
+    return out + ([buf] if buf else [])
+
+
 def _hash(text: str) -> str:
     return hashlib.sha1(text.encode()).hexdigest()
 
@@ -191,9 +203,15 @@ class Recall:
         if "vault" in kinds and self.vault:
             for ref, title, text in vault_chunks(self.vault):
                 want[f"vault:{ref}"] = ("vault", ref, title, text)
+        if "journal" in kinds:
+            for e in self.mem.journal(limit=100000):
+                when = time.strftime("%a %d %b %Y", time.localtime(e["ts"]))
+                for n, piece in enumerate(journal_pieces(e["notes"])):
+                    want[f"journal:{e['id']}#{n}"] = ("journal", f"{e['id']}#{n}", f"{e['title']}, {when}",
+                                                      f"Work journal, {when}: {e['title']}\n{piece}")
         return want
 
-    def sync(self, kinds: tuple[str, ...] = ("fact", "chat", "vault"), wait: bool = True) -> int:
+    def sync(self, kinds: tuple[str, ...] = ("fact", "chat", "vault", "journal"), wait: bool = True) -> int:
         """Embed what's new or changed, drop what's gone. Blocking: call it in a thread. Returns pieces embedded.
         wait=False: if a sync is already running (e.g. the vault at startup), skip rather than queue behind it."""
         if not self._lock.acquire(blocking=wait):
@@ -271,6 +289,8 @@ def format_hits(hits: list[Hit], limit: int = NOTE_CHARS) -> str:
             lines.append(f"- F{h.ref}" + (f" [{h.title}]" if h.title else "") + f": {h.text}")
         elif h.kind == "chat":
             lines.append(f"- Past chat, {h.title}:\n  " + h.text[:limit].replace("\n", "\n  "))
+        elif h.kind == "journal":
+            lines.append(f"- His work journal, \"{h.title}\":\n  " + h.text[:limit].replace("\n", "\n  "))
         else:
             body = h.text if len(h.text) <= limit else h.text[:limit].rsplit(" ", 1)[0] + "…"
             lines.append(f"- His note \"{h.title}\":\n  " + body.replace("\n", "\n  "))

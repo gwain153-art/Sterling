@@ -27,6 +27,8 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Sophie's here:** saying or typing "Sophie's here" turns the bedroom light red at 40% and plays "Earned It" by The Weeknd on the Soundbar, then similar songs.
 
+**Work journal:** say "start my work journal" (or press Start in the Work journal section, JOURNAL on the wall or the notebook icon on the phone) and just talk: the Jabra writes down everything, no wake word, until you say "end journal". On the phone, type or dictate with the keyboard's mic. Claude then tidies it into notes in your own plain words with a short title, saved with the date and time and the original transcript (`journal` table in `data/sterling.db`). Past entries are listed newest first, searchable by words and date, and Sterling can be asked about them.
+
 **Deep Think:** the button at the top of the wall switches Sterling's answers to Claude Opus (`STERLING_DEEP_MODEL`, about twice the cost) and fades the whole screen to black, grey and white. It stays on, even through a restart, until you press it again.
 
 **Browser:** Sterling can use websites in its own Chrome window on the mini PC ("open OneFile and log two hours of shadowing"). You sign in there yourself; it can't read or type passwords, codes or card numbers. Anything that could submit, send, buy, save or delete waits for your tap in approvals, showing the page and what's in the form, and is refused if the page has changed since.
@@ -176,7 +178,7 @@ Your data (chat log, memory facts and rules, reminders, approvals, usage) lives 
 
 ## For Claude Code working on this repo
 
-- `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (instant device commands only), `brain.py` (Claude lane: persona, tools, streaming, caching), `memorypass.py` (background memory filing and summary), `proactive.py` (briefing, heads-ups), `privacy.py` (secret filter), `costs.py` (prices), `browser.py` (its Chrome window and what needs a tap), `host.py` (client for `deploy/host-helper.py`), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
+- `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (instant device commands only), `brain.py` (Claude lane: persona, tools, streaming, caching), `memorypass.py` (background memory filing and summary), `proactive.py` (briefing, heads-ups), `journal.py` (the work journal), `privacy.py` (secret filter), `costs.py` (prices), `browser.py` (its Chrome window and what needs a tap), `host.py` (client for `deploy/host-helper.py`), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
 - `web/`: `shared/orb.js` (the orb), `shared/link.js` (WebSocket with reconnect), `wall/`, `phone/`. Three.js 0.160 is vendored in `web/vendor/three`, so the wall works offline.
 - Tests: `cd core && pip install -r requirements-dev.txt && pytest`. Run locally in demo mode: `cd core && uvicorn sterling.main:get_app --factory --port 8000`.
 - **No canned answers.** The fast lane is for device commands only. Questions, small talk and anything needing judgement go to Claude; don't add fixed replies (the idea generator is told the same and filters them out).

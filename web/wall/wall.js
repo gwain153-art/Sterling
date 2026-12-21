@@ -95,6 +95,55 @@ function renderChats() {
 function openChats() { editing = deleting = null; $("chatSheet").hidden = false; link.send({t: "chat", op: "open", id: shown}); renderChats(); $("cIn").focus(); }
 function closeChats() { $("chatSheet").hidden = true; $("cIn").blur(); }
 
+// Work journal: George talks to the Jabra (or types), Sterling writes it down, and "End and save" tidies it into
+// notes with a short title. "Start my work journal" and "end journal" work by voice too; the sheet opens by itself
+// when an entry starts. Past entries newest first, searched by words and/or date; pick one for its notes and transcript.
+let journal = {on: false, lines: []}, jMode = "", jShown = null, jDrawn = "";
+const jOpen = () => !$("jSheet").hidden;
+const JBAR = {
+  off: `<button class="yes" data-j="start">Start an entry</button>`,
+  busy: "",
+  on: `<textarea id="jText" rows="1" aria-label="Journal text" placeholder="Talk to the Jabra, or type here" spellcheck="false"></textarea>`
+    + `<button data-j="discard">Throw away</button><button data-j="add">Add</button><button class="yes" data-j="end">End and save</button>`,
+};
+function renderJournal() {
+  const m = journal.busy ? "busy" : journal.on ? "on" : "off";
+  $("journB").classList.toggle("rec", !!journal.on);
+  $("journB").textContent = journal.on ? "JOURNAL · REC" : "JOURNAL";
+  if (m !== jMode) {
+    if (m === "on" && jMode !== "" && !jOpen()) openJournal();   // just started, e.g. by voice
+    jMode = m; $("jBar").innerHTML = JBAR[m];
+    if (m !== "off") jShown = null;
+  }
+  const key = `${m}|${jShown ? jShown.id : ""}|${(journal.lines || []).length}|${journal.jabra}`;
+  if (key === jDrawn) return;   // nothing new: keep his place in a long entry
+  jDrawn = key;
+  if (m === "busy") { $("jHead").textContent = "Writing up your notes…"; $("jPane").innerHTML = ""; return; }
+  if (m === "on") {
+    $("jHead").textContent = `Recording since ${journal.since}`;
+    $("jPane").innerHTML = `<div class="jhint">${journal.jabra ? "The Jabra is listening: just talk. Say \"end journal\" when you're done." : "Type below, then Add. Press End and save when you're done."}</div>`
+      + journal.lines.map((l) => `<p class="jline">${esc(l)}</p>`).join("");
+    $("jPane").scrollTop = $("jPane").scrollHeight;
+    return;
+  }
+  if (jShown) {
+    $("jHead").textContent = jShown.title;
+    $("jPane").innerHTML = `<div class="jwhen">${esc(jShown.when)}</div><div class="jnotes">${esc(jShown.notes)}</div>`
+      + `<div class="jtrans"><div class="k">Original transcript</div><p>${esc(jShown.transcript)}</p></div>`;
+    $("jPane").scrollTop = 0;
+    return;
+  }
+  $("jHead").textContent = "Journal";
+  $("jPane").innerHTML = `<div class="none">Say "start my work journal", or press Start. Pick a past entry to read it.</div>`;
+}
+function listJournal() { link.send({t: "journal", op: "list", q: $("jQ").value.trim(), day: $("jDay").value}); }
+function renderJournalList(m) {
+  $("jList").innerHTML = m.entries.length ? m.entries.map((e) => `<div class="citem${jShown && jShown.id === e.id ? " cur" : ""}"><button class="copen" data-je="${e.id}"><b>${esc(e.title)}</b><small>${esc(e.when)}</small></button></div>`).join("")
+    : `<div class="none">${m.q || m.day ? "No entries match that." : "No entries yet."}</div>`;
+}
+function openJournal() { closeChats(); closeApprovals(); $("jSheet").hidden = false; listJournal(); renderJournal(); }
+function closeJournal() { $("jSheet").hidden = true; document.activeElement?.blur(); }
+
 let capTimer;
 function caption(said, reply, ms, live = false) {
   clearTimeout(capTimer);
@@ -233,6 +282,8 @@ function render(s) {
   $("badge").hidden = !badge;
   $("badge").textContent = badge;
   $("ver").textContent = s.version || "";
+  journal = s.journal || journal;
+  renderJournal();
 }
 
 const link = connect("wall", {
@@ -293,6 +344,10 @@ link.on("state", render)
     setState(mode, `Alert: ${m.text}`, true);
     caption("", m.text);
   })
+  .on("journal_list", renderJournalList)
+  .on("journal_entry", (m) => { jShown = m.entry; renderJournal(); listJournal(); })
+  .on("journal_saved", (m) => { if (jOpen()) link.send({t: "journal", op: "open", id: m.id}); })   // show the notes it just wrote
+  .on("toast", (m) => { if (jOpen()) caption("", m.text, 5000); })
   .on("upgrade", (m) => { orb.lightRoute(["Claude Code"]); caption("", m.text); })
   .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); })
   .on("music", (m) => { wakeForNews(); caption("", m.text, MUSIC_CAPTION_MS); });  // only sent when the action worked
@@ -334,6 +389,22 @@ $("cList").addEventListener("click", (e) => {
   } else if (act === "cancel") { editing = deleting = null; renderChats(); }
 });
 $("cList").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) e.target.closest(".citem").querySelector('[data-c="save"]').click(); });
+$("journB").addEventListener("click", openJournal);
+$("jClose").addEventListener("click", closeJournal);
+$("jFind").addEventListener("submit", (e) => { e.preventDefault(); listJournal(); });
+$("jDay").addEventListener("change", listJournal);
+$("jList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-je]");
+  if (b) link.send({t: "journal", op: "open", id: Number(b.dataset.je)});
+});
+$("jBar").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-j]");
+  if (!b) return;
+  const act = b.dataset.j, text = $("jText")?.value.trim();
+  if (act === "discard" && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Sure? Throw away"; return; }   // asks first
+  if ((act === "add" || act === "end") && text) { link.send({t: "journal", op: "add", text}); $("jText").value = ""; }
+  if (act !== "add") link.send({t: "journal", op: act});
+});
 $("appr").addEventListener("click", openApprovals);
 $("apprClose").addEventListener("click", closeApprovals);
 $("apprSheet").addEventListener("click", (e) => {
@@ -388,6 +459,11 @@ askIn.addEventListener("input", askIdle);
 addEventListener("keydown", (e) => {
   wake(); active();
   if (sheetOpen()) { if (e.key === "Escape") closeApprovals(); return; }
+  if (jOpen()) {   // typing goes to the journal, not the quick box
+    if (e.key === "Escape") closeJournal();
+    else if (e.key === "Enter" && !e.shiftKey && e.target.id === "jText") { e.preventDefault(); $("jBar").querySelector('[data-j="add"]').click(); }
+    return;
+  }
   if (chatsOpen()) {   // typing goes to the open chat, not the quick box
     if (e.key === "Escape") { if (editing !== null || deleting !== null) { editing = deleting = null; renderChats(); } else closeChats(); return; }
     if (!e.target.matches?.("input,textarea") && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) $("cIn").focus();

@@ -11,7 +11,7 @@ Every message belongs to a chat (the Chats tab). Chat 0 is the default "Hey Ster
 quick box, announcements, and everything from before chats existed. Long-term memory is shared by all chats.
 
 Long-term memory: facts about George and his standing rules ("from now on…"), each editable on the phone.
-Also reminders, approvals, upgrade notices, ideas, missed requests and API usage.
+Also reminders, approvals, upgrade notices, ideas, missed requests, the work journal and API usage.
 """
 from __future__ import annotations
 
@@ -37,7 +37,9 @@ create table if not exists upgrade_notices(job text, status text, ts real, prima
 create table if not exists ideas(id integer primary key, batch real, title text, why text, details text, status text default 'new');
 create table if not exists missed(id integer primary key, ts real, text text);
 create table if not exists chats(id integer primary key, title text default '', created real, updated real, private integer default 0);
+create table if not exists journal(id integer primary key, ts real, title text, notes text, transcript text);
 """
+JOURNAL_LIST = 200        # the most entries one list on a screen shows
 MISSED_KEEP = 20
 DEFAULT_CHAT = 0          # the "Hey Sterling" chat: voice, the wall's quick box, and everything from before chats
 DEFAULT_TITLE = "Hey Sterling"
@@ -333,6 +335,29 @@ class Memory:
         """Earlier ideas (proposed, dismissed or replaced), so they aren't suggested again."""
         rows = self._q("select title, status from ideas where status!='new' order by id desc limit ?", (limit,)).fetchall()
         return [r["title"] for r in rows]
+
+    # ---------- the work journal: George's spoken notes, tidied, with what he actually said ----------
+    def add_journal(self, title: str, notes: str, transcript: str, ts: float | None = None) -> int:
+        return self._q("insert into journal(ts,title,notes,transcript) values(?,?,?,?)",
+                       (ts or time.time(), title, notes, transcript)).lastrowid
+
+    def journal(self, query: str = "", day: str = "", limit: int = JOURNAL_LIST) -> list[dict]:
+        """Entries, newest first. query: every word must be in the title, notes or transcript.
+        day: YYYY-MM-DD (that day, local time) or YYYY-MM (that month)."""
+        where, args = [], []
+        for w in [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1][:6]:
+            where.append("lower(title || ' ' || notes || ' ' || transcript) like ?")
+            args.append(f"%{w}%")
+        if re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", day or ""):
+            where.append("strftime(?, ts, 'unixepoch', 'localtime')=?")
+            args += ["%Y-%m-%d" if len(day) == 10 else "%Y-%m", day]
+        w = ("where " + " and ".join(where)) if where else ""
+        rows = self._q(f"select * from journal {w} order by ts desc, id desc limit ?", (*args, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def journal_entry(self, jid: int) -> dict | None:
+        row = self._q("select * from journal where id=?", (jid,)).fetchone()
+        return dict(row) if row else None
 
     # ---------- requests Sterling couldn't do because the device isn't connected (newest 20 only) ----------
     def add_missed(self, text: str) -> None:

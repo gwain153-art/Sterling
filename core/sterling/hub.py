@@ -25,6 +25,7 @@ from . import fastlane
 from .actions import HA, Actions, Result, fmt_due, fmt_time, names
 from .brain import Brain, Turn, strip_records, tools_for
 from .ideas import Ideas
+from .journal import Journal
 from .memory import DEFAULT_CHAT
 from .memorypass import MemoryPass
 from .recall import Embedder, Recall
@@ -119,6 +120,8 @@ class Hub:
         self.screen_away = False        # the wall screen is dimmed because he's out (see check_screen)
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.memory_pass = MemoryPass(memory, self.brain, settings)
+        self.journal = Journal(memory, self.brain, settings)
+        self.brain.journal = self.journal
         self.recall = None
         if settings.recall and getattr(self.brain, "recall", None) is None:
             self.recall = Recall(memory, Embedder(settings.embed_models), settings.vault_dir)
@@ -193,6 +196,7 @@ class Hub:
             "ideas": self.ideas.list(),
             "ideas_on": self.ideas.available,
             "ideas_busy": self.ideas.busy,
+            "journal": self.journal.state(),
             "version": self.version,
             "area": self.s.area.replace("_", " "),
             "jabra": {"on": self.voice_on(), "muted": self.actions.jabra_muted()},
@@ -242,6 +246,7 @@ class Hub:
         if c.kind == "voice":
             await self._send(c, {"t": "mic", "muted": self.actions.jabra_muted()})  # a mute lasts through restarts
             await self._send(c, {"t": "voice_volume", "percent": self.actions.voice_volume()})  # so does the voice volume
+            await self._send(c, {"t": "journal", "on": self.journal.jabra})  # and a journal entry being dictated
             await self.push_state()  # the orb gains its Voice node
         else:
             await self._send(c, self.snapshot())
@@ -412,6 +417,8 @@ class Hub:
             self.proactive.seen("at the wall screen")
         elif kind == "mem" and c.kind == "phone":  # memory is George's, edited on his phone only
             await self.edit_memory(c, msg)
+        elif kind == "journal" and c.kind in ("wall", "phone"):   # the Work journal section
+            await self.journal_op(c, msg)
 
     async def skip(self, c: Client) -> None:
         """The skip button: exactly one "next" per press. Presses while a skip is being sent, or within
@@ -514,6 +521,12 @@ class Hub:
             await self._send(c, {"t": "toast", "text": "That chat has been deleted. Start a new one or pick another."})
             await self._send(c, self.chats_state(c))
             return
+        if c.kind == "voice" and self.journal.jabra and intent is None:
+            j = fastlane.parse(text)
+            if not (j and j.name == "journal"):   # an entry is being dictated: written down, not answered
+                if self.journal.add(text):
+                    await self.push_state()
+                return
         intent = intent or self._intent(text, private)
         t = self.turns.get(chat)
         if intent is None and t is not None and t.open and t.kind == c.kind != "voice" and t.private == private:
@@ -643,7 +656,55 @@ class Hub:
             return await self.actions.stop_alarm(snooze=a["action"] == "snooze")
         if n == "sophie":
             return await self.actions.sophie()
+        if n == "journal":
+            # Started by voice or on the wall: the Jabra writes it down (if the voice service is there).
+            return await self.journal_cmd(a["action"], jabra=self.actions.asker[0] in ("voice", "wall") and self.voice_on())
         return Result("Not sure what you meant.", [])
+
+    # ---------- the work journal ----------
+    async def journal_cmd(self, action: str, jabra: bool = False) -> Result:
+        """Start or end an entry (said, typed, or the section's buttons). The voice service is told whether to write
+        down everything it hears; a saved entry goes into the recall index at once."""
+        if action == "start":
+            r = self.journal.start(jabra)
+        elif action == "discard":
+            r = self.journal.discard()
+        else:
+            r, jid = await self.journal.end()
+            if jid is not None:
+                await self.to("wall", {"t": "journal_saved", "id": jid})
+                await self.to("phone", {"t": "journal_saved", "id": jid})
+                if self.recall is not None:
+                    async def index():
+                        try:
+                            await asyncio.to_thread(self.recall.sync, ("journal",), False)
+                        except Exception:
+                            log.exception("recall index of the journal failed")
+                    self._background(index())
+        await self._to_voice({"t": "journal", "on": self.journal.jabra})
+        return r
+
+    async def journal_op(self, c: Client, msg: dict) -> None:
+        """The Work journal section on the wall and the phone: start, add to, end or throw away an entry;
+        list past entries (by keyword and/or date) and open one."""
+        op = msg.get("op")
+        if op in ("start", "end", "discard"):
+            r = await self.journal_cmd(op, jabra=op == "start" and c.kind == "wall" and self.voice_on())
+            await self._send(c, {"t": "toast", "text": r.reply})
+            await self.push_state()
+        elif op == "add":
+            if not self.journal.add(str(msg.get("text", ""))[:20000]):
+                await self._send(c, {"t": "toast", "text": "Start a journal entry first." if not self.journal.active else "That wasn't added."})
+            await self.push_state()
+        elif op == "list":
+            q, day = str(msg.get("q", ""))[:200], str(msg.get("day", ""))[:10]
+            await self._send(c, {"t": "journal_list", "q": q, "day": day, "entries": self.journal.list(q, day)})
+        elif op == "open":
+            try:
+                e = self.journal.get(int(msg.get("id") or 0))
+            except (TypeError, ValueError):
+                e = None
+            await self._send(c, {"t": "journal_entry", "entry": e} if e else {"t": "toast", "text": "That entry isn't there any more."})
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:
         item = self.mem.resolve_approval(aid, ok)

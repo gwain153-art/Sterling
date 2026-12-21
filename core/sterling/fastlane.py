@@ -53,6 +53,9 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"mute (?:the )?jabb?(?:ra|er)(?: mic| microphone)?", "jabra", {"muted": True}),
     (r"un-?mute (?:the )?jabb?(?:ra|er)(?: mic| microphone)?", "jabra", {"muted": False}),
     (r"so(?:ph|f)(?:ie|y|i)(?:'?s| is) here", "sophie", {}),   # the scene; speech-to-text spells her name several ways
+    # The work journal (journal.py): while an entry is open, everything else he says is only written down.
+    (r"(?:start|begin|open|new)(?: a| my| the)?(?: work)? journal(?: entry)?|(?:start|begin) journalling", "journal", {"action": "start"}),
+    (r"(?:end|stop|finish|close|save)(?: the| my)?(?: work)? journal(?: entry)?|(?:end|stop) journalling", "journal", {"action": "end"}),
 ]
 # One example phrase per kind of fixed command (a test checks each one really parses to its kind).
 EXAMPLES = {
@@ -62,6 +65,7 @@ EXAMPLES = {
     "jabra": ["mute Jabra", "unmute Jabra"],
     "voice_volume": ["voice volume 40"],
     "sophie": ["Sophie's here"],
+    "journal": ["start my work journal", "end journal"],
 }
 
 _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]

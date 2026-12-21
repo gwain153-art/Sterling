@@ -136,6 +136,29 @@ def test_one_breath_request_is_sent_and_reply_spoken():
     assert modes == ["listening", "speaking", "idle"]
 
 
+def test_work_journal_writes_down_what_it_hears_without_the_wake_word():
+    svc, _ = make(FakeHearing("Handover went fine, two new starters on the ward."), [SPEECH] * 10 + [QUIET] * 60)
+    sent = []
+    svc.send = lambda m: sent.append(m) or True
+    svc.on_message({"t": "journal", "on": True})
+    assert svc.journal
+    svc.jot()
+    assert sent == [{"t": "say", "text": "Handover went fine, two new starters on the ward."}]
+    assert svc.voice.said == [] and svc.mic.muted == []   # written down, nothing said back
+    svc.on_message({"t": "journal", "on": False})
+    assert not svc.journal
+
+
+def test_work_journal_skips_silence_and_whisper_noise():
+    svc, _ = make(FakeHearing("Thank you."), [SPEECH] * 10 + [QUIET] * 60)
+    sent = []
+    svc.send = lambda m: sent.append(m) or True
+    svc.journal = True
+    svc.jot()      # "Thank you." heard in noise
+    svc.jot()      # nothing left: no one spoke
+    assert sent == []
+
+
 def test_core_mutes_and_unmutes_the_jabra_mic():
     svc, _ = make(FakeHearing())
     svc.on_message({"t": "mic", "muted": True})

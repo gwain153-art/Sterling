@@ -121,6 +121,7 @@ def test_a_failing_request_gets_a_reply_and_keeps_the_connection():
         ws.receive_json()  # auth
         assert ws.receive_json() == {"t": "mic", "muted": False}  # the Jabra mic's state
         assert ws.receive_json() == {"t": "voice_volume", "percent": 100}  # Sterling's own voice level
+        assert ws.receive_json() == {"t": "journal", "on": False}  # no work journal entry being dictated
         ws.receive_json()  # state
         ws.send_json({"t": "say", "text": "explode"})
         reply = ws.receive_json()

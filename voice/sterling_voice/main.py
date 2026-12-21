@@ -30,6 +30,11 @@ CHECK_MS = 600      # in a noisy room, a little more audio to check the wake wor
 TAIL_MS = 800       # quiet after speech that means George has finished (was 1.2 s: felt slow)     # seconds to wait for Sterling core to start (and keep) answering
 
 
+# Dictating the work journal: no wake word, each stretch of speech is written down. A longer pause than a request's
+# ends a stretch (people pause to think), and a long one is cut so it reaches the screens while he's still talking.
+JOT_TAIL = 1500
+JOT_MAX = 30000
+
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")   # as text.sentences splits
 
 
@@ -46,6 +51,7 @@ class Service:
         self.night = False
         self.replies: queue.Queue[str] = queue.Queue()   # the reply as it streams: pieces, then a Final
         self.awaiting = False
+        self.journal = False           # a work journal entry is open: write down everything, no wake word
         self.talk = threading.Lock()   # one utterance at a time
 
     # ---------- talking to Sterling core ----------
@@ -106,6 +112,9 @@ class Service:
             log.info("voice volume %d%%", round(self.speaker.volume * 100))
         elif t == "reminder" and not self.night:
             self.speak_later(f"Reminder: {m.get('text', '')}")
+        elif t == "journal":                     # "start my work journal" / "end journal"
+            self.journal = bool(m.get("on"))
+            log.info("work journal %s", "open: writing down everything" if self.journal else "closed")
 
     def speak_later(self, text: str) -> None:
         threading.Thread(target=self.speak, args=(text,), daemon=True).start()
@@ -201,6 +210,13 @@ class Service:
         ring = Ring(2.0)
         log.info("waiting for \"Hey Sterling\"")
         while True:
+            if self.journal:
+                try:
+                    self.jot()
+                except Exception:
+                    log.exception("journal dictation failed")
+                self.wake.reset()
+                continue
             f = self.mic.read()
             if f is None:
                 continue
@@ -246,6 +262,16 @@ class Service:
                 self.send({"t": "mode", "mode": "idle"})
                 return
         self.ask(request)
+
+    def jot(self) -> None:
+        """One stretch of the work journal: wait for speech, write it down, send it. Core adds it to the entry,
+        or ends the entry if it was "end journal" (and then says so, and turns this off)."""
+        end, audio = self.capture(Endpointer(self.is_speech, tail_ms=JOT_TAIL, max_ms=JOT_MAX))
+        if end == "nothing" or not audio or not self.journal:
+            return
+        text = self.hearing.transcribe(audio).strip()
+        if worth_sending(text):
+            self.send({"t": "say", "text": text})
 
     def noisy(self, before: list[bytes]) -> bool:
         """Was the room full of voices (music, TV) before the wake? Measured against the full two seconds."""

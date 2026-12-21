@@ -18,7 +18,7 @@
   <header class="bar">
     <div class="sys"><span class="logo">STERLING</span><span class="sep">//</span><span id="where">BEDROOM</span></div>
     <div class="badge" id="badge" hidden></div>
-    <div class="sys right"><button class="pill chatsb" id="chatsB">CHATS</button><button class="pill deepb" id="deep" aria-pressed="false">DEEP THINK</button><button class="pill mic" id="mic" hidden>JABRA MIC ON</button><button class="pill" id="appr" hidden><b id="apprN">0</b> AWAITING APPROVAL</button><span id="link" class="link">LINK</span><span class="ver" id="ver"></span></div>
+    <div class="sys right"><button class="pill chatsb" id="chatsB">CHATS</button><button class="pill journb" id="journB">JOURNAL</button><button class="pill deepb" id="deep" aria-pressed="false">DEEP THINK</button><button class="pill mic" id="mic" hidden>JABRA MIC ON</button><button class="pill" id="appr" hidden><b id="apprN">0</b> AWAITING APPROVAL</button><span id="link" class="link">LINK</span><span class="ver" id="ver"></span></div>
   </header>
 
   <aside class="col left">
@@ -56,6 +56,15 @@
       <div class="clist"><button class="cnew" id="cNew">+ New chat</button><div id="cList"></div><button class="shut" id="cClose">Close</button></div>
       <div class="cpane"><div class="chead" id="cHead">Hey Sterling</div><div class="clog" id="cLog"></div>
         <form class="cform" id="cForm" autocomplete="off"><textarea id="cIn" rows="1" aria-label="Message" placeholder="Type to Sterling" spellcheck="false"></textarea><button type="button" class="stop" id="cStop">Stop</button><button>Send</button></form></div>
+    </div>
+  </div>
+  <div class="sheet chats journal" id="jSheet" hidden role="dialog" aria-label="Work journal">
+    <div class="panel cbox">
+      <div class="clist"><div class="chead">Work journal</div>
+        <form class="jfind" id="jFind" autocomplete="off"><input id="jQ" aria-label="Search words" placeholder="Search words" spellcheck="false"><input id="jDay" type="date" aria-label="Date"></form>
+        <div id="jList"></div><button class="shut" id="jClose">Close</button></div>
+      <div class="cpane"><div class="chead" id="jHead">Journal</div><div class="clog jpane" id="jPane"></div>
+        <div class="jbar" id="jBar"></div></div>
     </div>
   </div>
   <div class="conn" id="conn" hidden>Reconnecting to Sterling…</div>

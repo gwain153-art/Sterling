@@ -211,6 +211,7 @@ function render(s) {
   $("ver").textContent = s.version ? `Sterling ${s.version}` : "";
   renderStatus();
   renderInbox();
+  renderJournal(s);
 }
 function renderStatus() {
   $("conn").textContent = statusText(linkState, state);
@@ -301,6 +302,56 @@ for (const [form, kind] of [["addRule", "rule"], ["addFact", "fact"]]) {
     if (text) { link.send({t: "mem", op: "add", kind, text}); inp.value = ""; }
   });
 }
+// ---------- work journal ----------
+// George talks (or types, or dictates with the keyboard's mic) and Sterling writes it down; "End and save" tidies it
+// into notes with a short title. Past entries newest first, searched by words and/or date; tap one for the notes and
+// what he actually said. "Start my work journal" and "end journal" work by voice and in chat too.
+let journal = {on: false, lines: []}, jMode = "";
+const JNOW = {
+  off: `<p class="hint">Say "start my work journal" to Sterling, or tap Start. Say "end journal" when you're done.</p><button class="newchat" data-j="start">Start an entry</button>`,
+  busy: `<div class="none">Writing up your notes…</div>`,
+  on: `<div class="item jlive"><b id="jSince"></b><div id="jLines"></div></div>`
+    + `<textarea class="jtext" id="jText" rows="3" placeholder="Type, or tap the mic on your keyboard to dictate" aria-label="Journal text"></textarea>`
+    + `<div class="acts"><button data-j="discard">Throw away</button><button data-j="add">Add</button><button class="yes" data-j="end">End and save</button></div>`,
+};
+function renderJournal(s) {
+  journal = s.journal || journal;
+  $("jRec").classList.toggle("on", !!journal.on);
+  const m = journal.busy ? "busy" : journal.on ? "on" : "off";
+  if (m !== jMode) { jMode = m; $("jNow").innerHTML = JNOW[m]; }   // only when it changes, so typing isn't lost
+  if (m !== "on") return;
+  $("jSince").textContent = `Recording since ${journal.since}${journal.jabra ? " · the Jabra is listening" : ""}`;
+  $("jLines").innerHTML = journal.lines.length ? journal.lines.map((l) => `<p>${esc(l)}</p>`).join("") : `<span>Nothing yet.</span>`;
+}
+function listJournal() { link.send({t: "journal", op: "list", q: $("jQ").value.trim(), day: $("jDay").value}); }
+function renderJournalList(m) {
+  $("jList").innerHTML = m.entries.length ? m.entries.map((e) => `<button class="item jitem" data-je="${e.id}"><b>${esc(e.title)}</b><span>${esc(e.when)}</span>${e.preview ? `<em>${esc(e.preview)}</em>` : ""}</button>`).join("")
+    : `<div class="none">${m.q || m.day ? "No entries match that." : "No entries yet."}</div>`;
+}
+function renderEntry(e) {
+  $("jeT").textContent = e.title;
+  $("jeBody").innerHTML = `<p class="jwhen">${esc(e.when)}</p><div class="jnotes">${esc(e.notes)}</div>`
+    + `<details class="jtrans"><summary>Original transcript</summary><p>${esc(e.transcript)}</p></details>`;
+  $("jEntry").classList.add("open");
+}
+$("journalBtn").onclick = () => { $("journal").classList.add("open"); listJournal(); };
+$("closeJournal").onclick = () => $("journal").classList.remove("open");
+$("closeEntry").onclick = () => $("jEntry").classList.remove("open");
+$("jEntry").addEventListener("click", (e) => { if (e.target.id === "jEntry") $("jEntry").classList.remove("open"); });
+$("jFind").addEventListener("submit", (e) => { e.preventDefault(); $("jQ").blur(); listJournal(); });
+$("jDay").addEventListener("change", listJournal);
+$("journal").addEventListener("click", (e) => {
+  if (e.target.id === "journal") { $("journal").classList.remove("open"); return; }
+  const it = e.target.closest("[data-je]");
+  if (it) { link.send({t: "journal", op: "open", id: +it.dataset.je}); return; }
+  const b = e.target.closest("[data-j]");
+  if (!b) return;
+  const act = b.dataset.j, text = $("jText")?.value.trim();
+  if (act === "discard" && !confirm("Throw this entry away? Nothing will be saved.")) return;
+  if ((act === "add" || act === "end") && text) { link.send({t: "journal", op: "add", text}); $("jText").value = ""; }
+  if (act !== "add") link.send({t: "journal", op: act});
+});
+
 $("closeInbox").onclick = () => $("inbox").classList.remove("open");
 $("inbox").addEventListener("click", (e) => {
   if (e.target.id === "inbox") { $("inbox").classList.remove("open"); return; }
@@ -384,6 +435,9 @@ link.on("state", render)
   })
   .on("toast", (m) => toast(m.text))
   .on("memory", renderMemory)
+  .on("journal_list", renderJournalList)
+  .on("journal_entry", (m) => renderEntry(m.entry))
+  .on("journal_saved", () => { if ($("journal").classList.contains("open")) listJournal(); })
   .on("proactive", (m) => {
     if (!shown) addMsg("sterling", m.text, ["Unprompted"]);
     caption(m.text);

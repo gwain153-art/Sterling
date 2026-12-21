@@ -21,6 +21,7 @@
     <button class="icon back" id="back" aria-label="Back to home"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="brand"><b>Sterling</b><span class="status"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span></div>
     <button class="icon" id="chatsBtn" aria-label="Chats"><svg viewBox="0 0 24 24"><path d="M4 5h11v8H8l-4 3z"/><path d="M9 16h7l4 3v-9h-2"/></svg></button>
+    <button class="icon" id="journalBtn" aria-label="Work journal"><svg viewBox="0 0 24 24"><path d="M6 3h11a1 1 0 011 1v16a1 1 0 01-1 1H6z"/><path d="M6 3v18M9 8h6M9 12h6M9 16h4"/></svg><span class="rec" id="jRec"></span></button>
     <button class="icon" id="memBtn" aria-label="Memory"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 00-5.6-1.5A3 3 0 004 8a3 3 0 00.5 5.5A3.5 3.5 0 008 19a3 3 0 004 1z"/><path d="M12 5a3 3 0 015.6-1.5A3 3 0 0120 8a3 3 0 01-.5 5.5A3.5 3.5 0 0116 19a3 3 0 01-4 1z"/><path d="M12 5v15"/></svg></button>
     <button class="icon" id="inboxBtn" aria-label="Inbox"><svg viewBox="0 0 24 24"><path d="M4 13l2.5-8h11L20 13v6H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg><span class="badge" id="badge" hidden></span></button>
   </header>
@@ -86,6 +87,21 @@
   <h3>Facts about you</h3><div id="facts"></div>
   <form class="addmem" id="addFact" autocomplete="off"><input placeholder="Add a fact, e.g. I start work at 9" aria-label="New fact"><button>Add</button></form>
   <button class="close" id="closeMemory">Close</button>
+</div></div>
+
+<div class="sheet-bg mono" id="journal"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="jT">
+  <h2 id="jT">Work journal</h2>
+  <div id="jNow"></div>
+  <h3>Past entries</h3>
+  <form class="jfind" id="jFind" autocomplete="off"><input type="search" id="jQ" placeholder="Search words" aria-label="Search words"><input type="date" id="jDay" aria-label="Date"><button>Search</button></form>
+  <div id="jList"></div>
+  <button class="close" id="closeJournal">Close</button>
+</div></div>
+
+<div class="sheet-bg mono" id="jEntry"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="jeT">
+  <h2 id="jeT">Journal entry</h2>
+  <div id="jeBody"></div>
+  <button class="close" id="closeEntry">Back</button>
 </div></div>
 
 <div class="pair" id="pair" hidden><form class="pairbox" id="pairForm">
