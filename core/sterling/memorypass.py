@@ -42,6 +42,13 @@ File only what George himself said about himself, in his own messages (lines sta
 Never infer, guess or embellish. Never file anything from Sterling's lines. Never file passwords, PINs,
 card or bank numbers, codes or keys. When in doubt, leave it out; empty lists are the normal answer.
 
+letdowns: times in the new conversation when Sterling let George down, so the cause can be fixed: it said it
+did something that hadn't happened (he says it isn't playing or working), did the wrong thing or misunderstood
+him, made him repeat or rephrase himself, or he is plainly frustrated with it. Sterling's lines show in [brackets]
+what its tools actually did. One entry each: request = what he wanted, in his words; what = what went wrong and
+the likely cause, in one sentence. Not when Sterling rightly said it can't do something, or when he simply
+changed his mind, and never from lines marked (private). Empty is normal.
+
 summary: only when there is a "Leaving the recent history" section: rewrite the running summary so it also
 covers those messages, in at most 200 words of plain prose (what was discussed, decided, asked for,
 promised). Otherwise return the current summary unchanged."""
@@ -57,16 +64,26 @@ SCHEMA = {
             "required": ["id", "text"], "additionalProperties": False}},
         "add_rules": {"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string"}},
                                                   "required": ["text"], "additionalProperties": False}},
+        "letdowns": {"type": "array", "items": {"type": "object", "properties": {
+            "request": {"type": "string"}, "what": {"type": "string"}},
+            "required": ["request", "what"], "additionalProperties": False}},
         "summary": {"type": "string"},
     },
-    "required": ["add_facts", "update_facts", "add_rules", "summary"],
+    "required": ["add_facts", "update_facts", "add_rules", "letdowns", "summary"],
     "additionalProperties": False,
 }
 
 
+def _did(m: dict) -> str:
+    """What Sterling's tools actually did on that turn, e.g. " [did: Playing X on Soundbar. | FAILED: ...]"."""
+    acts = [("" if a.get("ok", True) else "FAILED: ") + str(a.get("r", ""))[:160] for a in m.get("actions") or [] if a.get("r")]
+    return f" [did: {' | '.join(acts[:4])}]" if acts and m["role"] != "user" else ""
+
+
 def _lines(msgs: list[dict]) -> str:
     return "\n".join(f"[{dt.datetime.fromtimestamp(m['ts']).astimezone():%a %d %b %Y %H:%M}] "
-                     f"{'George' if m['role'] == 'user' else 'Sterling'}: {m['text'][:600]}" for m in msgs)
+                     f"{'(private) ' if m.get('private') else ''}{'George' if m['role'] == 'user' else 'Sterling'}: {m['text'][:600]}{_did(m)}"
+                     for m in msgs)
 
 
 def _norm(t: str) -> str:
@@ -169,4 +186,9 @@ class MemoryPass:
             self.mem.add_rule(text, source="background")
             known_r.add(_norm(text))
             n_r += 1
-        return {"facts": n_f, "rules": n_r, "summary": False}
+        n_l = 0
+        for x in (out.get("letdowns") or [])[:5]:
+            what = " ".join(str(x.get("what", "")).split())[:400]
+            if what and not looks_secret(what) and self.mem.add_failure("letdown", what, str(x.get("request", ""))[:300]):
+                n_l += 1
+        return {"facts": n_f, "rules": n_r, "summary": False, **({"letdowns": n_l} if n_l else {})}

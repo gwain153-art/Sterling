@@ -48,7 +48,7 @@ async def test_api_error_is_graceful():
 
 def test_tools_only_for_discovered_devices():
     MEM = ["remember", "update_memory", "forget", "recall", "journal"]
-    REM = ["add_reminder", "list_reminders", "cancel_reminder"]
+    REM = ["add_reminder", "list_reminders", "pending_request", "cancel_reminder"]
     assert [t["name"] for t in tools_for(room())] == REM + MEM + ["request_change", "upgrade_status", "remove_upgrade", "edit_upgrade"]
     assert [t["name"] for t in tools_for(room(POD()))][0] == "music"
     tools = {t["name"]: t for t in tools_for(room(LAMP(), RAD(), POD()))}
@@ -260,7 +260,7 @@ async def test_spotify_abilities_through_music_assistant():
     r = await a.music_search("arctic monkeys")
     assert r.ok and "Songs: Arctic Monkeys (song) by Demo Band (Demo Album)" in r.reply and "Playlists: Arctic Monkeys Mix (by Spotify)" in r.reply
     r = await a.music_library("playlist", search="gym")
-    assert r.ok and r.reply == "George's playlists matching 'gym' (1): Gym"
+    assert r.ok and r.reply == "George's playlists closest to 'gym', best first (exact names): Gym"
     r = await a.music_queue()
     assert "On Demo speaker: Lo-fi beats by Demo Band (Demo Album) (1:05 of 3:20)." in r.reply and "Next: Next One by Demo Band." in r.reply
     r = await a.play_music("Mr Brightside", "track", enqueue="next")

@@ -456,6 +456,17 @@ class HomeAssistant:
         if action in ("play", "pause", "stop") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"
 
+    async def player_state(self, entity: str) -> str:
+        """The speaker's real state from Home Assistant now ("playing", "paused", "idle", "buffering"...), not the
+        guess made when a command was sent. The tile is updated to match."""
+        st = await self._get(f"/api/states/{entity}")
+        state = str((st or {}).get("state") or "")
+        if d := self.room.find(entity, "media"):
+            d.playing, d.idle = state == "playing", state == "idle"
+            a = (st or {}).get("attributes") or {}
+            d.track = " - ".join(x for x in (a.get("media_title"), a.get("media_artist")) if x) or d.track
+        return state
+
     async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False,
                          enqueue: str = "replace") -> None:
         """Search and play through Music Assistant: "Arctic Monkeys", "Bohemian Rhapsody by Queen", a playlist...
@@ -539,6 +550,7 @@ class FakeHome:
         self.demo_forecast = [{"date": (tomorrow.date()).isoformat(), "condition": "rainy", "high": 9, "low": 4, "rain_mm": 3.2}]
         self.notifications: list[str] = []
         self.calls: list[tuple] = []
+        self.stalled: set[str] = set()   # speakers that accept play but stay silent (tests)
 
     async def refresh(self) -> Room:
         return self.room
@@ -611,6 +623,12 @@ class FakeHome:
             d.playing = action == "play"
         elif action == "next":
             d.track = "Next track"
+
+    async def player_state(self, entity: str) -> str:
+        if entity in self.stalled:   # tests: Music Assistant said yes, but nothing plays
+            self._dev(entity, "media").playing = False
+            return "paused"
+        return "playing" if self._dev(entity, "media").playing else "paused"
 
     async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False,
                          enqueue: str = "replace") -> None:

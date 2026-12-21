@@ -38,9 +38,19 @@ create table if not exists ideas(id integer primary key, batch real, title text,
 create table if not exists missed(id integer primary key, ts real, text text);
 create table if not exists chats(id integer primary key, title text default '', created real, updated real, private integer default 0);
 create table if not exists journal(id integer primary key, ts real, title text, notes text, transcript text);
+create table if not exists failures(id integer primary key, ts real, kind text, what text, request text default '');
+create table if not exists pending(id integer primary key, ts real, text text, done integer default 0);
 """
 JOURNAL_LIST = 200        # the most entries one list on a screen shows
 MISSED_KEEP = 20
+FAILURES_KEEP = 200
+FAILURE_REPEAT = 600      # the same failure again within this many seconds (from anywhere) is one, not two
+# What went wrong, for the upgrade ideas (each one is a cause worth fixing):
+#   failed      a tool or command Sterling ran failed
+#   unconfirmed Sterling did it, but checking afterwards showed it hadn't happened (e.g. music not playing)
+#   late        music George asked for failed after he'd had his reply
+#   letdown     the background pass saw George let down: wrong thing done, he had to repeat himself, frustrated
+FAILURE_KINDS = ("failed", "unconfirmed", "late", "letdown")
 DEFAULT_CHAT = 0          # the "Hey Sterling" chat: voice, the wall's quick box, and everything from before chats
 DEFAULT_TITLE = "Hey Sterling"
 TITLE_CHARS = 48
@@ -367,6 +377,34 @@ class Memory:
     def missed(self) -> list[dict]:
         rows = self._q("select id,ts,text from missed order by id desc").fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- what went wrong (Sterling's own record, so upgrade ideas go after real causes) ----------
+    def add_failure(self, kind: str, what: str, request: str = "") -> bool:
+        what, request = " ".join(str(what).split())[:400], " ".join(str(request or "").split())[:300]
+        if kind not in FAILURE_KINDS or not what:
+            return False
+        if self._q("select 1 from failures where what=? and ts>?", (what, time.time() - FAILURE_REPEAT)).fetchone():
+            return False
+        self._q("insert into failures(ts,kind,what,request) values(?,?,?,?)", (time.time(), kind, what, request))
+        self._q("delete from failures where id not in (select id from failures order by id desc limit ?)", (FAILURES_KEEP,))
+        return True
+
+    def failures(self, since: float = 0.0, limit: int = 30) -> list[dict]:
+        """Newest first."""
+        rows = self._q("select id,ts,kind,what,request from failures where ts>=? order by id desc limit ?",
+                       (since, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- things Sterling couldn't finish for George, to pick up again later ----------
+    def add_pending(self, text: str) -> int:
+        return self._q("insert into pending(ts,text) values(?,?)", (time.time(), " ".join(text.split())[:300])).lastrowid
+
+    def pending(self) -> list[dict]:
+        rows = self._q("select id,ts,text from pending where done=0 order by id").fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_pending(self, pid: int) -> bool:
+        return self._q("update pending set done=1 where id=? and done=0", (pid,)).rowcount > 0
 
     # ---------- API usage cap ----------
     @staticmethod

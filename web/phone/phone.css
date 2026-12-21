@@ -270,3 +270,6 @@ textarea.inp{min-height:44px;height:auto;max-height:30vh;box-sizing:border-box;f
 .tiles{grid-auto-rows:max-content;align-content:start;max-height:58vh}
 .app.home .orb{min-height:130px}
 .tile:has(.skip) strong{padding-right:84px}
+/* the orb fades up when the app opens, as on the wall */
+#orb{animation:orbIn 1.2s ease-out both}
+@keyframes orbIn{from{opacity:0;transform:scale(.96)}}

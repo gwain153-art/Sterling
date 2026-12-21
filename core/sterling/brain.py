@@ -168,7 +168,7 @@ def step_label(name: str, args: dict) -> str:
 STEPS = {"recall": "Searching memory and notes", "journal": "Reading your work journal", "calendar": "Checking the calendar", "calendar_find": "Checking the calendar",
          "calendar_add": "Adding to the calendar", "calendar_change": "Changing the calendar", "calendar_delete": "Deleting from the calendar",
          "email_search": "Searching email", "email_read": "Reading an email", "email_draft": "Writing a draft", "email_send": "Writing an email for your OK",
-         "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "add_reminder": "Saving a reminder",
+         "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
          "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
          "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library",
          "music_queue": "Checking what's playing", "music": "Controlling the music", "browser_open": "Opening a page", "browser_look": "Reading the page",
@@ -357,6 +357,10 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         able = [d for d in media if d.search]
         tools.append({"name": "play_music", "description": "Find and play music by name on a speaker, from George's Spotify: a song, "
                       "album, artist or playlist. Use it for any 'play X'; the music tool only resumes, pauses and skips. "
+                      "When he names one of his own playlists, pass his words as he said them: his playlists are matched "
+                      "first. Never swap in a different one ('favourite songs' is not Liked Songs); if unsure which he means, "
+                      "music_library with search lists his closest playlists. A reply that it's playing comes only after "
+                      "the speaker was checked, so if it says it isn't playing, tell him that. "
                       "Speakers that can: " + ", ".join(d.name for d in able) + ".",
                       "input_schema": {"type": "object", "properties": {
                           "query": {"type": "string", "description": "What to search for, e.g. 'Arctic Monkeys', 'Mr Brightside by The Killers', 'Discover Weekly', 'chill lo-fi'."},
@@ -428,6 +432,15 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "he may have noted down, such as when to cancel a trial. Read-only: you can't tick off, change or delete them, so say so if "
                       "asked. Only bring them up when he asks; to be reminded at a time, save one with add_reminder.",
                       "input_schema": {"type": "object", "properties": {}}})
+    tools.append({"name": "pending_request", "description": "Notes of things George asked for that you couldn't finish (music that "
+                  "wouldn't start, a service that was down, a job that needs something first), so you can pick them up later "
+                  "without him repeating himself. save: one line in your own words, when a request fails and can't be finished "
+                  "now. clear: once it's done or he no longer wants it. list: all open ones (they're also in the room state).",
+                  "input_schema": {"type": "object", "properties": {
+                      "action": {"type": "string", "enum": ["save", "list", "clear"]},
+                      "text": {"type": "string", "description": "save: what he wanted and what stopped it."},
+                      "which": {"type": "string", "description": "clear: its number, e.g. '3', or words from it."}},
+                      "required": ["action"]}})
     tools.append({"name": "cancel_reminder", "description": "Cancel one saved reminder, by its number from list_reminders or by its text.",
                   "input_schema": {"type": "object", "properties": {"reminder": {"type": "string", "description": "E.g. '2' or 'call mum'."}},
                                    "required": ["reminder"]}})
@@ -715,6 +728,8 @@ class Brain:
             return self.a.list_reminders()
         if name == "iphone_reminders":
             return await self.a.iphone_reminders()
+        if name == "pending_request":
+            return self.a.pending_request(args.get("action", "list"), args.get("text", ""), args.get("which", ""))
         if name == "cancel_reminder":
             return self.a.cancel_reminder(args.get("reminder", ""))
         if name == "calendar":

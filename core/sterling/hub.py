@@ -188,6 +188,7 @@ class Hub:
                           for r in self.mem.reminders()],
             "approvals": self.mem.approvals(),
             "missed": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.missed()],
+            "pending": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.pending()],
             "night": self.night(),
             "deep": self.actions.deep(),
             "away_light": self.actions.away_light(),
@@ -610,6 +611,9 @@ class Hub:
         for x in audience:
             await self._send(x, {"t": "route", "labels": result.route})
         self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions, chat=chat)
+        for a in result.actions or []:   # what failed is kept, so upgrade ideas go after the causes
+            if not a.get("ok", True) and a.get("r"):
+                self.mem.add_failure("failed", a["r"], "" if private else text)
         # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser. Typed chats are only read.
         out = {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "chat": chat, "typed": typed, "quick": turn is None}
         if turn is not None and turn.cut is not None:   # he added something part-way: only what's been said since goes below it
@@ -1048,6 +1052,7 @@ class Hub:
         out loud or typed on the wall, and a private phone chat stays off the wall."""
         kind, private, aloud = asker
         self.mem.log("sterling", "sterling", text, private, kind="notice")
+        self.mem.add_failure("late", text)
         msg = {"t": "proactive", "label": "Music", "text": text, "route": [HA], "speak": False}
         await self.to("phone", msg)
         if not private and (kind in ("wall", "voice") or not self.night()):

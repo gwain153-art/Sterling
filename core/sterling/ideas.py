@@ -23,6 +23,8 @@ COUNT = 3
 FRESH_FOR = 24 * 3600   # look again after a day
 STARTED = time.time()   # when this version of Sterling started
 RETRY_GAP = 3600        # after George has dealt with every idea, wait before suggesting more on its own
+FAILURE_GAP = 6 * 3600  # something went wrong since the last ideas: look again this soon, not after a day
+FAILURES_FOR = 14 * 24 * 3600   # what went wrong in this long counts
 MAX_TOKENS = 4000
 MIN_GOOD = 2            # fewer good ideas than this and the batch is thrown away
 
@@ -31,13 +33,22 @@ in Sterling's own code: a Python (FastAPI) core with Sterling's tools for Claude
 screen web pages.
 
 Suggest exactly {COUNT} ideas that would genuinely help George, based only on the facts you're given: what is
-connected, what Sterling can do now, what George has asked for (especially anything Sterling couldn't do) and
-the upgrades that already exist.
+connected, what Sterling can do now, what went wrong, what George has asked for and the upgrades that already exist.
 
-Each idea must be buildable as a code change alone. It must not need new hardware, new accounts or keys, new
-software packages, changes to settings, Docker or deploy files, or anything that sends, buys or posts outside
-the house. Never suggest controlling a device that isn't listed as connected. Don't repeat or overlap anything
-under "Already done, proposed or turned down". Prefer small, useful changes over big ones.
+Fixing what went wrong comes first. "What went wrong recently" is Sterling's own record: tools that failed,
+things it said it did that turned out not to have happened, music that failed after he'd had his reply, and times
+the conversation shows George was let down. Look for patterns (the same thing failing again and again) and go
+after the cause, not the symptom: if music keeps stalling, the fix is to detect and recover from the stall, not to
+word the apology better. When the cause is clear and the fix is sizeable (a new way of recovering, a rework of
+how something is done), suggest it anyway: a real fix beats a small patch. Say the cause in "why".
+Only when nothing has gone wrong, or what did is already being fixed, suggest new abilities.
+
+Each idea must be buildable as a change to Sterling's code (the core, its tools, its own settings, the phone and
+wall pages). The builder can't touch .env, data/, deploy/ or Docker files, install packages, or change Home
+Assistant's or Music Assistant's own configuration, so don't suggest fixes that need those; Sterling's code can
+still call their APIs, restart them through its host helper, and change its own settings. Nothing that needs new
+hardware, new accounts or keys, or that sends, buys or posts outside the house. Never suggest controlling a device
+that isn't listed as connected. Don't repeat or overlap anything under "Already done, proposed or turned down".
 Never suggest suggestion chips or buttons with ready-made phrases to tap (George took those out), fixed phrases, canned or hard-coded replies, keyword shortcuts or anything else that answers George
 without Claude thinking about it. That is deliberate: instant fixed commands are only for devices, and Claude
 handles every question and conversation. Good ideas give Claude a new ability (a tool), or improve the screens.
@@ -101,6 +112,8 @@ class Ideas:
             return True
         if now - last > FRESH_FOR:
             return True
+        if now - last > FAILURE_GAP and self.mem.failures(since=last, limit=1):
+            return True   # something went wrong since: worth thinking about sooner
         return not self.mem.ideas() and now - last > RETRY_GAP
 
     # ---------- facts ----------
@@ -128,7 +141,10 @@ class Ideas:
                     missed.append(f'{age}"{m["text"][:200]}" -> Sterling: "{nxt["text"][:160]}"')
         lines.append(f"\nThe current version of Sterling went live {ago(now - STARTED)}. Anything marked 'older version'"
                      " happened before that and may already be fixed.")
-        lines.append("\nThings Sterling couldn't do for George recently:")
+        lines.append("\nWhat went wrong recently (Sterling's own record, newest first; fix the causes of these first):")
+        lines += [f"- [{ago(now - f['ts'])}, {f['kind']}] {f['what']}" + (f' (he asked: "{f["request"][:160]}")' if f["request"] else "")
+                  for f in self.mem.failures(since=now - FAILURES_FOR, limit=30)] or ["- nothing recorded"]
+        lines.append("\nThings Sterling told George it couldn't do recently:")
         lines += [f"- {x}" for x in missed[-15:]] or ["- none"]
         lines.append("\nGeorge's recent messages to Sterling (newest last):")
         lines += [f"- {x}" for x in asked[-40:]] or ["- none yet"]

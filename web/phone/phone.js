@@ -231,6 +231,9 @@ function renderInbox() {
   const up = state.upgrades || [];
   $("upWrap").hidden = !up.length;
   patch($("upgrades"), up.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? ` · ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join(""));
+  const pend = state.pending || [];  // things Sterling couldn't finish yet; it offers to pick them up again
+  $("pendWrap").hidden = !pend.length;
+  patch($("pending"), pend.map((m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`).join(""));
   const miss = state.missed || [];  // newest first, at most 20, kept on the box only
   $("missWrap").hidden = !miss.length;
   patch($("missed"), miss.map((m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`).join(""));

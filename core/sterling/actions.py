@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import logging
 import re
+from difflib import SequenceMatcher
 import time
 from dataclasses import dataclass, field
 
@@ -41,6 +42,8 @@ AUTO_MUSIC = (3, 600)   # watch_music restarts a stopped speaker at most this ma
 MA_RESTART_GAP = 150    # music failing restarts Music Assistant at most once in this many seconds
 MA_RECONNECT = (60, 3)  # after that restart, wait up to this many seconds for it to answer, checking this often
 RESTARTED = "(still failing after restarting Music Assistant)"
+CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
+PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
@@ -267,6 +270,25 @@ def fail(text: str, route=None) -> Result:
     return Result(text, route or [], ok=False)
 
 
+def name_score(want: str, name: str) -> float:
+    """How alike two playlist names are, 0-1: spelling, case, punctuation and emoji don't matter, and a name
+    that contains every word George said scores high ("pilates mix" / "Pink Pilates Princess Mix")."""
+    w, n = _norm_name(want), _norm_name(name)
+    if not w or not n:
+        return 0.0
+    if w == n:
+        return 1.0
+    ratio = SequenceMatcher(None, w, n).ratio()
+    ws, ns = set(w.split()), set(n.split())
+    near = sum(1 for x in ws if x in ns or any(SequenceMatcher(None, x, y).ratio() >= 0.8 for y in ns))
+    return max(ratio, 0.9 * near / len(ws) if near == len(ws) else 0.6 * near / len(ws))
+
+
+def _ago(seconds: float) -> str:
+    m = max(0, int(seconds // 60))
+    return "just now" if m < 1 else f"{m} min ago" if m < 60 else f"{m // 60} h ago" if m < 48 * 60 else f"{m // 1440} days ago"
+
+
 def _norm_name(name: str) -> str:
     """For comparing playlist names: lower case, letters and digits only, British and American spellings alike."""
     t = re.sub(r"[^a-z0-9]+", " ", name.lower())
@@ -484,6 +506,11 @@ class Actions:
 
         async def go() -> Result:
             r = await self._do([self._command(d, action) for d in devs], route, replies[action], music=True)
+            if r.ok and action == "play":
+                for d in devs:
+                    if not await self._confirm_playing(d):
+                        r = self._unconfirmed(d, "", "play")
+                        break
             if r.ok:
                 for d in devs:
                     self.last_music[d.id] = (action, time.time())
@@ -576,6 +603,8 @@ class Actions:
         r = await self._do([self._play(d, media_id, kind, radio, restart=True)], [HA, d.name], msg, music=True)
         if not r.ok and radio and not self._spotify_stuck():   # the radio failed: the music alone
             r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
+        if r.ok and not await self._confirm_playing(d):
+            r = self._unconfirmed(d, name, query)
         if r.ok:
             self.last_music[d.id] = ("play", time.time())
 
@@ -584,6 +613,36 @@ class Actions:
                 await self._keep_playing(d, "add", try_radio=not radio)
             self._follow = asyncio.create_task(follow())
         return r
+
+    async def _confirm_playing(self, d) -> bool:
+        """Is the speaker really playing? Music Assistant can accept a request and then sit silent (on 19 December
+        Sterling said "playing" twice while nothing played). Check for a few seconds; if it's still not playing,
+        press play once (it sometimes loads paused) and check again. If Home Assistant can't be asked, say yes:
+        Sterling can't see a failure, and a command that went through is the best evidence it has."""
+        wait, every = CONFIRM_WAIT
+        steps = max(1, int(wait // every))
+        for attempt in (1, 2):
+            for i in range(steps + 1):
+                try:
+                    if await self.home.player_state(d.id) == "playing":
+                        return True
+                except HomeError:
+                    return True
+                if i < steps:
+                    await self._sleep(every)
+            if attempt == 1:
+                try:
+                    await self.home.music(d.id, "play")
+                except HomeError:
+                    return False
+        return False
+
+    def _unconfirmed(self, d, name: str, request: str) -> Result:
+        """Music Assistant said yes, but the speaker isn't playing: say so, and note it as something to fix."""
+        what = f"{name} was accepted for {d.name}" if name else f"Play was accepted by {d.name}"
+        text = f"{what}, but it isn't playing. Spotify seems to have stalled."
+        self.mem.add_failure("unconfirmed", text, "" if self.asker[1] else request)
+        return fail(text, [HA, d.name])
 
     def _spotify_stuck(self) -> bool:
         return time.time() < self._busy_until
@@ -733,7 +792,13 @@ class Actions:
         if exact:   # "X." before "X", if he has both
             return next((x for x in exact if x["name"].strip() == query.strip()), exact[0])
         part = [x for x in items if re.search(rf"\b{re.escape(want)}\b", _norm_name(x["name"]))]
-        return part[0] if len(part) == 1 else None
+        if len(part) == 1:
+            return part[0]
+        # A small slip ("pink pilates princes mix"): the clearly closest of his own playlists, if it's close enough.
+        ranked = sorted(((name_score(want, x["name"]), x) for x in (part or items)), key=lambda p: -p[0])
+        if ranked and ranked[0][0] >= PLAYLIST_CLOSE and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.1):
+            return ranked[0][1]
+        return None
 
     # ---------- Spotify through Music Assistant: search, library, queue, like, volume, seek ----------
     def _music_player(self, target: str | None, need: str = "search"):
@@ -779,6 +844,9 @@ class Actions:
         if err:
             return err
         kind = media_type if media_type in ("playlist", "album", "artist", "track", "radio") else "playlist"
+        search = " ".join(str(search or "").split())[:100]
+        if kind == "playlist" and search and not favorites:
+            return await self._playlists_like(d, search)
         res, err = await self._ask(self.home.music_library(d.ma_entry, kind, search, favorites), [HA, "Spotify"])
         if err:
             return err
@@ -786,6 +854,20 @@ class Actions:
         what = {"playlist": "playlists", "album": "albums", "artist": "artists", "track": "songs", "radio": "radio stations"}[kind]
         head = f"George's {'favourite ' if favorites else ''}{what}" + (f" matching '{search}'" if search else "")
         return Result(f"{head} ({len(items)}{'+' if len(items) >= 25 else ''}): " + ("; ".join(items) if items else "none."), [HA, "Spotify"])
+
+    async def _playlists_like(self, d, search: str) -> Result:
+        """His playlists closest to `search`, best first, with their exact names for play_music."""
+        res, err = await self._ask(self.home.music_library(d.ma_entry, "playlist", limit=500), [HA, "Spotify"])
+        if err:
+            return err
+        items = [x for x in (res or {}).get("items") or [] if x.get("name")]
+        ranked = sorted(((name_score(search, x["name"]), x) for x in items), key=lambda p: -p[0])
+        close = [x for score, x in ranked if score >= 0.5][:5]
+        if not close:
+            return Result(f"None of George's {len(items)} playlists is close to '{search}'. It may not be one of his: "
+                          "music_search finds it on Spotify.", [HA, "Spotify"])
+        return Result(f"George's playlists closest to '{search}', best first (exact names): "
+                      + "; ".join(_item(x) for x in close), [HA, "Spotify"])
 
     async def music_queue(self, target: str | None = None) -> Result:
         """What's playing, how far in, what's next, and the shuffle/repeat state."""
@@ -1837,6 +1919,30 @@ class Actions:
         rems = self.mem.reminders()
         if rems:
             parts.append("Reminders: " + "; ".join(x["text"] + (f" ({fmt_time(x['due'])})" if x["due"] else "") for x in rems[:8]))
+        if pend := self.mem.pending():
+            now = time.time()
+            parts.append("Unfinished for George (things you couldn't finish when he asked; offer to try again only when it's "
+                         "relevant, and clear one with pending_request once it's done or he drops it): "
+                         + "; ".join(f"#{x['id']} {x['text']} ({_ago(now - x['ts'])})" for x in pend[:8]))
         if self.upgrades is not None:
             parts.append(self.upgrades.summary_for_claude())
         return "\n".join(parts)
+
+    def pending_request(self, action: str, text: str = "", which: str = "") -> Result:
+        """Notes of what George asked for that couldn't be finished, so it can be picked up later unasked."""
+        if action == "save":
+            text = " ".join(str(text).split())
+            if len(text) < 4:
+                return fail("Say in a line what couldn't be finished.")
+            pid = self.mem.add_pending(text)
+            return Result(f"Noted as unfinished (#{pid}): {text}", ["Memory"], changed=True)
+        items = self.mem.pending()
+        if action == "clear":
+            m = re.search(r"\d+", str(which))
+            hit = [x for x in items if m and x["id"] == int(m.group())] or \
+                  [x for x in items if which and str(which).lower() in x["text"].lower()]
+            if len(hit) != 1:
+                return fail("Which one? Unfinished: " + ("; ".join(f"#{x['id']} {x['text']}" for x in items) or "none."))
+            self.mem.clear_pending(hit[0]["id"])
+            return Result(f"Cleared: {hit[0]['text']}", ["Memory"], changed=True)
+        return Result("Unfinished: " + ("; ".join(f"#{x['id']} {x['text']} ({_ago(time.time() - x['ts'])})" for x in items) or "nothing."), ["Memory"])
