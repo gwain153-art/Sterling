@@ -60,6 +60,11 @@ def overlaps(bs):
     return False
 
 
+def settle(page):
+    """Waits for tiles and panels to finish gliding in, so they're measured where they end up."""
+    page.evaluate("Promise.all(document.getAnimations().filter(a => /^(tileIn|hudIn|orbIn)$/.test(a.animationName)).map(a => a.finished))")
+
+
 def check_phone(page, names, absent, label):
     expect(page.locator("#tiles .tile")).to_have_count(len(names) + (0 if label == "nothing" else 1), timeout=8000)  # + calendar
     tiles = page.locator("#tiles .tile small").all_inner_texts()
@@ -68,6 +73,7 @@ def check_phone(page, names, absent, label):
     check("Not set up" not in body, f"phone [{label}]: no 'Not set up' text")
     for a in absent:
         check(a not in body, f"phone [{label}]: '{a}' appears nowhere on the page")
+    settle(page)
     bs = boxes(page, "#tiles .tile")
     check(not overlaps(bs), f"phone [{label}]: tiles don't overlap")
     if bs:
@@ -88,6 +94,7 @@ def check_wall(page, names, absent, label):
     check("Not set up" not in body, f"wall [{label}]: no 'Not set up' text")
     for a in absent:
         check(a not in body, f"wall [{label}]: '{a}' appears nowhere on the wall")
+    settle(page)
     bs = boxes(page, "#devs .tile, .col.left > *:not([hidden]), #orb")
     check(not overlaps(boxes(page, "#devs .tile")), f"wall [{label}]: device tiles don't overlap")
     inside = all(b[0] >= 0 and b[1] >= 0 and b[0] + b[2] <= 1600 and b[1] + b[3] <= 900 for b in bs)

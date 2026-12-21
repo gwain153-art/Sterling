@@ -1032,15 +1032,20 @@ class Hub:
         g = self.actions.gmail
         google = g is not None and g.connected
         if google or self.home.room.calendar:
-            try:
-                if google:  # straight from Google, so Sterling's own edits show at once
+            evs = None
+            if google:  # straight from Google, so Sterling's own edits show at once
+                try:
                     now = dt.datetime.now().astimezone()
                     evs = await g.events(now.isoformat(), (now + dt.timedelta(days=3)).isoformat(), limit=AGENDA_ITEMS)
-                else:
+                except Exception as e:
+                    log.warning("calendar panel: %s", e)
+            if evs is None and self.home.room.calendar:  # Google not set up or failing (its sign-in lapses): Home Assistant's copy
+                try:
                     evs = await self.home.events(3)
+                except Exception as e:
+                    log.warning("calendar panel: %s", e)
+            if evs is not None:
                 agenda = [{"summary": e["summary"], "start": e["start"], "all_day": e["all_day"]} for e in evs[:AGENDA_ITEMS]]
-            except Exception as e:
-                log.warning("calendar panel: %s", e)
         if g is not None and g.connected:
             try:
                 mail = [mail_item(m) for m in await g.search("in:inbox category:primary", MAIL_ITEMS)]

@@ -426,3 +426,20 @@ async def test_without_google_the_calendar_goes_through_home_assistant():
     assert r.ok and hub.home.calls[-1][:2] == ("add_event", "Gym")
     r = await hub.actions.cal_change("u1", title="x")
     assert not r.ok and "Google is connected" in r.reply
+
+
+@pytest.mark.asyncio
+async def test_wall_agenda_falls_back_to_home_assistant_when_google_fails(tmp_path):
+    # Google's sign-in lapses every 7 days while the app is in Testing; the wall said "Nothing in the next 3 days"
+    # after a restart while the phone, reading Home Assistant, showed the day's events.
+    hub, google = cal_hub(tmp_path)
+    async def lapsed(*a, **k):
+        raise RuntimeError("Google has ended Gmail's sign-in")
+    hub.actions.gmail.events = lapsed
+    hub.home.room.calendar = True
+    async def ha_events(days=1, start=None):
+        return [{"summary": "Work", "start": "2026-12-21T07:30:00+00:00", "end": "", "all_day": False}]
+    hub.home.events = ha_events
+    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    await hub.refresh_feeds()
+    assert wall.ws.of("state")[-1]["agenda"][0]["summary"] == "Work"

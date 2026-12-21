@@ -246,3 +246,30 @@ textarea.inp{min-height:44px;height:auto;max-height:30vh;box-sizing:border-box;f
 .item.chat .acts{margin:6px 14px 12px}
 .item.chat input{width:calc(100% - 28px);margin:12px 14px 0;height:44px;background:rgba(111,227,255,.04);color:var(--ink);border:1px solid var(--ice2);padding:0 12px;font:inherit;font-size:15px}
 .item.chat .ask-del{display:block;margin:12px 14px 0;color:var(--ink);font-size:14px}
+
+/* ---------- polish (overhaul, Dec 2026) ---------- */
+/* Tiles read top-down: label, value, detail, with the meter or slider at the foot; no value pushed to the bottom. */
+.tile{justify-content:flex-start}
+.tile .meter,.tile .vrow{margin-top:auto}
+.tile em{font:400 12px/1.3 var(--text);letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* A tile glides in the first time it appears (tiles are updated in place after that, so this plays once). */
+.tile{animation:tileIn .45s cubic-bezier(.2,.7,.2,1) both}
+.tile:nth-child(2){animation-delay:.05s}.tile:nth-child(3){animation-delay:.1s}.tile:nth-child(4){animation-delay:.15s}.tile:nth-child(n+5){animation-delay:.2s}
+@keyframes tileIn{from{opacity:0;transform:translateY(8px)}}
+.tile strong{transition:color .3s}
+/* pairing: the same bracketed HUD panel as everything else */
+.pair{background:radial-gradient(ellipse 80% 45% at 50% 40%,rgba(40,120,150,.16),transparent 70%),#000}
+.pairbox{position:relative;padding:28px 22px 24px;border:1px solid var(--line);background:linear-gradient(180deg,rgba(111,227,255,.06),rgba(111,227,255,.015))}
+.pairbox::before,.pairbox::after{content:"";position:absolute;width:12px;height:12px;border:0 solid var(--ice)}
+.pairbox::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
+.pairbox::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
+.pairbox input{outline:none;caret-color:var(--ice)}
+.pairbox input:focus{box-shadow:0 0 16px rgba(111,227,255,.2)}
+.pairbox .go{width:100%;height:52px;margin-top:14px;font:500 14px var(--mono);letter-spacing:.3em;text-transform:uppercase;color:#00141a;background:var(--ice);box-shadow:0 0 18px rgba(111,227,255,.35)}
+.pairbox .go:active{filter:brightness(1.25)}
+/* A tile's parts never shrink: with several tiles the grid used to squeeze the Soundbar's song title to nothing,
+   and the skip button then sat on top of the + button. The tile area scrolls instead (max-height on .tiles). */
+.tile>*{flex-shrink:0}
+.tiles{grid-auto-rows:max-content;align-content:start;max-height:58vh}
+.app.home .orb{min-height:130px}
+.tile:has(.skip) strong{padding-right:84px}

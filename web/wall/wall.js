@@ -211,7 +211,8 @@ function mailWhen(iso) {
 }
 function renderMail(m) {
   $("w-mail").hidden = m.status === "not set up" && !m.items.length;
-  patch($("mail"), m.status === "needs connecting" ? `<div class="none">Gmail needs connecting: localhost:8000/gmail/connect</div>`
+  $("w-mail").classList.toggle("full", m.status !== "needs connecting" && m.items.length > 0);
+  patch($("mail"), m.status === "needs connecting" ? `<div class="warn">Google sign-in has lapsed.<br>Reconnect on this screen: <b>localhost:8000/gmail/connect</b></div>`
     : m.items.length ? m.items.map((x) => `<div class="ml${x.unread ? " unread" : ""}"><b><span class="who">${esc(x.from)}</span><i>${esc(mailWhen(x.when))}</i></b><span class="subj">${esc(x.subject)}</span></div>`).join("")
     : `<div class="none">Inbox clear</div>`);
 }
