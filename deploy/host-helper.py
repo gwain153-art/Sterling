@@ -192,7 +192,7 @@ def upgrading() -> bool:
 
 
 def op_status(_: dict) -> dict:
-    rows = {}
+    rows, names = {}, {}
     r = compose("ps", "--all", "--format", "json")
     for line in r.stdout.splitlines():
         try:
@@ -200,13 +200,24 @@ def op_status(_: dict) -> dict:
         except ValueError:
             continue
         rows[d.get("Service")] = d.get("Status", "unknown")
+        names[d.get("Service")] = d.get("Name")
     services = {n: rows.get(c, "not created") for n, c in CONTAINERS.items()}
     if "tailscale" in rows:
         services["remote access (tailscale)"] = rows["tailscale"]
+    # How many times Docker has restarted each one since it was created: "Up 34 seconds" looks healthy even in a
+    # crash loop (Tailscale restarted 5,700 times over six days in Dec 2026 and nothing said so).
+    restarts = {}
+    label = {**{c: n for n, c in CONTAINERS.items()}, "tailscale": "remote access (tailscale)"}
+    if names:
+        q = run(["docker", "inspect", "--format", "{{.Name}} {{.RestartCount}}", *[n for n in names.values() if n]])
+        by_name = dict(line.lstrip("/").split(" ", 1) for line in q.stdout.splitlines() if " " in line)
+        for svc, n in names.items():
+            if svc in label and by_name.get(n, "").isdigit():
+                restarts[label[svc]] = int(by_name[n])
     services["upgrader"] = run(["systemctl", "--user", "is-active", "sterling-upgrader"]).stdout.strip() or "unknown"
     env, st = read_env(), os.statvfs(REPO)
     mem = dict(re.findall(r"(\w+):\s+(\d+) kB", Path("/proc/meminfo").read_text()))
-    return {"ok": True, "services": services,
+    return {"ok": True, "services": services, "restarts": restarts,
             "settings": {k: {"value": env.get(k, ""), "what": s[0], "allowed": s[1]} for k, s in SETTINGS.items()},
             "machine": {"disk_free_gb": round(st.f_bavail * st.f_frsize / 1e9),
                         "memory_free_gb": round(int(mem.get("MemAvailable", 0)) / 1e6, 1),

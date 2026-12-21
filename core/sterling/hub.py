@@ -37,6 +37,8 @@ from .upgrades import FINISHED, Upgrades
 log = logging.getLogger("sterling.hub")
 FEEDS_EVERY = 120           # seconds between refreshes of the calendar, mail and weather panels
 AGENDA_ITEMS, MAIL_ITEMS = 4, 4
+HEALTH_EVERY = 600      # seconds between looks at the services (check_health)
+HEALTH_RESTARTS = 3     # restarts between two looks that count as a crash loop
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
 WAKE_WINDOW = 600           # the wake-up light still comes on this long after the alarm time (e.g. after a restart)
 AWAY_AFTER = 600            # George has to be out this long without a break before the lights dim (GPS drifts),
@@ -118,6 +120,9 @@ class Hub:
         self._away: dict | None = None   # George is out and the lights aren't dealt with yet (see check_away)
         self._out_since: float | None = None   # when his phone first said he was out, for dimming the wall screen
         self.screen_away = False        # the wall screen is dimmed because he's out (see check_screen)
+        self._health_at = 0.0           # when check_health last asked the host helper
+        self._restarts_seen: dict[str, int] = {}   # each service's restart count at that look
+        self._unhealthy: set[str] = set()          # services already reported, until they're healthy again
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.journal = Journal(memory, self.brain, settings)
@@ -780,6 +785,8 @@ class Hub:
         if await self.check_upgrades():
             changed = True
 
+        await self.check_health()
+
         if await self.check_wake():
             changed = True
 
@@ -891,6 +898,35 @@ class Hub:
         await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze."})
         self._background(self.actions.ramp_alarm())
         return True
+
+    async def check_health(self, now: float | None = None) -> None:
+        """Every HEALTH_EVERY seconds, asks the host helper how Sterling's services are. A service that has
+        restarted HEALTH_RESTARTS or more times since the last look is crash-looping; one that isn't up has stopped.
+        Either gets one phone notification, and one more only after it has been healthy again. Silent without the
+        helper. (Tailscale restarted about 5,700 times over six days in Dec 2026 and nothing said so.)"""
+        now = time.time() if now is None else now
+        if now - self._health_at < HEALTH_EVERY or not self.actions.host.available:
+            return
+        self._health_at = now
+        r = await self.actions.host.ask("status")
+        if not r.get("ok"):
+            return
+        restarts, services = r.get("restarts") or {}, r.get("services") or {}
+        bad = {}
+        for name, status in services.items():
+            st = str(status).lower()
+            before, count = self._restarts_seen.get(name), restarts.get(name)
+            if count is not None and before is not None and count - before >= HEALTH_RESTARTS:
+                bad[name] = f"{name} keeps restarting ({count - before} times in the last {round(HEALTH_EVERY / 60)} minutes)"
+            elif st != "not created" and not st.startswith(("up", "active", "running")):
+                bad[name] = f"{name} isn't running ({status})"
+            if count is not None:
+                self._restarts_seen[name] = count
+        for name, text in bad.items():
+            if name not in self._unhealthy:
+                log.warning("health: %s", text)
+                await self._notify(f"{text}. Ask me to restart it, or check it on the mini PC.")
+        self._unhealthy = set(bad)
 
     def check_screen(self, now: float | None = None) -> bool:
         """The wall screen goes dark once George's phone has said he's away for AWAY_AFTER, and back to normal when

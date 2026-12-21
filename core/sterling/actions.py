@@ -1700,7 +1700,8 @@ class Actions:
             return fail(f"I couldn't check: {r.get('error', 'no reason given')}.")
         m = r["machine"]
         return Result("\n".join(
-            ["Services:"] + [f"- {k}: {v}" for k, v in r["services"].items()]
+            ["Services:"] + [f"- {k}: {v}" + (f" (restarted {r['restarts'][k]} times since it was set up)" if r.get("restarts", {}).get(k) else "")
+                             for k, v in r["services"].items()]
             + [f"Mini PC: {m['disk_free_gb']} GB disk free, {m['memory_free_gb']} GB memory free, load {m['load']}, up {m['up_hours']} hours.",
                f"Claude this month: {self.mem.tokens_this_month():,} of {self.s.monthly_token_cap:,} tokens, about ${self.mem.usd_this_month():.2f}.",
                f"Deep Think: {'on' if self.deep() else 'off'}. Browser window: {'open' if r.get('browser') else 'closed'}.",

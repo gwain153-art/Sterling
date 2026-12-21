@@ -513,3 +513,31 @@ def test_music_failures_dont_blame_home_assistant():
     assert "limiting requests" in music_failure("media_player.media_play: ReadTimeout")
     assert "Spotify is busy or still reconnecting" in music_failure("music_assistant.play_media -> 500 Internal")
     assert "Home Assistant" not in music_failure("ReadTimeout") + music_failure("-> 500") + music_failure("down")
+
+
+@pytest.mark.asyncio
+async def test_a_crash_looping_or_stopped_service_is_reported_once():
+    # Tailscale restarted about 5,700 times over six days and its status always read "Up 34 seconds".
+    hub = make()
+    told = []
+    async def notify(text): told.append(text)
+    hub._notify = notify
+    answers = iter([
+        {"ok": True, "services": {"voice": "Up 2 days", "remote access (tailscale)": "Up 10 seconds"}, "restarts": {"voice": 0, "remote access (tailscale)": 100}},
+        {"ok": True, "services": {"voice": "Up 2 days", "remote access (tailscale)": "Up 5 seconds"}, "restarts": {"voice": 0, "remote access (tailscale)": 110}},
+        {"ok": True, "services": {"voice": "Exited (1) 1 minute ago", "remote access (tailscale)": "Up 3 seconds"}, "restarts": {"voice": 0, "remote access (tailscale)": 121}},
+        {"ok": True, "services": {"voice": "Up 1 minute", "remote access (tailscale)": "Up 9 minutes"}, "restarts": {"voice": 0, "remote access (tailscale)": 121}},
+    ])
+    class Host:
+        available = True
+        async def ask(self, op, **a): return next(answers)
+    hub.actions.host = Host()
+    for t in (1000, 1300):           # the second is too soon after the first: no look at all
+        await hub.check_health(now=t)
+    assert told == []                # the first look only learns the counts
+    await hub.check_health(now=1700)
+    assert len(told) == 1 and "tailscale) keeps restarting (10 times" in told[0]
+    await hub.check_health(now=2400)   # still looping: not told again; the voice service has stopped: told
+    assert len(told) == 2 and "voice isn't running (Exited (1)" in told[1]
+    await hub.check_health(now=3100)   # both healthy again
+    assert len(told) == 2 and hub._unhealthy == set()
