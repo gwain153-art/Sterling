@@ -229,3 +229,35 @@ export function roll(el, live, ms) {
   };
   el._roll = requestAnimationFrame(step);
 }
+
+// ---------- updating the screen in place ----------
+// Every state push used to throw a list away and build it again (innerHTML). That lost a slider mid-drag, stopped
+// meters gliding to their new value and flickered. patch() takes the same HTML but changes only what differs, so
+// the elements on screen stay the same ones: a meter's width transitions, a slider keeps its drag.
+// Children are matched by position; ones with a different tag or data-id/data-key are replaced, not reused.
+// A volume row ([data-which]) is left alone once it exists: renderVolume owns its value and drag state.
+const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute("data-id") ?? n.getAttribute("data-key") : null);
+function morphAttrs(from, to) {
+  for (const a of [...from.attributes]) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
+  for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+}
+function morphChildren(from, to) {
+  const a = [...from.childNodes], b = [...to.childNodes];
+  b.forEach((y, i) => {
+    const x = a[i];
+    if (!x) return from.appendChild(y);
+    if (x.nodeType !== y.nodeType || x.nodeName !== y.nodeName || keyOf(x) !== keyOf(y)) return from.replaceChild(y, x);
+    if (x.nodeType !== 1) { if (x.nodeValue !== y.nodeValue) x.nodeValue = y.nodeValue; return; }
+    if (x.hasAttribute("data-which")) return;
+    if (x.isEqualNode(y)) return;
+    morphAttrs(x, y);
+    morphChildren(x, y);
+  });
+  for (let i = a.length - 1; i >= b.length; i--) a[i].remove();
+}
+/** Makes box's contents match html, touching only what changed. */
+export function patch(box, html) {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  morphChildren(box, t.content);
+}

@@ -5,7 +5,7 @@ import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
 import {chatLog, sendOnEnter} from "/s/shared/chatlog.js";
 import {plain} from "/s/shared/md.js";
-import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -198,9 +198,9 @@ function evWhen(e) {
 }
 function renderAgenda(on, items) {
   $("w-cal").hidden = !on;
-  $("agenda").innerHTML = items.length
+  patch($("agenda"), items.length
     ? items.map((e, i) => `<div class="ev${i ? "" : " first"}"><small>${esc(evWhen(e))}</small><b>${esc(e.summary || "Busy")}</b></div>`).join("")
-    : `<div class="none">Nothing in the next 3 days</div>`;
+    : `<div class="none">Nothing in the next 3 days</div>`);
 }
 function mailWhen(iso) {
   if (!iso) return "";
@@ -211,9 +211,9 @@ function mailWhen(iso) {
 }
 function renderMail(m) {
   $("w-mail").hidden = m.status === "not set up" && !m.items.length;
-  $("mail").innerHTML = m.status === "needs connecting" ? `<div class="none">Gmail needs connecting: localhost:8000/gmail/connect</div>`
+  patch($("mail"), m.status === "needs connecting" ? `<div class="none">Gmail needs connecting: localhost:8000/gmail/connect</div>`
     : m.items.length ? m.items.map((x) => `<div class="ml${x.unread ? " unread" : ""}"><b><span class="who">${esc(x.from)}</span><i>${esc(mailWhen(x.when))}</i></b><span class="subj">${esc(x.subject)}</span></div>`).join("")
-    : `<div class="none">Inbox clear</div>`;
+    : `<div class="none">Inbox clear</div>`);
 }
 
 // Weather: what it's like now, then a row per day (Home Assistant's forecast, the same as the weather_forecast tool).
@@ -221,8 +221,8 @@ function renderWeather(now, days) {
   $("w-wx").hidden = !now && !days.length;
   $("wxNow").hidden = !now;
   $("wxNow").textContent = now.charAt(0).toUpperCase() + now.slice(1);  // "Cloudy, 8°C", already tidied by Sterling
-  $("fc").innerHTML = days.map((d) => `<div class="fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
-    + `<em>${esc(wxRain(d))}</em><i>${esc(wxTemps(d))}</i></div>`).join("");
+  patch($("fc"), days.map((d) => `<div class="fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
+    + `<em>${esc(wxRain(d))}</em><i>${esc(wxTemps(d))}</i></div>`).join(""));
 }
 
 // ---------- live data ----------
@@ -231,16 +231,15 @@ function renderWeather(now, days) {
 let last = null, loadedVersion = null, reloading = false, liveReply = "";
 function renderDevices(s) {
   const r = s.room, box = $("devs");
-  if (midDrag(box)) return;
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
   box.className = `devs n${Math.min(r.devices.length, 9)}`;
-  box.innerHTML = r.devices.map((d) => {
+  patch(box, r.devices.map((d) => {
     const music = isMusic(s, d), sub = devSub(d), lvl = music ? null : devLevel(d), sw = devColour(d);
     const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
     return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div>`
       + `<div class="row1"><div class="v">${esc(devText(d))}</div>${music ? SKIP : ""}${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
       + `${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${music ? MUSIC_ROW : meter}</button>`;
-  }).join("");
+  }).join(""));
 }
 
 function render(s) {
@@ -255,15 +254,15 @@ function render(s) {
   renderAgenda(s.calendar_on ?? r.calendar, s.agenda || []);
   renderMail(s.mail || {status: "not set up", items: []});
   $("w-rem").hidden = !s.reminders.length;  // no empty panel
-  $("rems").innerHTML = s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join("");
+  patch($("rems"), s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join(""));
   // Upgrades: only while one is going, or finished in the last 12 hours; at most two.
   const recent = Date.now() / 1000 - 12 * 3600;
   const ups = (s.upgrades || []).filter((u) => BUSY.has(u.status) || (u.updated || 0) > recent).slice(0, 2);
   $("w-up").hidden = !ups.length;
-  $("ups").innerHTML = ups.map((u) => {
+  patch($("ups"), ups.map((u) => {
     const cls = BUSY.has(u.status) ? "busy" : BAD.has(u.status) ? "bad" : u.status === "done" ? "done" : "";
     return `<div class="up ${cls}"><b>${esc(u.title)}</b><small><i>${esc(UP_STATUS[u.status] || u.status)}</i>${u.when ? ` · ${esc(u.when)}` : ""}</small></div>`;
-  }).join("");
+  }).join(""));
   approvals = s.approvals;
   renderApprovals();
   $("appr").hidden = !s.approvals.length;
@@ -478,7 +477,8 @@ addEventListener("keydown", (e) => {
   }
 });
 addEventListener("mousemove", () => { showPointer(); wake(); active(); });
-addEventListener("mousedown", () => { showPointer(); wake(); active(); });
+// pointerdown, not mousedown: the sliders cancel the mouse events, which left a press on one at night unwoken
+addEventListener("pointerdown", () => { showPointer(); wake(); active(); });
 addEventListener("wheel", wake, {passive: true});
 addEventListener("touchstart", wake, {passive: true});
 

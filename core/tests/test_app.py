@@ -55,12 +55,13 @@ def test_music_slider_is_in_the_soundbar_tile_on_wall_and_phone():
     assert 'send({t: "device", id: t.dataset.id, action: n.dataset.nudge})' in fmt     # the tile's own volume_up/down
     assert "holds[which]" in fmt and "row.dataset.held" not in fmt   # the value just set survives a redraw
     assert 'which !== "music"' in fmt                                # shows even before the speaker reports a volume
+    assert 'hasAttribute("data-which")) return' in fmt               # patch() leaves a volume row to renderVolume
     for page, js, box in (("/wall", "/s/wall/wall.js", "devs"), ("/phone", "/s/phone/phone.js", "tiles")):
         html, src = c.get(page).text, c.get(js).text
         assert 'data-which="music"' not in html and 'data-which="voice"' in html   # voice stays in its panel
         assert "MUSIC_ROW" in src and "isMusic(s, d)" in src and "SKIP" in src     # slider and skip, in the same tile
         assert f'bindVolume($("{box}")' in src and "renderVolume(" in src
-        assert "if (midDrag(" in src                                   # a redraw never pulls the slider from under a finger
+        assert "patch(box," in src and "box.innerHTML" not in src      # tiles change in place: a slider is never pulled from under a finger
         assert 'e.target.closest(".vrow")) return' in src              # dragging doesn't also play/pause the tile
     for css in ("/s/wall/wall.css", "/s/phone/phone.css"):
         s = c.get(css).text

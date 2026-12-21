@@ -3,7 +3,7 @@ import {mountOrb} from "/s/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
 import {chatLog, sendOnEnter} from "/s/shared/chatlog.js";
 import {plain} from "/s/shared/md.js";
-import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -164,7 +164,6 @@ const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 // The Soundbar's tile spans the row, with the music slider in place of its meter; the tiles wait while it's being dragged.
 function renderTiles(s) {
   const r = s.room;
-  if (midDrag($("tiles"))) return;
   const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d),
     lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
   if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
@@ -178,9 +177,9 @@ function renderTiles(s) {
   box.hidden = !tiles.length;
   box.className = `tiles n${Math.min(tiles.length, 9)}`;
   const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
-  box.innerHTML = tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${t.music ? " music" : t.wide ? " wide" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
+  patch(box, tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${t.music ? " music" : t.wide ? " wide" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
     + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw};color:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
-    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.music ? MUSIC_ROW + SKIP : ""}</button>`).join("");
+    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.music ? MUSIC_ROW + SKIP : ""}</button>`).join(""));
   renderVolume(box, s);
 }
 
@@ -193,8 +192,8 @@ function renderWeather(s) {
   const days = s.forecast || [];
   $("wxNow").innerHTML = `<b>${esc(s.room.weather ? cap(s.room.weather) : "No weather from Home Assistant")}</b>`;
   $("fcWrap").hidden = !days.length;
-  $("fc").innerHTML = days.map((d) => `<div class="item fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
-    + `<span>${esc([wxTemps(d), wxRain(d)].filter(Boolean).join(" · "))}</span></div>`).join("");
+  patch($("fc"), days.map((d) => `<div class="item fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
+    + `<span>${esc([wxTemps(d), wxRain(d)].filter(Boolean).join(" · "))}</span></div>`).join(""));
 }
 $("closeWeather").onclick = () => $("weather").classList.remove("open");
 $("weather").addEventListener("click", (e) => { if (e.target.id === "weather") $("weather").classList.remove("open"); });
@@ -226,18 +225,18 @@ function renderInbox() {
   const ap = state.approvals, rem = state.reminders;
   $("badge").hidden = !ap.length;
   $("badge").textContent = ap.length;
-  $("approvals").innerHTML = ap.length ? ap.map((a) => `<div class="item"><b>${esc(a.title)}</b><span class="detail">${esc(a.detail)}</span>
+  patch($("approvals"), ap.length ? ap.map((a) => `<div class="item"><b>${esc(a.title)}</b><span class="detail">${esc(a.detail)}</span>
     <div class="acts"><button data-a="${a.id}" data-ok="0">Reject</button><button class="yes" data-a="${a.id}" data-ok="1">Approve</button></div></div>`).join("")
-    : `<div class="none">Nothing waiting.</div>`;
+    : `<div class="none">Nothing waiting.</div>`);
   const up = state.upgrades || [];
   $("upWrap").hidden = !up.length;
-  $("upgrades").innerHTML = up.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? ` · ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join("");
+  patch($("upgrades"), up.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? ` · ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join(""));
   const miss = state.missed || [];  // newest first, at most 20, kept on the box only
   $("missWrap").hidden = !miss.length;
-  $("missed").innerHTML = miss.map((m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`).join("");
+  patch($("missed"), miss.map((m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`).join(""));
   renderIdeas();
-  $("reminders").innerHTML = rem.length ? rem.map((x) => `<div class="item row"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("")
-    : `<div class="none">No reminders.</div>`;
+  patch($("reminders"), rem.length ? rem.map((x) => `<div class="item row"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("")
+    : `<div class="none">No reminders.</div>`);
   const o = state.night_override;
   const choice = o === true ? "on" : o === false ? "off" : "auto";
   document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
@@ -255,10 +254,10 @@ function renderIdeas() {
   $("ideaWrap").hidden = !state.ideas_on;
   $("moreIdeas").disabled = busy;
   $("moreIdeas").textContent = busy ? "Thinking…" : "New ideas";
-  $("ideas").innerHTML = ideas.length ? ideas.map((i) => `<div class="item idea"><b>${esc(i.title)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ""}
+  patch($("ideas"), ideas.length ? ideas.map((i) => `<div class="item idea"><b>${esc(i.title)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ""}
     <details><summary>Details</summary><p class="sum">${esc(i.details)}</p></details>
     <div class="acts"><button data-idea="${i.id}" data-do="dismiss">Not now</button><button class="yes" data-idea="${i.id}" data-do="propose">Ask for this</button></div></div>`).join("")
-    : `<div class="none">${busy ? "Thinking up ideas…" : "No ideas right now."}</div>`;
+    : `<div class="none">${busy ? "Thinking up ideas…" : "No ideas right now."}</div>`);
 }
 $("moreIdeas").onclick = () => { link.send({t: "ideas"}); };
 

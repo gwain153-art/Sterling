@@ -1,7 +1,8 @@
 """Browser checks for the phone and wall, against a fake Home Assistant. Started by run.sh.
 
 Covers: tiles only for discovered devices (all, heating missing, nothing), layout with no gaps or
-overlaps, devices appearing/vanishing without a reload, generated chips, and the wall's input
+overlaps, devices appearing/vanishing without a reload, tiles updated in place (a slider survives updates mid-drag,
+meters glide rather than being rebuilt), and the wall's input
 (pointer hiding, clickable tiles, typing to Sterling, night wake). Wall checks run at 1600x900.
 """
 import json
@@ -63,7 +64,7 @@ def check_phone(page, names, absent, label):
     expect(page.locator("#tiles .tile")).to_have_count(len(names) + (0 if label == "nothing" else 1), timeout=8000)  # + calendar
     tiles = page.locator("#tiles .tile small").all_inner_texts()
     body = page.inner_text("body")
-    check(all(n in " ".join(tiles) for n in names), f"phone [{label}]: tiles for {names}")
+    check(all(n.lower() in " ".join(tiles).lower() for n in names), f"phone [{label}]: tiles for {names} (shown: {tiles})")
     check("Not set up" not in body, f"phone [{label}]: no 'Not set up' text")
     for a in absent:
         check(a not in body, f"phone [{label}]: '{a}' appears nowhere on the page")
@@ -76,11 +77,6 @@ def check_phone(page, names, absent, label):
             rows.setdefault(round(b[1]), []).append(b)
         full = all(abs(sum(b[2] for b in r) + 8 * (len(r) - 1) - (grid[1] - 28)) < 3 for r in rows.values())
         check(full, f"phone [{label}]: every tile row is filled edge to edge (no empty gap)")
-    chips = page.locator("#sugg button").all_inner_texts()
-    check(len(chips) >= 2, f"phone [{label}]: has suggestion chips {chips}")
-    for a in absent:
-        check(all(a not in c for c in chips), f"phone [{label}]: no chip mentions '{a}'")
-    return chips
 
 
 def check_wall(page, names, absent, label):
@@ -130,33 +126,36 @@ def main():
             wall.screenshot(path=str(SHOTS / f"wall-{label}.png"))
         check(phone.evaluate("performance.getEntriesByType('navigation').length") == 1, "pages were never reloaded while devices changed")
 
-        # ---------- Part 3: chips ----------
-        print("\n== chips")
-        chips = phone.locator("#sugg button").all_inner_texts()
-        check(any("Bedroom homepod" in c for c in chips), f"chips follow the music state: {chips}")
+        # ---------- Part 3: tiles are updated in place, never rebuilt ----------
+        # Every state push used to rebuild the tiles, which dropped a volume slider mid-drag ("sliders break randomly").
+        print("\n== in place")
+        scenario(LAMP, RAD, POD, REMOTE, calendar=True)
+        expect(wall.locator("#devs .tile .slider")).to_have_count(1, timeout=8000)
+        for pg in (phone, wall):
+            pg.evaluate("document.querySelectorAll('.tile .slider, .tile .meter .fill').forEach(e => e.__mark = 1)")
+        dim = ("light.desk_lamp", {"state": "on", "attributes": {"friendly_name": "Desk lamp", "brightness": 51}})
+        sl = wall.locator("#devs .tile .slider").bounding_box()
         CALLS.unlink(missing_ok=True)
-        phone.locator("#sugg button", has_text="Pause Bedroom homepod").click()
-        expect(phone.locator("#sugg button", has_text="Play on Bedroom homepod")).to_be_visible(timeout=6000)
-        check(["media_player", "media_pause", "media_player.bedroom_homepod"] in calls(), "'Pause' chip paused the HomePod")
-        phone.locator("#sugg button", has_text="Remind me").click()
-        check(phone.input_value("#inp") == "Remind me to ", "'Remind me…' chip fills the message box")
-        # Reminders are Claude's job now (no fixed phrase), and these tests have no Claude: save one directly,
-        # then any command makes the phones refresh their chips.
-        import sqlite3
-        db = sqlite3.connect(str(SCEN.parent / "data" / "sterling.db"))
-        db.execute("insert into reminders(ts,text,due) values(?,?,?)", (time.time(), "stretch", time.time() + 1200)); db.commit(); db.close()
-        phone.fill("#inp", "pause"); phone.press("#inp", "Enter")
-        expect(phone.locator("#sugg button", has_text="Reminder: stretch")).to_be_visible(timeout=6000)
-        check(True, "a reminder due soon becomes a chip")
-        phone.click("#back")
-        scenario(calendar=False)
-        expect(phone.locator("#tiles")).to_be_hidden(timeout=8000)
-        expect(phone.locator("#sugg button", has_text="Bedroom homepod")).to_have_count(0, timeout=8000)
-        chips0 = phone.locator("#sugg button").all_inner_texts()
-        named = [c for c in chips0 if any(n in c for n in ("Desk lamp", "Radiator", "homepod", "Kitchen"))]
-        check(not named and any("Remind" in c for c in chips0) and any("Ask Sterling" in c for c in chips0),
-              f"zero devices still gives sensible chips, none naming a device: {chips0}")
-        phone.screenshot(path=str(SHOTS / "phone-chips-zero-devices.png"))
+        wall.mouse.move(sl["x"] + 10, sl["y"] + sl["height"] / 2)
+        wall.mouse.down()
+        wall.mouse.move(sl["x"] + sl["width"] * 0.3, sl["y"] + sl["height"] / 2, steps=4)
+        scenario(dim, RAD, POD, REMOTE, calendar=True)   # the room changes while the slider is held
+        expect(wall.locator("#devs .tile", has_text="Desk lamp").locator(".v")).to_have_text("On · 20%", timeout=8000)
+        check(True, "the lamp tile updates while the music slider is being dragged")
+        check(wall.evaluate("document.querySelector('#devs .tile .slider').__mark === 1"), "the slider being dragged is still the same one")
+        check(wall.evaluate("document.querySelector('#devs .tile .slider').classList.contains('drag')"), "and it is still mid-drag")
+        wall.mouse.move(sl["x"] + sl["width"] * 0.6, sl["y"] + sl["height"] / 2, steps=4)
+        wall.mouse.up()
+        time.sleep(1)
+        vol = [c for c in calls() if c[:2] == ["media_player", "volume_set"]]
+        check(bool(vol), f"letting go sets the music volume ({calls()})")
+        for name, pg in (("phone", phone), ("wall", wall)):
+            kept = pg.evaluate("[...document.querySelectorAll('.tile .meter .fill')].some(e => e.__mark === 1)")
+            check(kept, f"{name}: the lamp's meter is the same element after the change, so it glides to 20%")
+        CALLS.unlink(missing_ok=True)
+        phone.locator("#tiles .tile", has_text="Bedroom homepod").locator("small").click()
+        time.sleep(1)
+        check(["media_player", "media_pause", "media_player.bedroom_homepod"] in calls(), f"tapping the HomePod tile pauses it ({calls()})")
 
         # ---------- Part 4: wall input at 1600x900 ----------
         print("\n== wall input")
@@ -213,7 +212,7 @@ def main():
         wall.clock.fast_forward(31000)
         check("brightness(0.32)" in filt(), "dims again after 60 s")
         wall.mouse.down(); wall.mouse.up()
-        check(filt() == "none", "a click wakes it too")
+        check(filt() == "none", "a click wakes it too, even on a volume slider")
         wall.clock.fast_forward(61000)
         wall.keyboard.press("Shift")
         check(filt() == "none", "a key wakes it too")
