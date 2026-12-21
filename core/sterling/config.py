@@ -35,6 +35,8 @@ class Settings:
     anthropic_key: str
     model: str
     effort: str
+    voice_effort: str
+    deep_effort: str
     background_model: str
     web_search: bool
     proactive: bool
@@ -80,6 +82,10 @@ def load_settings() -> Settings:
         model=os.getenv("STERLING_MODEL", "claude-sonnet-5-5"),
         # How hard Sterling thinks before answering in chat: low, medium or high.
         effort=os.getenv("STERLING_EFFORT", "medium").strip() or "medium",
+        # Spoken replies are short and waited for in silence: think less, answer sooner (about 1 s sooner to the
+        # first word, measured on the Q558). Deep Think is pressed to get the best answer: think more.
+        voice_effort=os.getenv("STERLING_VOICE_EFFORT", "low").strip() or "low",
+        deep_effort=os.getenv("STERLING_DEEP_EFFORT", "high").strip() or "high",
         # The model for background work (filing facts, summaries, heads-ups). Empty: the same as STERLING_MODEL.
         background_model=os.getenv("STERLING_BACKGROUND_MODEL", "").strip() or os.getenv("STERLING_MODEL", "claude-sonnet-5-5"),
         web_search=os.getenv("WEB_SEARCH", "on").strip().lower() not in ("off", "0", "no", "false"),

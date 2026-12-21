@@ -880,7 +880,7 @@ class Brain:
                 turn.check()
                 if said and on_text:
                     await on_text(gap)
-                final = await self._call(system, tools, messages, on_text, started, model, on_step)
+                final = await self._call(system, tools, messages, on_text, started, model, on_step, self.effort_for(device, model))
                 costs.charge(self.mem, model, final.usage)
                 words = strip_records(" ".join(b.text for b in final.content if b.type == "text"))
                 if words:
@@ -944,11 +944,17 @@ class Brain:
                 return Result(gap.join(said) + " (I lost the connection to Claude there.)", route, changed, actions=acts)
             return Result("I couldn't reach Claude just now.", route, changed, kind="chat" if acts else "error", actions=acts)
 
-    async def _call(self, system, tools, messages, on_text, started, model, on_step=None):
+    def effort_for(self, device: str, model: str) -> str:
+        """How hard to think: hardest with Deep Think on, least for a spoken reply, the usual effort otherwise."""
+        if model == self.s.deep_model and model != self.s.model:
+            return self.s.deep_effort
+        return self.s.voice_effort if device == "voice" else self.s.effort
+
+    async def _call(self, system, tools, messages, on_text, started, model, on_step=None, effort=None):
         """One streamed request. Thinking is adaptive (it thinks when the question needs it)."""
         async with self.client.beta.messages.stream(
                 model=model, max_tokens=MAX_TOKENS, system=system, tools=tools, messages=messages,
-                thinking={"type": "adaptive"}, output_config={"effort": self.s.effort},
+                thinking={"type": "adaptive"}, output_config={"effort": effort or self.s.effort},
                 betas=[FALLBACK_BETA], fallbacks="default") as stream:
             async for ev in stream:
                 if ev.type == "text" and ev.text:

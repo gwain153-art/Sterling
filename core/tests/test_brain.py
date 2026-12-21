@@ -493,3 +493,19 @@ async def test_a_speaker_that_keeps_stalling_is_only_restarted_a_few_times():
     await a.watch_music()
     spk.playing, spk.idle = False, True
     assert await a.watch_music()
+
+
+@pytest.mark.asyncio
+async def test_spoken_replies_think_less_and_deep_think_thinks_more():
+    # Measured on the Q558: low effort reaches the first spoken word about a second sooner than medium.
+    s = settings(anthropic_key="x"); mem = Memory(":memory:")
+    fake = FakeClaude([resp("end_turn", Block(type="text", text="Ok.")) for _ in range(3)])
+    b = Brain(Actions(FakeHome(s), mem, s), mem, s, client=fake)
+    for device in ("voice", "phone"):
+        mem.log(device, "user", "hello")
+        await b.respond("hello", device=device)
+    b.a.deep = lambda: True
+    mem.log("wall", "user", "hello")
+    await b.respond("hello", device="wall")
+    assert [c["output_config"]["effort"] for c in fake.calls] == ["low", "medium", "high"]
+    assert [c["model"] for c in fake.calls] == [s.model, s.model, s.deep_model]
