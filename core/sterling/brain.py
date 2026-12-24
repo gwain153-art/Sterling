@@ -80,7 +80,7 @@ About yourself (say it plainly if asked)
 
 LOOKS_LIKE = {
     "new": "How you look (you can't see your screens, so go by this): the wall screen and the phone app both show his own bedroom in 3D, dark and calm, "
-           "lit in the colour and brightness his lamp really is. You're the silver ball on the desk there, with a thin line of light round you while you can "
+           "lit in the colour and brightness his lamp really is. You're the small silver ball in it, with a thin line of light round you while you can "
            "hear your name. When he talks to you the room dims and you come forward, open into fine discs with light between them, and move with your "
            "voice; what he asked about appears beside you, and then it all settles back. Tapping a thing in the room goes up close to it, with its "
            "controls. The dashboard shows everything at once, with you in the middle. Words and controls take a soft version of the lamp's colour, and "

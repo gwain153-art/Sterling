@@ -503,7 +503,7 @@ class Hub:
         elif kind == "away_light" and c.kind == "phone":   # the phone's "Lights off when I'm out" setting
             self.actions.set_away_light(msg.get("on") is True)
             await self.push_state()
-        elif kind == "bed_light" and c.kind in ("wall", "phone"):    # the "Lights off at bedtime" setting
+        elif kind == "bed_light" and c.kind == "phone":    # the phone's "Lights off at bedtime" setting
             self.actions.set_bed_light(msg.get("on") is True)
             await self.push_state()
         elif kind == "active" and c.kind == "wall":  # someone touched the wall

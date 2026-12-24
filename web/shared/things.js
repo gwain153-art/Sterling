@@ -106,7 +106,8 @@ const PANEL = {
       + `<div class="alarms" data-key="alarms">${s.alarms.length ? s.alarms.map((a) => `<div class="alarm" data-id="${a.id}"><b>${a.time}</b><span>${esc(a.days || dayOf(a.next))}${a.snooze ? ", snoozed" : ""}</span><button class="btn round" data-do="cancel" aria-label="Cancel the ${a.time} alarm">${ICON.close}</button></div>`).join("") : '<p class="quiet">No alarms set</p>'}</div>`
       + `<form class="new" data-key="new"><h3>New alarm</h3>${x.phone ? '<input type="time" name="time" value="07:00" required aria-label="Time">'
         : `<div class="when"><button type="button" class="nudge" data-step="-5" aria-label="Earlier">−</button><input name="time" value="07:00" inputmode="numeric" autocomplete="off" required aria-label="Time"><button type="button" class="nudge" data-step="5" aria-label="Later">+</button></div>`}<div class="seg" role="group" data-key="days" aria-label="Which days">${pick("once", "Once")}${pick("week", "Weekdays")}${pick("every", "Every day")}</div><button class="btn go">Set alarm</button></form>`
-      + ("sleep" in (s.room.phone || {}) && s.room.devices.some((d) => d.kind === "light") ? flip("bed_light", "Lights off at bedtime", s.bed_light, "When Sleep Focus comes on at night") : "");
+      + ("sleep" in (s.room.phone || {}) && s.room.devices.some((d) => d.kind === "light") ? (x.phone ? flip("bed_light", "Lights off at bedtime", s.bed_light, "When Sleep Focus comes on at night")
+        : `<p class="quiet" data-key="lights">Lights off at bedtime: ${s.bed_light ? "on" : "off"}. Change it on your phone.</p>`) : "");
   },
   window(_, s) {
     const now = s.room.weather || "", days = s.forecast || [];
