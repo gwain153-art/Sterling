@@ -822,6 +822,138 @@ async def test_the_sweep(tmp_path, monkeypatch):
         assert kept in mine
 
 
+# ---------- private mode: the switch on his phone, for when someone else is there ----------
+class Letters(Mailbox):
+    async def search(self, query, limit=10):
+        return [{**m, "from": f"{WORD} Ltd <x@example.com>"} for m in await super().search(query, limit)]
+
+    async def events(self, *a, **kw):
+        return self.diary
+
+
+@pytest.mark.asyncio
+async def test_private_mode_leaves_nothing_about_him_on_the_wall(tmp_path):
+    """The sweep again, but this time the word goes into ordinary things, which the wall may normally show. It does, until
+    he flicks the switch: from then on it's nowhere in anything the wall is sent. Asked out loud, Sterling still answers."""
+    hub = make(tmp_path)
+    phone, wall, voice = await join(hub)
+    hub.actions.gmail = Letters()
+    soon = (dt.datetime.now() + dt.timedelta(minutes=10)).astimezone()
+    hub.home.demo_events = hub.actions.gmail.diary = [{"id": "e1", "summary": f"Lunch with {WORD}", "start": soon.isoformat(), "end": "", "all_day": False}]
+    room = hub.home.room
+    room.next_event, room.next_event_when, room.next_alarm, room.presence = f"Lunch with {WORD}", soon.isoformat(), soon.isoformat(), "home"
+    room.phone = {"battery": 50, "charging": False, "focus": WORD, "sleep": False}
+    await say(hub, phone, f"a few things about {WORD}", ("add_reminder", {"text": f"Ring {WORD}", "when": "in 2 minutes"}),
+              ("request_change", {"title": f"A {WORD} button", "details": f"Add a {WORD} button."}),
+              ("request_change", {"title": f"Another {WORD} button", "details": f"Add another {WORD} button."}),
+              ("pending_request", {"action": "save", "text": f"Book {WORD}: the site was down"}))
+    await hub.approve(phone, hub.mem.approvals()[0]["id"], True)
+    hub.mem.add_missed(f"put {WORD} on")
+    cid = hub.mem.add_chat(); hub.mem.rename_chat(cid, f"About {WORD}"); hub.mem.log("phone", "user", f"hello {WORD}", chat=cid)
+    entry = hub.mem.add_journal("Tuesday", f"Met {WORD}.", "")
+    await hub.handle(phone, {"t": "journal", "op": "start"}); await hub.handle(phone, {"t": "journal", "op": "add", "text": f"Then {WORD} came."})
+    hub.actions.set_alarm("07:00")
+    lamp = room.of("light")[0]
+    lamp.on, hub.actions.away_note = False, lambda: {"text": f"Off: he's at {WORD}", "ids": [lamp.id]}
+    await hub.refresh_feeds(); await hub.push_state(); await hub.push_chats()
+    await hub.handle(wall, {"t": "chat", "op": "open", "id": cid})
+    st = wall.ws.of("state")[-1]
+    assert WORD in st["room"]["devices"][0]["note"]
+    for k in ("room", "agenda", "reminders", "approvals", "missed", "pending", "upgrades", "mail", "journal"):
+        assert WORD in json.dumps(st[k]), k                 # it's all there to begin with, or this would prove nothing
+    assert WORD in json.dumps(wall.ws.of("chats")[-1]) and WORD in json.dumps(wall.ws.of("history")[-1])
+
+    n, spoken = len(wall.ws.sent), len(voice.ws.sent)
+    await hub.handle(phone, {"t": "private", "on": True})
+    since = lambda *kinds: [m for m in wall.ws.sent[n:] if not kinds or m["t"] in kinds]
+    st = since("state")[-1]
+    assert st["private"] is True and st["alarms"] is None and st["room"]["phone"] == {} and st["room"]["presence"] == st["room"]["next_alarm"] == ""
+    assert st["room"]["devices"] and st["forecast"] == hub.home.demo_forecast      # the room, its controls and the weather stay
+    assert since("history")[-1]["messages"] == [] and since("chats")[-1]["chats"] == []         # and what was open there has gone
+
+    # the day goes on
+    hub.mem._q("update reminders set due=?", (time.time() - 1,))
+    j = hub.upgrades.jobs()[0]
+    j.update(status="done", summary=f"The {WORD} button is up."); up.write_json(hub.upgrades.dir / f"{j['id']}.json", j)
+    await hub.tick(); await settle(hub); await hub.refresh_feeds()
+    hub.brain.client.script = [js(briefing=f"Good morning. Lunch with {WORD} soon.", later=[])]
+    await hub.proactive._brief("opened the phone app"); await settle(hub)
+    ask = ("calendar", {"days": 2}), ("list_reminders", {}), ("weather_forecast", {})
+    heard = await say(hub, voice, f"what's on, and what about {WORD}", *ask, reply=f"Lunch with {WORD}, sir.")
+    await say(hub, wall, f"and tomorrow, with {WORD}", *ask, reply=f"Nothing with {WORD}.")
+    before = len(wall.ws.sent)
+    await say(hub, phone, f"thanks for the {WORD}", *ask, reply=f"{WORD} it is.")
+    assert {m["t"] for m in wall.ws.sent[before:]} <= {"state", "chats"}               # it isn't even told he's asking his phone something
+    for m in ({"t": "chat", "op": "open", "id": cid}, {"t": "chat", "op": "rename", "id": cid, "title": "Mine"}, {"t": "journal", "op": "list"},
+              {"t": "journal", "op": "open", "id": entry}, {"t": "journal", "op": "discard"}, {"t": "approve", "id": hub.mem.approvals()[0]["id"], "ok": True}):
+        await hub.handle(wall, m)
+    late = Client(FakeWS(), "wall"); await hub.join(late)                             # the wall's page is opened again
+    for m in since() + late.ws.sent:
+        assert WORD not in json.dumps(m, default=str), m["t"]
+    assert len(hub.mem.approvals()) == 1 and hub.journal.active and f"About {WORD}" in json.dumps(hub.chats_state(phone))
+    assert [m["card"]["kind"] for m in since("shown") if m["card"]] == ["weather", "weather"]     # beside an answer: only what isn't about him
+
+    # asked out loud it answers out loud, and what it says unasked goes to his phone
+    said = voice.ws.sent[spoken:]
+    assert WORD in heard and f"Lunch with {WORD}, sir." in json.dumps(said) and {"t": "speak", "text": f"Nothing with {WORD}."} in said
+    assert "Good morning" not in json.dumps(said) and not [m for m in said if m["t"] in ("reminder", "proactive")]
+    assert f"Good morning. Lunch with {WORD} soon." in json.dumps(phone.ws.of("proactive")) and any("Good morning" in x for x in hub.home.notifications)
+    assert WORD in json.dumps(phone.ws.of("state")[-1]["agenda"]) and phone.ws.of("reminder") and phone.ws.of("upgrade")
+
+    # and when they've gone, it all comes back
+    await hub.handle(phone, {"t": "private", "on": False})
+    st = wall.ws.of("state")[-1]
+    assert st["private"] is False and all(WORD in json.dumps(st[k]) for k in ("agenda", "approvals", "missed", "pending", "mail", "journal")) and st["alarms"]
+    assert WORD in json.dumps(wall.ws.of("chats")[-1])
+
+
+@pytest.mark.asyncio
+async def test_only_his_phone_switches_private_mode_and_it_lasts(tmp_path):
+    hub = make(tmp_path)
+    phone, wall, voice = await join(hub)
+    for c in (wall, voice):
+        await hub.handle(c, {"t": "private", "on": True})
+    assert not hub.private_on
+    await hub.handle(phone, {"t": "private", "on": True})
+    for c in (wall, voice):
+        await hub.handle(c, {"t": "private", "on": False})
+    assert hub.private_on and Hub(hub.s, FakeHome(hub.s), hub.mem).private_on          # Sterling restarting mustn't turn it off
+    assert "Private mode is on" in json.dumps([m async for m in refused(hub, wall)])
+
+
+async def refused(hub, c):
+    await hub.handle(c, {"t": "chat", "op": "new"})
+    for m in c.ws.of("toast"):
+        yield m
+
+
+@pytest.mark.asyncio
+async def test_in_private_mode_an_alarm_can_still_be_stopped_at_the_wall(tmp_path):
+    hub = make(tmp_path)
+    phone, wall, voice = await join(hub)
+    await hub.handle(phone, {"t": "private", "on": True})
+    hub.actions.set_alarm("07:00")
+    hub.actions._sleep = lambda s: asyncio.sleep(0)
+    await hub.check_alarms(dt.datetime.fromisoformat(hub.actions.alarm_list()[0]["next"]))
+    await hub.push_state()
+    assert wall.ws.of("reminder")[-1]["ring"] is True and wall.ws.of("state")[-1]["ringing"] is True
+    await hub.handle(wall, {"t": "alarm", "op": "stop"})
+    assert wall.ws.of("state")[-1]["ringing"] is False
+
+
+@pytest.mark.asyncio
+async def test_with_no_voice_service_the_wall_can_say_it_without_showing_it(tmp_path):
+    hub = make(tmp_path)
+    phone, wall = await join(hub, "phone", "wall")
+    await hub.handle(phone, {"t": "private", "on": True})
+    await say(hub, wall, f"what about the {WORD}", reply=f"The {WORD} is fine.")
+    q, a = wall.ws.of("msg")[-2:]
+    assert q["text"] == "" and q["unseen"] and a["unseen"] and a["speak"] and a["text"] == f"The {WORD} is fine."   # the browser says it aloud
+    assert not wall.ws.of("delta")
+    await hub.handle(wall, {"t": "device", "id": "light.gone", "action": "toggle"})
+    assert "isn't connected" in wall.ws.of("msg")[-1]["text"]                          # why a button didn't work isn't about him
+
+
 # ---------- what was there before the marks ----------
 def test_first_start_marks_what_is_already_there(tmp_path, caplog):
     db = tmp_path / "s.db"

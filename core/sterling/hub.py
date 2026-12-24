@@ -264,6 +264,8 @@ class Hub:
         if self.private_on and not his:
             room["next_event"] = room["next_event_when"] = room["next_alarm"] = room["presence"] = ""
             room["phone"] = {}
+            for d in room["devices"]:
+                d["note"] = ""             # why a light is off: he went out, or to bed
             state |= {"reminders": [], "approvals": [], "missed": [], "pending": [], "upgrades": [], "agenda": [], "calendar_on": False,
                       "mail": {"status": "not set up", "items": []}, "alarms": None, "journal": {"on": False, "lines": []}}
         return state

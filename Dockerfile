@@ -22,6 +22,9 @@ RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY core/pytest.ini pytest.ini
 COPY core/tests tests
 COPY deploy /app/deploy
+COPY room /app/room
+COPY docs /app/docs
+COPY .gitignore /app/.gitignore
 ENV DATA_DIR=/tmp/sterling-test-data
 CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
 
