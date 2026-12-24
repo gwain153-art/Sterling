@@ -2,18 +2,18 @@
 // for its own questions. Which view it's in is decided in one place (shared/views.js), whether by a tap, a key or his
 // voice; this file puts that on the screen. Dashboard: dash.js. Approvals, chats and journal: sheets.js.
 import {applyLook, LOOK} from "/s/shared/look.js";
-import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {devColour, patch, readMs, roll} from "/s/shared/fmt.js";
+import {connect, reloadWhenUp} from "/s/shared/link.js";
+import {patch, readMs, roll} from "/s/shared/fmt.js";
 import {plain} from "/s/shared/md.js";
 import {midDrag} from "/s/shared/slider.js";
-import {roomLight} from "/s/shared/accent.js";
 import {CALM, DASH, makeViews} from "/s/shared/views.js";
-import {follow, lightUp, makeScene} from "/s/shared/scene.js";
+import {follow, makeLamp, makeScene} from "/s/shared/scene.js";
+import {makeSpots} from "/s/shared/spots.js";
 import {makeTalk} from "/s/shared/talk.js";
-import {nowLines} from "/s/shared/now.js";
+import {linesHtml, nowLines, startClock} from "/s/shared/now.js";
 import {cardHtml} from "/s/shared/cards.js";
-import {bindPanel, ICON, panelHtml, placeName, showPanelValues, thingsOf} from "/s/shared/things.js";
-import {bindDash, hidePhone, phoneCard, placePhone, renderDash, startClock} from "./dash.js";
+import {bindPanel, ICON, panelHtml, placesOf, showPanelValues, thingsOf} from "/s/shared/things.js";
+import {bindDash, hidePhone, phoneCard, placePhone, renderDash} from "./dash.js";
 import {makeSheets} from "./sheets.js";
 
 const $ = (id) => document.getElementById(id);
@@ -22,35 +22,22 @@ const POINTER_IDLE_MS = 3000, ASK_IDLE_MS = 20000, WAKE_MS = 60000, WAKE_GRACE_M
 
 applyLook();
 let last = null, loadedVersion = null, reloading = false;      // the latest from the core
-let things = [], placed = [], rects = new Map();               // what's really here, which have a place in the room, and where on the screen
-let trying = null;                                             // a light being dragged: {was, until}
+let things = [];                                               // what's really here
+let k = 1;                                                     // how much the 1600x900 page is scaled to fit the window
 
 const link = connect("wall", {onStatus(st) { $("conn").hidden = st === "online"; if (st === "online") sayWhere(); }});
 const send = (m) => link.send(m);
 
 // ---------- the 3D room and what can be tapped in it ----------
-const scene = makeScene($("scene"), {device: "wall", onPlaces(list) { rects = new Map(list.map((p) => [p.id, p])); moveSpots(); }, onThings(ids) { placed = ids; drawSpots(); }});
+const spots = makeSpots($("spots"), {least: () => [60 * k, 56 * k], inside: ["window", "bed"], go: goTo});
+const scene = makeScene($("scene"), {device: "wall", onPlaces: (list) => spots.at(list), onThings: (ids) => spots.placed(ids)});
+const lamp = makeLamp(scene);
 const views = makeViews({onChange: arrange});
 const talk = makeTalk({views, scene, draw: drawTalk, thing: (labels) => things.find((t) => t.device && labels.includes(t.device.name))?.id});
 const sheets = makeSheets({send, onChange: () => stir()});
 
-let k = 1;                                                     // how much the 1600x900 page is scaled to fit the window
-const spotStyle = (id) => {                                    // a real button over the thing, never too small to press
-  const r = rects.get(id);
-  if (!r) return "display:none";
-  const w = Math.max(r.w, 60 * k), h = Math.max(r.h, 56 * k);
-  return `left:${Math.round(r.x + (r.w - w) / 2)}px;top:${Math.round(r.y + (r.h - h) / 2)}px;width:${Math.round(w)}px;height:${Math.round(h)}px`;
-};
-const BIG = new Set(["window", "bed"]);                         // its name goes on it, not under it
-const area = (id) => { const r = rects.get(id); return r ? r.w * r.h : 0; };
-function drawSpots() {
-  const seen = things.filter((t) => placed.includes(t.id)).sort((a, b) => area(b.id) - area(a.id));   // the smaller on top
-  patch($("spots"), seen.map((t) => `<button class="spot${views.now.place === t.id ? " here" : ""}" data-id="${esc(t.id)}"${BIG.has(t.id) ? ' data-side="in"' : ""} style="${spotStyle(t.id)}"><span>${esc(t.name)}</span></button>`).join(""));
-}
-function moveSpots() { for (const b of $("spots").children) b.style.cssText = spotStyle(b.dataset.id); }
-$("spots").addEventListener("click", (e) => { const b = e.target.closest(".spot"); if (b) goTo(b.dataset.id); });
 /** Tell the core what this screen can show, so "show me the music" can move it. */
-function sayWhere() { if (last) send({t: "here", places: {[DASH]: "the dashboard", [CALM]: "the whole room", ...Object.fromEntries(things.map((t) => [t.id, placeName(t)]))}}); }
+function sayWhere() { if (last) send({t: "here", places: placesOf(things)}); }
 
 // ---------- the four views ----------
 /** By a tap or a key. */
@@ -69,8 +56,8 @@ function arrange() {
   stage.classList.toggle("talking", s.talking);
   stage.classList.toggle("glancing", !!glance);
   placeWords(front);
-  const at = cam && placed.includes(cam) ? `zoom:${cam}` : "calm", key = `${at} ${front}`;
-  if (key !== went) { went = key; scene.go(at, {inFront: front}); drawSpots(); }
+  const at = cam && spots.has(cam) ? `zoom:${cam}` : "calm", key = `${at} ${front}`;
+  if (key !== went) { went = key; scene.go(at, {inFront: front}); spots.show(things, s.place); }
   nearThing(glance ? (lamp ? null : glance) : s.talking ? null : up);
   placePhone(dash);
   tick(); stir();
@@ -108,14 +95,13 @@ function drawNear() {
   patch($("near"), panelHtml(t, last, near));
   showPanelValues($("near"), t, last);
 }
-bindPanel($("near"), {here: () => things.find((x) => x.id === nearId), state: () => last, send, back, open: (what) => sheets.show(what), x: near,
-  preview(d) { trying = {was: JSON.stringify(roomLight(last)), until: Date.now() + 5000}; if (d.id === roomLight(last)?.id) lightUp(scene, last, d); }});
+bindPanel($("near"), {here: () => things.find((x) => x.id === nearId), state: () => last, send, back, open: (what) => sheets.show(what), x: near, preview: (d) => lamp.preview(last, d)});
 
 // ---------- talking ----------
 const DOING = {listening: "Listening", hush: "Thinking", thinking: "Thinking"};
 let drawn = "", rolled = "";
 function drawTalk(t) {
-  const words = t.writing ? "" : DOING[t.mode] || "";
+  const words = t.mode === "thinking" && t.reply ? "" : DOING[t.mode] || "";
   $("stateT").textContent = t.doing || (last?.deep && words === "Thinking" ? "Thinking deeply" : words);
   $("state").hidden = !$("stateT").textContent;
   $("said").textContent = t.said ? `"${t.said}"` : "";
@@ -162,7 +148,7 @@ function render(s) {
   follow(scene, s);
   light();
   views.setThings(things.map((t) => t.id));
-  if (JSON.stringify(things.map((t) => [t.id, t.name])) !== before) { drawSpots(); sayWhere(); }
+  if (JSON.stringify(things.map((t) => [t.id, t.name])) !== before) { spots.show(things, views.now.place); sayWhere(); }
   renderDash(s);
   drawNear();
   calm();
@@ -184,19 +170,8 @@ function render(s) {
   stage.classList.toggle("night", !!s.night);
   stage.classList.toggle("away", !!s.screen_away);             // dark while George is out
 }
-/** The lamp as it is, unless he's dragging it: then as it will be, until the lamp has caught up. */
-function light() {
-  if (!last || talk.now.mode === "hush") return;               // his words are being worked out: nothing else for a moment
-  if (trying && Date.now() < trying.until && JSON.stringify(roomLight(last)) === trying.was) return;
-  trying = null;
-  lightUp(scene, last);
-}
-function calm() {
-  const lines = last ? nowLines(last) : [];
-  patch($("lines"), lines.map((l) => (l.acts
-    ? `<div class="now" data-key="${esc(l.id)}"><b>${esc(l.text)}</b><div>${l.acts.map(([op, words], i) => `<button class="btn${i ? " go" : ""}" data-alarm="${op}">${words}</button>`).join("")}</div></div>`
-    : `<button class="now${l.alert ? " warn" : ""}" data-key="${esc(l.id)}" data-open="${l.open || DASH}"><b>${esc(l.text)}</b>${l.more ? `<small>${esc(l.more)}</small>` : ""}</button>`)).join(""));
-}
+function light() { if (last && talk.now.mode !== "hush") lamp.now(last); }   // hush: his words are being worked out, so nothing else for a moment
+function calm() { patch($("lines"), linesHtml(last ? nowLines(last) : [])); }
 setInterval(calm, 30000);                                      // "in 2 hours" comes true without anything being said
 
 link.on("state", render)
@@ -221,7 +196,7 @@ link.on("state", render)
   .on("convo", (m) => phoneCard(m.q, m.a))
   .on("delta", (m) => { if (sheets.mine(m)) sheets.log.delta(m.text); if (!m.typed) talk.delta(m.text); })
   .on("step", (m) => { if (sheets.mine(m)) sheets.log.step(m.text); if (views.now.talking) talk.doing(m.text); })
-  .on("split", (m) => { if (sheets.mine(m)) sheets.log.split(); })
+  .on("split", (m) => { if (sheets.mine(m)) sheets.log.split(); if (views.now.talking) talk.split(); })
   .on("busy", (m) => { if (sheets.mine(m)) sheets.log.busy(m.on, m.steps || [], m.text || ""); })
   .on("chats", (m) => sheets.chats(m))
   .on("history", (m) => sheets.history(m))
@@ -234,8 +209,8 @@ link.on("state", render)
     if (!("chat" in m)) return note(m.text);                   // a button that couldn't do it
     if (sheets.mine(m) && !m.unseen) sheets.log.msg(m);        // into the open chat as well (Hey Sterling gets the spoken ones)
     if (m.typed) { if (m.role === "sterling" && sheets.open !== "chats" && m.text) talk.unasked(m.text); return; }   // he closed the window while it answered
-    if (m.role === "user") return talk.asked(m.unseen ? "" : m.text);
-    talk.answer(m.unseen ? "" : m.text);
+    if (m.role === "user") return m.added && views.now.talking ? talk.added(m.text) : talk.asked(m.unseen ? "" : m.text);
+    talk.answer(m.unseen ? "" : m.tail || m.text);
     if (m.speak && m.text) speak(m.text);
   })
   .on("alert", (m) => { wakeForNews(); if (stage.dataset.view !== "calm") note(m.text, ALERT_MS, true); })   // Calm has its own line for it

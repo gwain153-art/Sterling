@@ -15,15 +15,15 @@ export const LOOK = {
     screen: 0.16,                     // the glow of the wall screen
     night: {colour: [0.30, 0.44, 0.86], level: 0.05},     // through the window after dark
     day: {colour: [0.80, 0.90, 1.0], level: 2.6},        // and at midday
-    dim: {talk: 0.13, dash: 0.0, zoom: 0.74, glance: 0.42},   // the room behind the other views; glance: turning to a thing he asked about
-    shade: {wall: [0.72, 0.52, 0.35], phone: [0.75, 0.60, 0.2]},   // darker where the clock is: how much, from how far across (up, on the phone), and at the edges
+    dim: {talk: 0.13, dash: 0.0, zoom: 0.62, glance: 0.42},   // the room behind the other views; glance: turning to a thing he asked about
+    shade: {wall: [0.72, 0.52, 0.35], phone: [0.86, 0.52, 0.25]},   // darker where the clock is: how much, from how far across (up, on the phone), and at the edges
     reflect: 1.0, contrast: 1.2, colour: 1.08,
   },
 
   camera: {
     // Standing just outside the headboard wall, which isn't drawn from there. Shares of the room's width, height and depth.
     wall: {fov: 42, at: [0.536, 0.683, -0.526], to: [0.496, 0.493, 0.553], shift: [0, 0]},
-    phone: {fov: 74, at: [0.62, 0.66, -0.20], to: [0.47, 0.44, 0.55], shift: [0, 0]},
+    phone: {fov: 74, at: [0.62, 0.66, -0.20], to: [0.47, 0.44, 0.55], shift: [0, -0.09]},   // lower down the screen: the clock and his lines are on the ceiling
     // Up close: which way it's looked at from, and how much room to leave round it. The camera never goes through a wall.
     zoom: {
       any: {out: [0.2, 0.3, -1], room: 2.6}, music: {out: [0.25, 0.35, -1], room: 2.6}, light: {out: [0.2, -0.35, -1], room: 3.0},
@@ -37,9 +37,10 @@ export const LOOK = {
     glow: 0.9,
     // When it comes forward: how far right of and above the middle, and how tall, as shares of the screen.
     // beside: with what he asked about next to it. glance: small, while the room shows the thing he asked about.
+    // typing: above the phone's keyboard. calm: only when there's no room to put it in.
     place: {
-      wall: {talk: [0, 0.07, 0.32], beside: [-0.17, 0.07, 0.30], glance: [-0.18, -0.21, 0.13], dash: [0, 0.07, 0.36]},
-      phone: {talk: [0, 0.12, 0.24], beside: [0, 0.27, 0.17], glance: [0, 0.36, 0.09], dash: [0, 0.27, 0.19]},
+      wall: {talk: [0, 0.07, 0.32], beside: [-0.17, 0.07, 0.30], glance: [-0.18, -0.21, 0.13], dash: [0, 0.07, 0.36], calm: [0.08, 0.02, 0.42]},
+      phone: {talk: [0, 0.12, 0.24], beside: [0, 0.27, 0.17], glance: [0, 0.36, 0.09], dash: [0, 0.27, 0.19], typing: [0, 0.33, 0.13], calm: [0, -0.07, 0.30]},
     },
   },
 

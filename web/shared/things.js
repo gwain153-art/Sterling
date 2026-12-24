@@ -6,6 +6,7 @@ import {wxDays} from "./cards.js";
 import {bindSliders, renderSliders, sliderRow} from "./slider.js";
 import {roomLight} from "./accent.js";
 import {own} from "./scene.js";
+import {CALM, DASH} from "./views.js";
 
 export const ICON = {
   close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>', play: '<svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>',
@@ -16,6 +17,8 @@ export const ICON = {
   chats: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>', journal: '<svg viewBox="0 0 24 24"><path d="M6 3h11a1 1 0 011 1v16a1 1 0 01-1 1H6zM9.5 8H15M9.5 12H15"/></svg>',
   mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>',
   grid: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="4.5" height="16" rx="1.5"/><rect x="15.5" y="4" width="4.5" height="16" rx="1.5"/><circle cx="12" cy="12" r="1.8"/></svg>',
+  tiles: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/></svg>',
+  room: '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg>',
   tick: '<svg viewBox="0 0 24 24"><path d="M5 12.500l4.5 4.500L19 7.5"/></svg>', on: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>',
 };
 
@@ -35,7 +38,10 @@ export function thingsOf(s) {
 }
 
 /** What to call it when Claude is told what this screen can show. */
-export const placeName = (t) => ({music: `the music, on ${t.name}`, light: `the light (${t.name})`, heating: `the heating (${t.name})`, sterling: "Sterling's own controls", bed: "his alarms", window: "the weather"}[t.id] || t.name).slice(0, 60);
+const placeName = (t) => ({music: `the music, on ${t.name}`, light: `the light (${t.name})`, heating: `the heating (${t.name})`, sterling: "Sterling's own controls", bed: "his alarms", window: "the weather"}[t.id] || t.name).slice(0, 60);
+
+/** Everywhere this screen can go, for "show me the music". */
+export const placesOf = (things) => ({[DASH]: "the dashboard", [CALM]: "the whole room", ...Object.fromEntries(things.map((t) => [t.id, placeName(t)]))});
 
 // ---------- the picture of what's playing ----------
 let art = {name: "", url: ""};

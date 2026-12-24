@@ -11,20 +11,6 @@ const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", de
   failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
 const BUSY = new Set(["queued", "running", "testing", "deploying", "waiting"]), BAD = new Set(["failed", "rolled_back", "blocked"]);
 
-/** The clocks. The seconds are only on the dashboard, so nothing on the screen changes every second in Calm. */
-export function startClock(onDash) {
-  let timer = 0;
-  function tick() {
-    clearTimeout(timer);
-    const d = new Date(), hm = d.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}), day = d.toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
-    for (const [id, v] of [["time", hm], ["bigTime", hm], ["date", day], ["bigDate", day]]) if ($(id).textContent !== v) $(id).textContent = v;
-    if (onDash()) $("sec").textContent = String(d.getSeconds()).padStart(2, "0");
-    timer = setTimeout(tick, 20 + (onDash() ? 1000 - d.getMilliseconds() : 60000 - d.getSeconds() * 1000 - d.getMilliseconds()));
-  }
-  tick();
-  return tick;
-}
-
 // One tile per device. The music speaker's has the music slider in place of its meter.
 function devices(s) {
   const r = s.room, box = $("devs"), cold = new Map((s.alerts || []).map((a) => [a.device, a.text]));
@@ -63,7 +49,7 @@ function weather(now, days) {   // now: "Cloudy, 8°C", already tidied by Sterli
   patch($("fc"), days.map((d) => `<div class="fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b><em>${esc(wxRain(d))}</em><i>${esc(wxTemps(d))}</i></div>`).join(""));
 }
 
-/** Everything on the dashboard, from the latest the core has said. */
+/** Everything on the dashboard but the clock, from the latest the core has said. */
 export function renderDash(s) {
   devices(s);
   renderSliders($("devs"), volumes(s));                                  // the music, in the speaker's tile

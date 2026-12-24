@@ -3,13 +3,15 @@
 import {readMs} from "./fmt.js";
 import {showable} from "./cards.js";
 
-const AFTER_SPEAKING = 3500, NOTHING_HEARD = 700, GONE_QUIET = 300, STUCK = 180000;
+const AFTER_SPEAKING = 3500, NOTHING_HEARD = 700, GONE_QUIET = 300, STUCK = 180000, STAYING = 2000;
 
-/** views: views.js. scene: scene.js. draw(t): put it on the page. thing(labels): which thing in the room a tool used. */
-export function makeTalk({views, scene, draw, thing = () => null}) {
+/** views: views.js. scene: scene.js. draw(t): put it on the page. thing(labels): which thing in the room a tool used.
+ * stay(): is he still using it (typing, reading)? Then it doesn't go away yet. */
+export function makeTalk({views, scene, draw, thing = () => null, stay = () => false}) {
   const t = {mode: "idle", said: "", reply: "", doing: "", cards: [], spoken: false, writing: false};
   let timer = 0, mouth = 0, quiet = 0, waved = false;        // waved: he sent it away part-way, so it stays small until he asks again
   const alive = () => { clearTimeout(timer); timer = setTimeout(() => { set("idle"); views.settle(); }, STUCK); };   // or the link went away part-way
+  const settle = () => { if (stay()) timer = setTimeout(settle, STAYING); else views.settle(); };
   const fresh = () => { t.said = t.reply = t.doing = ""; t.cards = []; t.spoken = t.writing = false; views.look(null); };
 
   function begin() {
@@ -22,7 +24,7 @@ export function makeTalk({views, scene, draw, thing = () => null}) {
     clearTimeout(timer);
     if (!views.now.talking) return;
     const read = t.reply ? (t.spoken ? AFTER_SPEAKING : readMs(t.reply, 6000)) : t.cards.length ? 6000 : NOTHING_HEARD;
-    timer = setTimeout(() => views.settle(), read);
+    timer = setTimeout(settle, read);
   }
   function shut() { clearInterval(mouth); mouth = 0; scene.level(0); }
   function set(mode, here = true) {
@@ -35,6 +37,8 @@ export function makeTalk({views, scene, draw, thing = () => null}) {
   }
   return {
     now: t,
+    /** He pressed the talk button: come forward, with nothing said yet. */
+    open() { begin(); draw(t); },
     /** listening, thinking, speaking or idle: from Sterling itself. here: this screen is what he's talking to, so it comes forward. */
     mode: set,
     /** He's finished speaking and his words are being worked out: hold still, it needs the whole processor. */
@@ -54,6 +58,9 @@ export function makeTalk({views, scene, draw, thing = () => null}) {
     doing(text) { t.doing = text; if (t.mode !== "idle") alive(); draw(t); },
     delta(text) { t.reply += text; t.doing = ""; t.writing = true; if (t.mode !== "idle") alive(); draw(t); },
     answer(text) { t.reply = text; t.doing = ""; t.writing = false; draw(t); if (t.mode === "idle") end(); },
+    /** He's added to what he asked while it's being answered: the rest of the reply goes under that. */
+    added(text) { t.said = text; draw(t); },
+    split() { t.reply = ""; t.writing = false; draw(t); },
     /** Something Sterling says without being asked. */
     unasked(text) { if (!views.now.talking) { begin(); } else fresh(); t.said = ""; t.reply = text; draw(t); if (t.mode === "idle") end(); },
     /** What a step of the answer really brought back. */

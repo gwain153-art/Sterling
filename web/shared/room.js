@@ -193,7 +193,10 @@ const V = (a) => new THREE.Vector3(...a);
  */
 export async function mountRoom({canvas, load = async () => null, phone = false, onPlaces = () => {}, pixelRatio = 1}) {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
-  const renderer = new THREE.WebGLRenderer({canvas, antialias: true, alpha: true, powerPreference: "high-performance"});
+  // The room needs WebGL 2. Without it there's no picture at all, rather than half of one: the page works on its own.
+  const context = canvas.getContext("webgl2", {antialias: true, alpha: true, powerPreference: "high-performance"});
+  if (!context) throw new Error("no WebGL 2");
+  const renderer = new THREE.WebGLRenderer({canvas, context, antialias: true, alpha: true, powerPreference: "high-performance"});
   const behind = document.createElement("canvas");      // the room as a still picture, while only Sterling moves
   behind.className = canvas.className; behind.setAttribute("aria-hidden", "true"); behind.style.visibility = "hidden";
   canvas.before(behind);
@@ -213,6 +216,7 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     uSkyTop: {value: new THREE.Vector3()}, uSkyLow: {value: new THREE.Vector3()}, uStars: {value: 0}, uSill: {value: 1},
   };
   const sterling = makeSterling(U, FINISH);
+  sterling.group.matrixAutoUpdate = false;                          // placeSterling works it out
   scene.add(sterling.group);
 
   let raf = 0, last = 0, frames = 0, began = 0, level = 0, redraw = true, calm = 0;
@@ -384,7 +388,7 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
   function go(v, {inFront = null, now = false} = {}) {
     const same = v === view && !now;
     view = v; front = inFront;
-    if (front) spot = front;
+    spot = front || (room ? spot : "calm");
     const cut = now || still.matches, t = target(v);
     if (!same || !glide) {
       const there = pose.at.distanceTo(t.at) < 0.02 && Math.abs(pose.fov - t.fov) < 0.1;
@@ -416,7 +420,13 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     g.scale.setScalar(R);
     sterling.setSize((R * h) / (camera.position.distanceTo(g.position) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))));
     U.uOrbR.value = LOOK.sterling.radius * (1 - e);
-    g.quaternion.identity();
+    // A wide view stretches a ball that's off to one side into an egg. Squash it by as much, that way, and it looks round.
+    const ray = g.position.clone().sub(camera.position).normalize(), ahead = camera.getWorldDirection(new THREE.Vector3()), c = ray.dot(ahead);
+    const v = ahead.addScaledVector(ray, -c), q = v.lengthSq() > 1e-6 ? c - 1 : 0, p = g.position;
+    v.normalize();
+    g.matrix.set(R * (1 + q * v.x * v.x), R * q * v.x * v.y, R * q * v.x * v.z, p.x, R * q * v.y * v.x, R * (1 + q * v.y * v.y), R * q * v.y * v.z, p.y,
+      R * q * v.z * v.x, R * q * v.z * v.y, R * (1 + q * v.z * v.z), p.z, 0, 0, 0, 1);
+    g.matrixWorldNeedsUpdate = true;
     U.uOrb.value.copy(homeAt).lerp(near, Math.min(1, e * 0.6));
     if (Math.abs(forward.want - forward.now) > 0.0015 || (e > 0.01 && off > 0.0006)) return true;
     forward.now = forward.want;

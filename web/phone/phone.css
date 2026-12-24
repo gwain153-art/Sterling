@@ -1,275 +1,232 @@
-/* Sterling phone app: the same holographic HUD as the wall. Black, ice blue, white for what matters, red only for alerts. */
-:root{color-scheme:dark;--bg:#000;--panel:rgba(111,227,255,.05);--panel2:#061116;--line:rgba(111,227,255,.14);--ink:#EAF8FD;--ice:#6FE3FF;--ice2:rgba(111,227,255,.55);
-  --dim:rgba(111,227,255,.18);--mute:#6E8F9A;--red:#FF3B30;--st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);
-  --mono:"JetBrains Mono",ui-monospace,monospace;--disp:"Rajdhani","Inter Tight",system-ui,sans-serif;--text:"Inter Tight",system-ui,-apple-system,sans-serif}
-[hidden]{display:none!important}
-*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
-html,body{height:100%}
-body{margin:0;background:radial-gradient(ellipse 90% 50% at 50% 30%,rgba(40,120,150,.14),transparent 70%),var(--bg);color:var(--ink);font:16px/1.45 var(--text);overflow:hidden}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
-button:focus-visible,input:focus-visible{outline:2px solid var(--ice);outline-offset:2px}
-svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* The phone: the same room upright. Colours, type, buttons and sliders are in shared/theme.css.
+   The room fills the screen. Everything with words is in .app, which phone.js sizes to what's really visible, because
+   iPhone keyboards cover a page instead of shrinking it. */
+:root{--st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px)}
+html,body{overflow:hidden;overscroll-behavior:none}
+body{font-size:17px;line-height:1.4}
+#stage{position:fixed;inset:0;overflow:hidden;background:var(--back)}
+#scene,#spots{position:absolute;inset:0;transform:translateY(var(--vtop,0))}
+.scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+#scene>.scene:not(.ready):not([aria-hidden]){opacity:0}
+#scene>.scene{transition:opacity .9s}
+.app,.page{position:absolute;left:0;right:0;top:0;height:100%;height:var(--vh,100dvh);transform:translateY(var(--vtop,0));max-width:560px;margin:0 auto}
+.app{pointer-events:none}
+.app button,.app textarea,.app .rest,.app .words,#near{pointer-events:auto}
+.icon{flex:none;position:relative;width:48px;height:48px;display:grid;place-items:center;padding:0;border:0;border-radius:14px;background:var(--panel);cursor:pointer}
+.icon:active,.key:active{background:var(--raised)}
+.icon.send{background:var(--accent);color:#17191B}
 
-.app{height:100%;height:100dvh;height:var(--vh,100dvh);transform:translateY(var(--vtop,0));max-width:560px;margin:0 auto;display:flex;flex-direction:column;padding-top:var(--st)}
+.layer{position:absolute;inset:0;opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s}
+[data-view=calm] #calm,[data-view=dash] #dash{opacity:1;visibility:visible;transition:opacity .45s .1s}
+[data-view=talk] #talk{opacity:1;visibility:visible;transition:none}                     /* it heard him: that shows at once */
 
-/* header */
-.top{flex:none;display:flex;align-items:center;gap:8px;padding:10px 16px 6px;position:relative}
-.top::after{content:"";position:absolute;left:16px;right:16px;bottom:0;height:1px;background:linear-gradient(90deg,transparent,var(--dim) 20%,var(--dim) 80%,transparent)}
-.brand{flex:1;display:flex;flex-direction:column;gap:3px}
-.brand b{font:500 14px/1 var(--mono);letter-spacing:.3em;text-transform:uppercase;color:var(--ice);text-shadow:0 0 10px rgba(111,227,255,.55)}
-.status{display:flex;align-items:center;gap:7px;font:400 11px/1 var(--mono);letter-spacing:.12em;color:var(--mute);text-transform:uppercase}
-.dot{width:6px;height:6px;border-radius:50%;background:var(--mute)}
-.dot.on{background:var(--ice);box-shadow:0 0 8px var(--ice);animation:beat 2.4s infinite}
-@keyframes beat{0%,100%{opacity:1}50%{opacity:.35}}
-.icon{width:44px;height:44px;display:grid;place-items:center;position:relative;flex:none;color:var(--ice)}
-.top .icon{border:1px solid var(--dim);background:rgba(111,227,255,.04)}
-.top .icon:active{background:rgba(111,227,255,.15)}
-.back{display:none;margin-left:-8px;border:0!important;background:none!important}
-.badge{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;background:var(--red);color:#fff;font:600 11px var(--mono);display:grid;place-items:center;padding:0 4px;box-shadow:0 0 10px rgba(255,59,48,.6)}
+/* ---------- Calm: the clock on the dark ceiling, and at most two lines ---------- */
+#calm{padding:calc(var(--st) + 30px) 26px 0}
+#bigTime{display:block;font-size:92px;line-height:1;font-weight:300;letter-spacing:-.035em;margin-left:-4px;font-variant-numeric:tabular-nums;color:var(--accent)}
+#bigDate{font-size:19px;margin-top:6px}
+#lines{display:flex;flex-direction:column;gap:14px;margin-top:20px}
+.now{display:block;width:100%;min-height:44px;padding:0;border:0;background:none;text-align:left;cursor:pointer}
+.now b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:18px;line-height:1.25}
+.now small{display:block;color:#C6C4BE;font-size:16px;margin-top:1px}
+.now.warn b{color:var(--alert)}
+.now .btn{margin:10px 10px 0 0}
 
-/* orb */
-.orb{position:relative;flex:1 1 auto;min-height:150px;margin:0 4px}
-.orb canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-.lbl{position:absolute;opacity:0;transform:translate(-50%,-160%);font:500 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ice);white-space:nowrap;pointer-events:none;transition:opacity .25s;text-shadow:0 0 8px rgba(111,227,255,.7)}
-.lbl.r{color:var(--red)}
-.state{position:absolute;left:0;right:0;bottom:4px;text-align:center;font:500 11px var(--mono);letter-spacing:.3em;text-transform:uppercase;color:var(--ice)}
-.state.alert{color:var(--red)}
-.caption{flex:none;min-height:22px;max-height:calc(2 * 1.3em);margin:2px 24px 6px;text-align:center;font:500 17px/1.3 var(--disp);opacity:0;transition:opacity .3s;overflow:hidden}
-.caption.over{-webkit-mask-image:linear-gradient(transparent,#000 22%,#000 78%,transparent);mask-image:linear-gradient(transparent,#000 22%,#000 78%,transparent)}
-.caption.show{opacity:1}
+/* the things in the room: real buttons where they are; a tap on the room says what they are */
+#spots{pointer-events:none}
+.spot{position:absolute;padding:0;border:0;background:none;cursor:pointer;pointer-events:auto}
+.spot span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:7px 12px;border-radius:11px;background:#121416d9;font-size:15px;line-height:1.2;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none}
+.names .spot span,.spot:focus-visible span{opacity:1}
+#stage:not([data-view=calm]):not([data-view=zoom]) #spots{visibility:hidden}
+[data-view=zoom] .spot.here,[data-view=zoom] .spot span{display:none}
 
-/* tiles: HUD panels with bracketed corners and a level meter */
-/* One tile per discovered device (+ calendar). Two columns; the Soundbar's tile (with the music slider) spans the row,
-   and so does an odd last tile; dense packing fills in around them, so any count from 1 up leaves no gap. */
-/* Zoomed out to match the wall: smaller tiles, tighter gaps; still at least 64px tall, easy to tap. */
-.tiles{flex:0 1 auto;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-auto-flow:row dense;gap:8px;padding:6px 14px 8px;max-height:42vh;overflow-y:auto;scrollbar-width:none}
-.tiles::-webkit-scrollbar{display:none}
+#keys{position:absolute;left:0;right:0;bottom:calc(var(--sb) + 16px);display:flex;align-items:center;justify-content:space-evenly}
+#stage:not([data-view=calm]):not([data-view=dash]) #keys{display:none}
+.key{position:relative;width:60px;height:60px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:#1C1F22e6;cursor:pointer}
+.key.talk{width:80px;height:80px;background:var(--accent);color:#17191B}
+.key.talk svg{width:30px;height:30px}
+#signs{position:absolute;left:0;right:0;bottom:calc(var(--sb) + 106px);display:flex;justify-content:center;gap:16px;font-size:15px;color:var(--quiet)}
+#stage:not([data-view=calm]) #signs{display:none}
+.unread,.rec{position:absolute;top:11px;right:11px;width:9px;height:9px;border-radius:50%;background:var(--accent);display:none}
+.unread.on,.rec.on{display:block}
+.badge{position:absolute;top:-4px;right:-4px;min-width:21px;height:21px;padding:0 6px;border-radius:11px;background:var(--accent);color:#17191B;font-size:14px;line-height:21px;font-weight:var(--firm);text-align:center}
+
+/* ---------- talking: the words under Sterling, and what came back (--cy: where it ends) ---------- */
+#talk{display:flex;flex-direction:column;justify-content:flex-end}
+#talkClose{position:absolute;right:14px;top:calc(var(--st) + 8px);z-index:2;background:none;color:var(--quiet)}
+.words{position:absolute;left:0;right:0;top:var(--cy,430px);bottom:calc(var(--sb) + 84px);padding:0 22px 20px;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain;-webkit-mask-image:linear-gradient(transparent,#000 10px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(transparent,#000 10px,#000 calc(100% - 22px),transparent)}
+.words::-webkit-scrollbar{display:none}
+.state{text-align:center;color:var(--accent);padding-top:8px;min-height:32px}
+.said{text-align:center;color:var(--quiet)}
+.reply{margin-top:10px;font-size:22px;line-height:1.35;text-align:center;overflow-wrap:anywhere}
+.reply.long{font-size:18px;line-height:1.45;text-align:left}
+#cards{display:flex;flex-direction:column;gap:12px;margin-top:18px}
+.card,#near{background:var(--panel);border-radius:20px}
+.card{padding:16px 20px 18px}
+.card h2{font-size:15px;color:var(--quiet)}
+.card ul,.days{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
+.card li{display:grid;grid-template-columns:126px 1fr;column-gap:12px;align-items:baseline}
+.card li small{color:var(--accent);font-variant-numeric:tabular-nums}
+.card li small:empty{display:none}.card li small:empty+b{grid-column:1/-1}
+.card li em{grid-column:2;font-style:normal;color:var(--quiet);font-size:16px}
+.card .lead{font-size:22px;margin-top:4px}.card .left{margin-top:10px;color:var(--quiet)}
+.card .days li,.days li{display:grid;grid-template-columns:84px 1fr auto 78px;column-gap:8px;align-items:baseline}
+.card .days em{grid-column:auto}
+.days small{color:var(--quiet)}.days em,.days i{font-style:normal;font-size:16px;color:var(--quiet);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+[data-front=glance] .words{left:10px;right:10px;bottom:auto;max-height:27%;padding:8px 16px 16px;border-radius:20px;background:#121416d9;-webkit-mask-image:none;mask-image:none}
+[data-front=glance] .reply{font-size:19px;margin-top:4px}
+[data-front=glance] #ask{display:none}
+
+.askbar{position:relative;display:flex;align-items:flex-end;gap:10px;padding:10px 14px calc(var(--sb) + 14px)}
+.askbar textarea{flex:1;min-height:52px;max-height:30vh;field-sizing:content;resize:none;padding:14px 18px;border:0;border-radius:18px;background:var(--raised);font-size:17px;line-height:24px;outline:none;caret-color:var(--accent)}
+.askbar textarea::placeholder{color:var(--quiet)}
+.askbar .icon{height:52px;border-radius:18px;background:var(--raised)}
+.askbar .send{background:var(--accent)}
+.typing .askbar{padding-bottom:10px}
+
+/* ---------- a thing up close ---------- */
+#near{position:absolute;left:10px;right:10px;bottom:calc(var(--sb) + 10px);max-height:62%;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain;padding:14px 20px 20px;animation:rise .4s cubic-bezier(.2,.7,.2,1)}
+@keyframes rise{from{opacity:0;transform:translateY(30px)}}
+#near header{display:flex;align-items:center;justify-content:space-between;margin:0 -10px 4px 0}
+#near h2{font-size:20px;outline:none}
+#near h3{font-size:16px;font-weight:var(--light);color:var(--quiet)}
+#near .shut{width:48px;min-height:48px;background:none;color:var(--quiet)}
+.playing{display:flex;align-items:center;gap:16px}
+.playing .art{flex:none;width:84px;height:84px;border-radius:10px;object-fit:cover}
+.playing b{font-size:20px;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.playing span{display:block;color:var(--quiet);margin-top:3px}
+#near .keys{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px}
+#near .keys .round{width:54px;min-height:54px}#near .keys .big{width:68px;min-height:68px}
+#near .keys sub{font-size:12px;margin-left:-7px}
+#near .set{margin-top:14px}
+#near .quiet{color:var(--quiet);margin-top:10px}
+#near .switch{border-top:1px solid #2B3034;min-height:62px}#near header+.switch{border-top:0}
+#near .lead{font-size:40px;line-height:1.15}#near .lead small{font-size:18px;color:var(--quiet)}
+#near [data-key=now]+.days{margin-top:12px}
+#near .step{display:flex;align-items:center;justify-content:space-between;margin-top:14px}#near .step b{font-size:30px}
+#near .step .btn,.nudge{font-size:26px;font-weight:var(--light)}
+#near .open{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}#near .open .btn{flex:1;padding:0 12px}#near .open .go{flex-basis:100%}
+button.nudge{border:0}
+.alarm{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:14px;min-height:60px;border-bottom:1px solid #2B3034}
+.alarm b{font-size:28px;font-weight:var(--light);font-variant-numeric:tabular-nums}.alarm span{color:var(--quiet)}.alarm .btn{width:48px;min-height:48px;background:none;color:var(--quiet)}
+.new{display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px;margin:16px 0 8px}.new .seg,.new .btn{grid-column:1/-1}
+.new input{height:52px;padding:0 14px;border:0;border-radius:14px;background:var(--raised);font-size:24px;font-variant-numeric:tabular-nums}
+
+/* ---------- the dashboard: Sterling at the top, a tile for each thing ---------- */
+.top{display:flex;align-items:center;gap:10px;padding:calc(var(--st) + 8px) 14px 6px}
+.brand{flex:1;display:flex;flex-direction:column;line-height:1.25;padding-left:6px}
+.brand b{font-size:20px}
+.status{font-size:15px;color:var(--quiet)}
+#orb{position:absolute;left:50%;top:var(--orbY,13.5%);height:var(--orbH,19%);aspect-ratio:1;transform:translateX(-50%);padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
+.rest{position:absolute;left:0;right:0;top:35%;bottom:calc(var(--sb) + 104px);display:flex;flex-direction:column;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain;-webkit-mask-image:linear-gradient(transparent,#000 12px,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(transparent,#000 12px,#000 calc(100% - 20px),transparent)}
+.rest::-webkit-scrollbar{display:none}
+/* One tile per discovered device, plus the calendar and the weather. Two columns; the speaker's tile (with the music
+   slider) spans the row, and so does an odd last tile, so any number of them leaves no gap. */
+.tiles{flex:none;display:grid;grid-template-columns:1fr 1fr;grid-auto-flow:row dense;gap:8px;padding:12px 14px 8px}
 .tile.music,.tile.wide{grid-column:1/-1}
-.tiles.n1 .tile{min-height:64px}
-.tile{position:relative;background:linear-gradient(180deg,rgba(111,227,255,.06),rgba(111,227,255,.015));border:1px solid var(--line);padding:9px 12px 10px;min-height:76px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;gap:4px;transition:border-color .3s,background .2s}
-.tile::before,.tile::after{content:"";position:absolute;width:10px;height:10px;border:0 solid var(--ice)}
-.tile::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
-.tile::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
-.tile:active{background:rgba(111,227,255,.14)}
-.tile small{font:500 10px/1.2 var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--ice);opacity:.85}
-.tile strong{font:500 19px/1.1 var(--disp);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:8px}
-.tile em{font:400 11px var(--mono);font-style:normal;color:var(--mute)}
-.tile.on{border-color:rgba(111,227,255,.38);background:linear-gradient(180deg,rgba(111,227,255,.11),rgba(111,227,255,.03))}
-.sw{width:11px;height:11px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor}
-.meter{display:block;height:5px;margin-top:4px;background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 5px,transparent 5px 7px)}
-.meter .fill{display:block;height:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 5px,transparent 5px 7px);box-shadow:0 0 8px rgba(111,227,255,.5);transition:width .6s}
-.tile.red{border-color:rgba(255,59,48,.6)}.tile.red::before,.tile.red::after{border-color:var(--red)}
-.tile.red strong,.tile.red small{color:var(--red)}
-@media (max-height:660px){.tile{min-height:64px;padding:8px 12px}.tile strong{font-size:18px}.tile em{display:none}}
-
-/* chat */
-.chat{flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
-.msg{max-width:85%;padding:9px 13px;font-size:15px;overflow-wrap:anywhere;white-space:pre-line}
-.me{align-self:flex-end;background:rgba(111,227,255,.12);border:1px solid var(--ice2);color:var(--ink)}
-.st{align-self:flex-start;background:linear-gradient(90deg,rgba(111,227,255,.07),rgba(111,227,255,.02));border-left:2px solid var(--ice)}
-.priv{opacity:.75}
-.meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
-.chip{font:400 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mute);border:1px solid var(--line);padding:2px 7px}
-.chip.fast{color:var(--ice);border-color:var(--ice2)}
-.empty-chat{margin:auto;color:var(--mute);font:400 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;text-align:center}
-
-/* bottom bar */
-.bar{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px calc(10px + var(--sb));border-top:1px solid var(--line)}
-.bar .icon{border:1px solid var(--dim);background:rgba(111,227,255,.04)}
-.wall.private{color:var(--mute)}
-.wall.private svg{opacity:.5}
-/* the talk button: a glowing ring, like a reactor */
-.ask{width:68px;height:68px;border-radius:50%;color:var(--ice);display:grid;place-items:center;flex:none;position:relative;
-  background:radial-gradient(circle,rgba(111,227,255,.28),rgba(111,227,255,.05) 62%,transparent 64%);border:2px solid var(--ice);box-shadow:0 0 18px rgba(111,227,255,.45),inset 0 0 14px rgba(111,227,255,.35)}
-.ask::before{content:"";position:absolute;inset:-9px;border-radius:50%;border:1px dashed var(--ice2);animation:spin 14s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-.ask svg{width:24px;height:24px}
-.ask:active{background:radial-gradient(circle,rgba(111,227,255,.5),rgba(111,227,255,.1) 62%,transparent 64%)}
-.inp{flex:1;height:44px;background:rgba(111,227,255,.04);border:1px solid var(--dim);color:var(--ink);padding:0 14px;font:16px var(--text)}
-.inp::placeholder{color:#4f6c75}
-.inp:focus{outline:none;border-color:var(--ice2);box-shadow:0 0 12px rgba(111,227,255,.15)}
-.send{background:var(--ice)!important;color:#00141a;border-color:var(--ice)!important}
-.unread{position:absolute;top:7px;right:7px;width:7px;height:7px;background:var(--ice);box-shadow:0 0 8px var(--ice);display:none}
-.unread.on{display:block}
-
-/* views */
-.app.home .chat,.app.home .inp,.app.home .send{display:none}
-.app.home .bar{justify-content:space-between;padding-left:24px;padding-right:24px}
-.app.chatv .tiles,.app.chatv .caption,.app.chatv .ask,.app.chatv #chatBtn,.app.chatv #labels{display:none}
-.app.chatv .orb{flex:0 0 auto;height:min(120px,16vh);min-height:80px}
-.app.chatv .back{display:grid}
-
-/* sheet */
-.sheet-bg{position:fixed;inset:0;background:rgba(0,8,12,.72);display:none;align-items:flex-end;justify-content:center;z-index:10;backdrop-filter:blur(3px)}
-.sheet-bg.open{display:flex}
-.sheet{width:100%;max-width:560px;max-height:85vh;overflow-y:auto;background:linear-gradient(180deg,#071519,#030809);border-top:1px solid var(--ice2);padding:16px 18px calc(18px + var(--sb));box-shadow:0 -10px 40px rgba(111,227,255,.08)}
-.sheet h2{font:500 14px var(--mono);letter-spacing:.3em;text-transform:uppercase;color:var(--ice);margin:4px 0 10px}
-.sheet h3{font:500 10px var(--mono);letter-spacing:.24em;text-transform:uppercase;color:var(--mute);margin:18px 0 8px;display:flex;align-items:center;gap:10px}
-.sheet h3:not(.hrow)::after{content:"";flex:1;height:1px;background:var(--line)}
-.item{background:var(--panel);border:1px solid var(--line);border-left:2px solid var(--ice2);padding:12px 14px;margin-bottom:8px}
-.item b{font-weight:500;display:block}
-.item span{font-size:13px;color:var(--mute)}
-.row{display:flex;align-items:center;gap:10px}
-.row div{flex:1}
-.acts{display:flex;gap:8px;margin-top:10px}
-.acts button,.done{height:44px;border:1px solid var(--dim);background:rgba(111,227,255,.04);font-size:15px;padding:0 14px}
-.acts button{flex:1}
-.acts .yes{background:var(--ice);color:#00141a;border-color:var(--ice);font-weight:500}
-.none{color:var(--mute);font:400 12px var(--mono);letter-spacing:.06em;padding:2px 0 4px}
-.item .detail{display:block;white-space:pre-wrap;margin-top:4px;max-height:40vh;overflow-y:auto}
-.item .sum{font-size:13px;margin:6px 0 0;white-space:pre-wrap}
-/* weather sheet: one row per day */
-.item.fd{display:flex;align-items:baseline;gap:10px;padding:10px 14px}
-.item.fd small{flex:none;width:76px;font:500 10px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ice)}
-.item.fd b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.item.fd span{flex:none;font:400 12px var(--mono)}
-.st-failed,.st-rolled_back,.st-blocked{color:var(--red)!important}
-.st-done{color:var(--ice)!important}
-.ver{font:400 10px var(--mono);letter-spacing:.1em;color:#3f5961;text-align:center;margin:12px 0 0}
-.vol{flex:none;padding:0 18px 4px}
-/* the sliders keep their own space between the orb and the chat; the chat scrolls in what's left */
-.app.chatv .vol{border-bottom:1px solid var(--line);padding-top:2px}
-/* short: a small phone, or the keyboard is open (phone.js measures what is really visible) */
-.app.short .orb{min-height:56px}
-.app.short .caption{min-height:0}
-.app.short .slider{height:32px}
-.app.short .bar{padding-top:6px;padding-bottom:6px}
-.app.short.home .ask{width:52px;height:52px}
-.app.short.chatv .orb{display:none}
-.app.tiny.home .orb,.app.tiny.home .caption{display:none}
-.vrow{display:flex;align-items:center;gap:12px;font:500 11px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--mute)}
-.vrow>span:not([class]){width:52px}.vrow b{font:500 12px var(--mono);color:var(--ink);min-width:40px;text-align:right}
-/* volume sliders: a segmented bar like the meters; drag or tap anywhere on it (see bindVolume in fmt.js) */
-.vrow[hidden]{display:none}
-.slider{--v:0;flex:1;position:relative;height:40px;cursor:pointer;touch-action:none;outline:none}
-.slider::before{content:"";position:absolute;left:0;right:0;top:50%;height:10px;transform:translateY(-50%);background:repeating-linear-gradient(90deg,rgba(111,227,255,.14) 0 6px,transparent 6px 8px)}
-.slider .fill{position:absolute;left:0;top:50%;height:10px;transform:translateY(-50%);width:calc(var(--v) * 1%);background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 12px rgba(111,227,255,.45)}
-.slider .knob{position:absolute;top:50%;left:calc(var(--v) * 1%);width:4px;height:24px;transform:translate(-50%,-50%);background:#fff;box-shadow:0 0 10px var(--ice),0 0 2px #fff}
-.slider.drag .fill,.slider.drag .knob{transition:none}
-.slider:not(.drag) .fill{transition:width .25s}.slider:not(.drag) .knob{transition:left .25s}
-.slider:focus-visible::before{outline:1px solid var(--ice2);outline-offset:6px}
-.vrow.held b{color:var(--ice)}
-/* the skip button in the Soundbar's tile, top right: plain black and white, inverted while pressed */
-.skip{position:absolute;top:8px;right:8px;display:flex;align-items:center;font:500 11px var(--mono);letter-spacing:.16em;color:#fff;background:#000;border:1px solid #fff;padding:0 12px;height:36px}
-.tile:has(.skip) small{padding-right:72px}
-.skip:active{background:#fff;color:#000}
-/* the music slider in the Soundbar's tile, volume down and up either side: black and white like the skip button */
-.tile .vrow{gap:10px;margin-top:2px}
-.tile .slider::before{background:repeating-linear-gradient(90deg,rgba(255,255,255,.18) 0 6px,transparent 6px 8px)}
-.tile .slider .fill{background:repeating-linear-gradient(90deg,#fff 0 6px,transparent 6px 8px);box-shadow:0 0 8px rgba(255,255,255,.3)}
-.nudge{flex:none;display:grid;place-items:center;width:40px;height:40px;font:500 18px/1 var(--mono);color:#fff;background:#000;border:1px solid #fff}
-.nudge:active{background:#fff;color:#000}
-.seg{display:flex;border:1px solid var(--dim);padding:3px}
-.seg button{flex:1;height:40px;font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
-.seg button[aria-pressed=true]{background:rgba(111,227,255,.16);color:var(--ice)}
-.close{width:100%;height:44px;border:1px solid var(--dim);margin-top:16px;font:500 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--ice)}
-
-/* pairing */
-.pair{position:fixed;inset:0;background:#000;display:grid;place-items:center;z-index:30;padding:24px}
-.pair[hidden]{display:none}
-.pairbox{width:100%;max-width:340px;text-align:center}
-.pairbox h2{font:500 14px var(--mono);letter-spacing:.3em;text-transform:uppercase;color:var(--ice);margin:0 0 10px}
-.pairbox p{color:var(--mute);font-size:14px;margin:0 0 16px}
-.pairbox input{width:100%;height:52px;border:1px solid var(--ice2);background:rgba(111,227,255,.05);color:var(--ink);text-align:center;font:500 22px var(--mono);letter-spacing:.3em}
-.pairbox .err{color:var(--red);margin:10px 0 0}
-.go{width:100%;height:48px;background:var(--ice);color:#00141a;font-weight:500;margin-top:14px}
-
-.toast{position:fixed;left:50%;bottom:calc(100px + var(--sb));transform:translateX(-50%);background:#061116;border:1px solid var(--ice2);color:var(--ink);font-size:14px;padding:8px 14px;opacity:0;transition:opacity .3s;pointer-events:none;z-index:20;max-width:90vw;text-align:center;box-shadow:0 0 18px rgba(111,227,255,.2)}
-.toast.show{opacity:1}
-.hrow{display:flex;align-items:center;justify-content:space-between}
-.more{height:32px;border:1px solid var(--dim);font:500 10px var(--mono);letter-spacing:.14em;text-transform:uppercase;padding:0 12px;color:var(--ice)}
-.more:disabled{opacity:.5}
-.idea details{margin-top:6px}
-.idea summary{font-size:13px;color:var(--mute);cursor:pointer}
-.idea .sum{white-space:pre-wrap}
-
-/* memory */
-.hint{font-size:13px;color:var(--mute);margin:0 0 4px;line-height:1.4}
-.item.mem .t{font-size:15px;color:var(--ink);display:block;white-space:pre-wrap}
-.item.mem small{font:400 10px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ice);opacity:.7}
-.item.mem textarea{width:100%;min-height:64px;background:#020709;color:var(--ink);border:1px solid var(--ice2);padding:8px;font:inherit;font-size:15px}
-.addmem{display:flex;gap:8px;margin:4px 0 8px}
-.addmem input{flex:1;height:44px;background:rgba(111,227,255,.04);border:1px solid var(--dim);color:var(--ink);padding:0 12px;font:inherit;font-size:15px;min-width:0}
-.addmem button{height:44px;border:1px solid var(--ice2);padding:0 14px;font-size:15px;color:var(--ice)}
-
-/* chat replies: formatting, and the steps Sterling is taking */
-.md{white-space:normal}
-.md p,.md ul,.md ol,.md pre,.md .tbl{margin:0 0 .6em}.md>:last-child{margin-bottom:0}
-.md ul,.md ol{padding-left:1.3em}.md li{margin:.15em 0}.md .h,.md th{font-weight:700;color:var(--ice)}
-.md code{font-family:var(--mono);font-size:.88em;background:rgba(111,227,255,.14);padding:1px 4px}
-.md pre{overflow-x:auto;background:rgba(111,227,255,.06);padding:8px 10px}.md pre code{background:none;padding:0}
-.md .tbl{overflow-x:auto}.md table{border-collapse:collapse}.md th,.md td{border:1px solid var(--dim);padding:4px 8px;text-align:left;vertical-align:top}
-.md a{color:var(--ice);text-decoration:underline}
-.steps{font:400 12px/1.6 var(--mono);color:var(--mute);margin-bottom:6px}
-.steps summary{cursor:pointer;list-style:none}.steps summary::before{content:"▸ "}.steps[open] summary::before{content:"▾ "}
-.steps .now{color:var(--ice);animation:working 1.4s ease-in-out infinite}
-@keyframes working{50%{opacity:.45}}
-@media (prefers-reduced-motion:reduce){.steps .now{animation:none}}
-textarea.inp{min-height:44px;height:auto;max-height:30vh;box-sizing:border-box;field-sizing:content;resize:none;padding:11px 14px;line-height:20px}
-.bar .stop{display:none}.app.chatv .bar.busy .stop{display:grid}
-
-/* work journal: the same ice-blue HUD as the rest (red stays for alerts) */
-.rec{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--ice);box-shadow:0 0 8px var(--ice);display:none;animation:beat 1.6s infinite}
-.rec.on{display:block}
-.jlive p{margin:6px 0 0;font-size:15px;color:var(--ink)}
-.jlive b{font:500 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ice)}
-.jtext{width:100%;min-height:88px;background:var(--panel);color:var(--ink);border:1px solid var(--ice2);padding:10px 12px;font:inherit;font-size:16px;resize:vertical;caret-color:var(--ice)}
-.jtext:focus{outline:none;border-color:var(--ice);box-shadow:0 0 12px rgba(111,227,255,.15)}
-.jfind{display:flex;gap:8px;margin:4px 0 10px}
-.jfind input{flex:1;height:44px;background:var(--panel);border:1px solid var(--dim);color:var(--ink);padding:0 10px;font:inherit;font-size:15px;color-scheme:dark}
-.jfind input[type=date]{flex:0 0 140px}
-.jfind input:focus{outline:none;border-color:var(--ice2)}
-.jfind button{height:44px;border:1px solid var(--ice2);padding:0 12px;font-size:15px;color:var(--ice)}
-.jitem{display:block;width:100%;text-align:left}
-.jitem em{display:block;margin-top:4px;font-style:normal;font-size:13px;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jitem span{font:400 11px var(--mono);letter-spacing:.08em}
-.jwhen{font:400 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ice);margin:0 0 10px}
-.jnotes{white-space:pre-wrap;font-size:16px;line-height:1.5;color:var(--ink)}
-.jtrans{margin-top:16px;border-top:1px solid var(--line);padding-top:10px}
-.jtrans summary{font:500 11px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);cursor:pointer}
-.jtrans p{white-space:pre-wrap;font-size:14px;color:var(--mute)}
-
-/* chats: the same ice-blue HUD as the rest (red stays for alerts) */
-.ctitle{display:none;flex:none;margin:0 16px;padding:8px 0;border-bottom:1px solid var(--line);text-align:left;font:500 12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ice);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ctitle::after{content:" ▾";color:var(--mute)}
-.app.chatv .ctitle{display:block}
-.newchat{width:100%;height:48px;margin:12px 0 14px;background:var(--ice);color:#00141a;font:500 12px var(--mono);letter-spacing:.2em;text-transform:uppercase}
-.item.chat{padding:0}
-.item.chat.cur{border-color:var(--ice2);border-left-color:var(--ice);background:rgba(111,227,255,.1)}
-.item.chat .open{display:block;width:100%;text-align:left;padding:12px 14px 4px}
-.item.chat .open b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.item.chat .open span{font:400 11px var(--mono);letter-spacing:.08em}
-.item.chat .acts{margin:6px 14px 12px}
-.item.chat input{width:calc(100% - 28px);margin:12px 14px 0;height:44px;background:rgba(111,227,255,.04);color:var(--ink);border:1px solid var(--ice2);padding:0 12px;font:inherit;font-size:15px}
-.item.chat .ask-del{display:block;margin:12px 14px 0;color:var(--ink);font-size:14px}
-
-/* ---------- polish (overhaul, Dec 2026) ---------- */
-/* Tiles read top-down: label, value, detail, with the meter or slider at the foot; no value pushed to the bottom. */
-.tile{justify-content:flex-start}
-.tile .meter,.tile .vrow{margin-top:auto}
-.tile em{font:400 12px/1.3 var(--text);letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* A tile glides in the first time it appears (tiles are updated in place after that, so this plays once). */
-.tile{animation:tileIn .45s cubic-bezier(.2,.7,.2,1) both}
-.tile:nth-child(2){animation-delay:.05s}.tile:nth-child(3){animation-delay:.1s}.tile:nth-child(4){animation-delay:.15s}.tile:nth-child(n+5){animation-delay:.2s}
-@keyframes tileIn{from{opacity:0;transform:translateY(8px)}}
-.tile strong{transition:color .3s}
-/* pairing: the same bracketed HUD panel as everything else */
-.pair{background:radial-gradient(ellipse 80% 45% at 50% 40%,rgba(40,120,150,.16),transparent 70%),#000}
-.pairbox{position:relative;padding:28px 22px 24px;border:1px solid var(--line);background:linear-gradient(180deg,rgba(111,227,255,.06),rgba(111,227,255,.015))}
-.pairbox::before,.pairbox::after{content:"";position:absolute;width:12px;height:12px;border:0 solid var(--ice)}
-.pairbox::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
-.pairbox::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
-.pairbox input{outline:none;caret-color:var(--ice)}
-.pairbox input:focus{box-shadow:0 0 16px rgba(111,227,255,.2)}
-.pairbox .go{width:100%;height:52px;margin-top:14px;font:500 14px var(--mono);letter-spacing:.3em;text-transform:uppercase;color:#00141a;background:var(--ice);box-shadow:0 0 18px rgba(111,227,255,.35)}
-.pairbox .go:active{filter:brightness(1.25)}
-/* A tile's parts never shrink: with several tiles the grid used to squeeze the Soundbar's song title to nothing,
-   and the skip button then sat on top of the + button. The tile area scrolls instead (max-height on .tiles). */
+.tile{position:relative;display:flex;flex-direction:column;gap:3px;min-height:84px;padding:12px 16px 13px;border:0;border-radius:18px;background:var(--panel);text-align:left;cursor:pointer}
 .tile>*{flex-shrink:0}
-.tiles{grid-auto-rows:max-content;align-content:start;max-height:58vh}
-.app.home .orb{min-height:130px}
-.tile:has(.skip) strong{padding-right:84px}
-/* the orb fades up when the app opens, as on the wall */
-#orb{animation:orbIn 1.2s ease-out both}
-@keyframes orbIn{from{opacity:0;transform:scale(.96)}}
+.tile:active{background:var(--raised)}
+.tile small{font-size:15px;color:var(--quiet);padding-right:30px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile strong{display:flex;align-items:center;gap:9px;font-size:19px;line-height:1.25;font-weight:var(--light);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.on strong{font-weight:var(--firm)}
+.tile em{font-style:normal;font-size:15px;color:var(--quiet);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.red strong,.tile.red small{color:var(--alert)}
+.tile .more{position:absolute;right:0;top:0;width:48px;height:44px;display:grid;place-items:center;color:var(--quiet)}
+.tile .more svg{width:18px;height:18px}
+.sw{flex:none;width:13px;height:13px;border-radius:50%}
+.meter{display:block;height:6px;margin-top:auto;border-radius:3px;background:#3A4045;overflow:hidden}
+.meter .fill{display:block;height:100%;border-radius:3px;background:var(--accent);transition:width .6s}
+.tile .vrow{gap:10px;margin-top:auto;padding-right:62px}
+.tile .vrow b{display:none}
+.skip{position:absolute;right:14px;bottom:13px;width:52px;height:48px;display:grid;place-items:center;border-radius:12px;background:var(--raised)}
+.vol{flex:none;padding:0 26px 14px}
+
+/* ---------- chat ---------- */
+.page{position:fixed;z-index:4;display:flex;flex-direction:column;background:var(--back);animation:rise .25s}
+.page .top .icon{background:none}
+.ctitle{flex:1;height:48px;padding:0;border:0;background:none;font-size:18px;font-weight:var(--firm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.chat{flex:1;min-height:0;display:flex;flex-direction:column;gap:16px;padding:14px 18px;overflow-y:auto;overscroll-behavior:contain}
+.msg{max-width:88%;overflow-wrap:anywhere}
+.me{align-self:flex-end;padding:10px 16px;border-radius:18px;background:var(--raised);white-space:pre-line}
+.st{align-self:flex-start}
+.priv{color:#C9C7C1}
+.meta{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px}
+.chip{font-size:14px;color:var(--quiet)}
+.empty-chat{margin:auto;color:var(--quiet)}
+.wall .no{display:none}.wall.private{color:var(--quiet)}.wall.private .no{display:block}
+.askbar .stop{display:none}.askbar.busy .stop{display:grid}
+
+/* ---------- windows ---------- */
+.sheet-bg{position:fixed;inset:0;z-index:10;display:none;align-items:flex-end;justify-content:center;background:#0E1012cc}
+.sheet-bg.open{display:flex}
+.sheet{width:100%;max-width:560px;max-height:88%;overflow-y:auto;overscroll-behavior:contain;padding:22px 18px calc(18px + var(--sb));border-radius:24px 24px 0 0;background:var(--panel);animation:rise .3s cubic-bezier(.2,.7,.2,1)}
+.sheet h2{font-size:23px;margin:0 2px 6px}
+.sheet h3{display:flex;align-items:center;justify-content:space-between;font-size:16px;color:var(--quiet);margin:24px 2px 10px}
+.item{padding:14px 16px;margin-bottom:8px;border:0;border-radius:16px;background:var(--raised)}
+.item b{display:block}
+.item span{color:var(--quiet);font-size:16px}
+.row{display:flex;align-items:center;gap:12px}.row div{flex:1}
+.acts{display:flex;gap:8px;margin-top:12px}
+.acts button,.done{min-height:48px;padding:0 16px;border:0;border-radius:13px;background:#363C40;cursor:pointer}
+.acts button{flex:1}
+.acts .yes{background:var(--accent);color:#17191B;font-weight:var(--firm)}
+.none,.hint{color:var(--quiet);margin:0 2px 4px}
+.item .detail{display:block;white-space:pre-wrap;margin-top:4px;max-height:40vh;overflow-y:auto}
+.item .sum{margin-top:6px;white-space:pre-wrap;font-size:16px}
+.st-failed,.st-rolled_back,.st-blocked{color:var(--alert)!important}
+.seg{display:flex;border-radius:14px;background:var(--raised);overflow:hidden}
+.seg button{flex:1;min-height:50px;padding:0 6px;border:0;border-radius:14px;background:none;color:var(--quiet);cursor:pointer}
+.seg button[aria-pressed=true]{background:#3A4045;color:var(--text)}
+.close{width:100%;margin-top:22px}
+.ver{margin:14px 0 0;text-align:center;font-size:13px;color:#7C8286}
+.more:not(.tile *){min-height:44px;padding:0 14px;border:0;border-radius:12px;background:var(--raised);color:var(--text);cursor:pointer}
+.more:disabled{opacity:.5}
+.idea details{margin-top:6px}.idea summary{color:var(--quiet);cursor:pointer;min-height:32px}
+.item.mem .t{display:block;color:var(--text);font-size:17px;white-space:pre-wrap}
+.item.mem small{font-size:15px;color:var(--quiet)}
+.sheet input,.sheet textarea{width:100%;min-height:50px;padding:0 14px;border:0;border-radius:14px;background:var(--raised);font-size:17px;caret-color:var(--accent)}
+.sheet textarea{min-height:88px;padding:12px 14px;resize:vertical}
+.item input,.item textarea{background:#121416}
+.addmem,.jfind{display:flex;gap:8px;margin:4px 0 8px}
+.addmem .btn,.jfind .btn{padding:0 16px}
+.jfind{flex-wrap:wrap}.jfind input[type=search]{flex:1 0 100%}.sheet .jfind input[type=date]{flex:1}
+.newchat{width:100%;margin:14px 0}
+.item.chat{display:block;padding:0}
+.item.chat.cur{background:#30363A}
+.item.chat .open{display:block;width:100%;padding:14px 16px;border:0;background:none;text-align:left;cursor:pointer}
+.item.chat .open b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item.chat .acts{margin:0;padding:0 14px 14px}
+.item.chat input{width:calc(100% - 28px);margin:14px 14px 12px}
+.item.chat .ask-del{display:block;padding:0 16px 12px;color:var(--text)}
+.jlive p{margin-top:6px}
+.jitem{display:block;width:100%;text-align:left;cursor:pointer}
+.jitem em{display:block;margin-top:3px;font-style:normal;color:var(--quiet);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jwhen{color:var(--quiet);margin-bottom:12px}
+.jnotes,.jtrans p{white-space:pre-wrap;line-height:1.5}
+.jtrans{margin-top:18px;padding-top:14px;border-top:1px solid #33393D}.jtrans summary{color:var(--quiet);cursor:pointer;min-height:40px}
+
+.md p,.md ul,.md ol,.md pre,.md .tbl{margin:0 0 .6em}.md>:last-child{margin-bottom:0}
+.md ul,.md ol{padding-left:1.3em}.md li{margin:.15em 0}.md .h,.md th{font-weight:var(--firm)}
+.md code{font-family:ui-monospace,monospace;font-size:.88em;background:var(--raised);padding:1px 5px;border-radius:5px}
+.md pre{overflow-x:auto;background:var(--raised);border-radius:12px;padding:11px 13px}.md pre code{background:none;padding:0}
+.md .tbl{overflow-x:auto}.md table{border-collapse:collapse}.md th,.md td{border-bottom:1px solid #33393D;padding:6px 12px 6px 0;text-align:left;vertical-align:top}
+.md a{color:var(--accent)}
+.steps{font-size:16px;color:var(--quiet);margin-bottom:6px}
+.steps summary{cursor:pointer}.steps .now{min-height:0;color:var(--accent)}
+
+/* ---------- pairing, and short notes ---------- */
+.pair{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:24px;background:var(--back)}
+.pairbox{width:100%;max-width:340px;text-align:center}
+.pairbox h2{font-size:24px;margin-bottom:8px}
+.pairbox p{color:var(--quiet);margin-bottom:18px}
+.pairbox input{width:100%;height:60px;border:0;border-radius:16px;background:var(--panel);text-align:center;font-size:26px;letter-spacing:.2em;outline:none;caret-color:var(--accent)}
+.pairbox .err{color:var(--alert);margin:12px 0 0}
+.pairbox .btn{width:100%;margin-top:16px}
+.toast{position:fixed;left:50%;bottom:calc(112px + var(--sb));z-index:20;width:max-content;max-width:88vw;transform:translateX(-50%);padding:12px 18px;border-radius:15px;background:var(--raised);text-align:center;opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s;pointer-events:none}
+.toast.show{opacity:1;visibility:visible;transition:opacity .15s}
+
+/* a small phone, or the keyboard is open */
+.short #bigTime{font-size:72px}
+.typing #calm,.typing #signs{display:none}
+@media (max-height:700px){#bigTime{font-size:76px}#calm{padding-top:calc(var(--st) + 18px)}.tile{min-height:74px;padding:9px 14px 10px}}
+html.deep img{filter:grayscale(1)}

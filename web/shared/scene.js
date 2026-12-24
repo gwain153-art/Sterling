@@ -65,14 +65,26 @@ export function makeScene(host, {device, phone = false, pixelRatio = 1, onPlaces
 }
 
 /** The colour of text and controls: the lamp's, plain when it's off, and grey in Deep Think. */
-export const accentFor = (s, d = roomLight(s)) => (s.deep ? fromOklch(LOOK.accent.lightness, 0, 0) : accent(lampLight(d).css));
+const accentFor = (s, d = roomLight(s)) => (s.deep ? fromOklch(LOOK.accent.lightness, 0, 0) : accent(lampLight(d).css));
 /** Light the room the way it really is. d: the lamp, when it's being tried out and hasn't been told yet. */
-export function lightUp(scene, s, d = roomLight(s)) {
+function lightUp(scene, s, d = roomLight(s)) {
   const css = accentFor(s, d), root = document.documentElement;
   scene.lamp(lampLight(d), !!d?.cycling);
   scene.accent(css);
   root.style.setProperty("--fade", d?.cycling ? "3s" : `${LOOK.accent.fade}s`);
   root.style.setProperty("--accent", css);
+}
+/** The lamp as it is, unless he's dragging one of its sliders: then as it will be, until the lamp has caught up. */
+export function makeLamp(scene) {
+  let trying = null;
+  return {
+    now(s) {
+      if (trying && Date.now() < trying.until && JSON.stringify(roomLight(s)) === trying.was) return;
+      trying = null;
+      lightUp(scene, s);
+    },
+    preview(s, d) { trying = {was: JSON.stringify(roomLight(s)), until: Date.now() + 5000}; if (d.id === roomLight(s)?.id) lightUp(scene, s, d); },
+  };
 }
 /** Everything else the scene follows. */
 export function follow(scene, s) {
