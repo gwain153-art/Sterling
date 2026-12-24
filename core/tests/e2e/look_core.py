@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from fastapi import Request
@@ -67,6 +68,20 @@ def get_app():
             elif what == "hub":
                 for k, v in a[0].items():
                     setattr(hub, k, v)
+            elif what == "queue":                                 # what Music Assistant says is playing and next, which can be behind
+                home.__dict__.pop("music_queue", None)
+                if a:
+                    item = lambda name: {"media_item": {"name": name, "artists": [{"name": "Band"}]}}
+                    async def queue(entity, now=a[0], then=a[1]):
+                        return {"items": 9, "current_item": item(now), "next_item": item(then)}
+                    home.music_queue = queue
+            elif what == "upgrades":                              # [title, status, hours ago], newest first. [] is none
+                shutil.rmtree(DATA / "upgrades", ignore_errors=True)
+                for title, status, ago in a[0]:
+                    then = time.time() - ago * 3600
+                    hub.upgrades.save(hub.upgrades.queue(title, "") | {"status": status, "created": then, "updated": then, "summary": f"It's in: {title}."})
+            elif what == "feeds":                                 # the calendar and the weather, which nothing looks up by itself here
+                await hub.refresh_feeds()
             elif what == "deep":
                 hub.actions.set_deep(a[0])
             elif what == "private":

@@ -1,7 +1,7 @@
 // The things in the room he can go up close to, and their controls: the same on the wall and the phone. A thing is only
 // here if it's really connected, and only has the buttons it really has.
 import {esc} from "./link.js";
-import {devColour, fmtDeg, isMusic, skipOnce} from "./fmt.js";
+import {cap, devColour, fmtDeg, isMusic, skipOnce} from "./fmt.js";
 import {wxDays} from "./cards.js";
 import {bindSliders, renderSliders, sliderRow} from "./slider.js";
 import {roomLight} from "./accent.js";
@@ -25,7 +25,7 @@ export const ICON = {
 /** Everything that's really here, as [{id, name, device}]. The ids are the room's (room.js, SPOT) or a device's own. */
 export function thingsOf(s) {
   const r = s.room, out = [], taken = new Set();
-  const add = (id, name, device = null) => { out.push({id, name, device}); if (device) taken.add(device.id); };
+  const add = (id, name, device = null) => { out.push({id, name: cap(name), device}); if (device) taken.add(device.id); };
   const light = roomLight(s), music = r.devices.find((d) => isMusic(s, d)), heat = r.devices.find((d) => d.kind === "heating");
   if (light) add("light", light.name, light);
   if (music) add("music", music.name, music);
@@ -67,10 +67,23 @@ export const hueRgb = (h) => [5, 3, 1].map((n) => { const k = (n + h / 60) % 6; 
 const pressed = (on) => `aria-pressed="${on ? "true" : "false"}"`;
 const flip = (act, words, on, sub = "") => `<button class="switch" role="switch" aria-checked="${!!on}" data-do="${act}"><span>${words}${sub ? `<em>${sub}</em>` : ""}</span><i></i></button>`;
 const song = (d) => { const i = (d.track || "").lastIndexOf(" - "); return i > 0 ? [d.track.slice(0, i), d.track.slice(i + 3)] : [d.track || "", ""]; };
+// What's next. The queue is only worth showing if it was looked up during this song: it can be a moment behind a skip, and then
+// it names the song that's playing. Its own name for a song may lack a "(Remastered)", so either may be the longer.
+const AGAIN_MS = 1500, TRIES = 5;
+const about = (q, d) => { const mine = song(d)[0].toLowerCase(), its = (q?.id === d.id && q.now || "").toLowerCase(); return !!mine && !!its && (its.startsWith(mine) || mine.startsWith(its.split(" by ")[0])); };
+/** Keeps x.queue true while the music speaker (d) is up close: ask() looks it up, now and whenever the song, shuffle or
+ *  repeat changes, and again if the answer was still about the last song. Clear x.asked to have it looked up afresh. */
+export function keepNext(x, d, ask) {
+  const key = d ? [d.id, d.track, d.shuffle, d.repeat].join("|") : null, fresh = key !== x.asked;
+  if (!d || fresh || about(x.queue, d)) { clearTimeout(x.timer); x.timer = 0; }
+  if (!d) x.asked = null;
+  else if (fresh) { x.asked = key; x.tries = TRIES; ask(); }
+  else if (!about(x.queue, d) && x.tries > 0 && !x.timer) x.timer = setTimeout(() => { x.timer = 0; x.tries -= 1; ask(); }, AGAIN_MS);
+}
 
 const PANEL = {
   music(d, s, x) {
-    const [title, by] = song(d), main = isMusic(s, d), pic = d.art ? picture(d.art, x.device, x.again) : "", q = x.queue?.id === d.id ? x.queue : null;
+    const [title, by] = song(d), main = isMusic(s, d), pic = d.art ? picture(d.art, x.device, x.again) : "", next = about(x.queue, d) ? x.queue.next : "";
     return `<div class="playing" data-key="now">${pic ? `<img class="art" src="${pic}" alt="">` : ""}<div><b>${esc(title || (d.playing ? "Playing" : "Nothing playing"))}</b>${by ? `<span>${esc(by)}</span>` : ""}</div></div>`
       + `<div class="keys" data-key="keys"><button class="btn round big go" data-do="play" aria-label="${d.playing ? "Pause" : "Play"}">${d.playing ? ICON.pause : ICON.play}</button>`
       + `<button class="btn round" data-do="next" aria-label="Skip to the next song">${ICON.next}</button>`
@@ -79,7 +92,7 @@ const PANEL = {
       + (d.can_repeat ? `<button class="btn round${d.repeat && d.repeat !== "off" ? " on" : ""}" data-do="repeat" aria-label="Repeat: ${{all: "everything", one: "this song"}[d.repeat] || "off"}">${ICON.repeat}${d.repeat === "one" ? "<sub>1</sub>" : ""}</button>` : "") + "</div>"
       + (main ? `<div class="set" data-key="vol" data-id="${esc(d.id)}">${sliderRow("music", "Music volume").replace('<div class="slider"', '<button class="nudge" data-nudge="volume_down" aria-label="Music volume down">−</button><div class="slider"').replace("<b></b>", '<button class="nudge" data-nudge="volume_up" aria-label="Music volume up">+</button><b></b>')}</div>`
         : `<div class="keys" data-key="vol"><button class="btn" data-do="volume_down">Volume down</button><button class="btn" data-do="volume_up">Volume up</button></div>`)
-      + (q?.next ? `<p class="quiet" data-key="next">Next: ${esc(q.next)}</p>` : "");
+      + (next ? `<p class="quiet" data-key="next">Next: ${esc(next)}</p>` : "");
   },
   light(d) {
     return flip("light", d.on ? "On" : "Off", d.on, esc(d.note || ""))
@@ -111,7 +124,7 @@ const PANEL = {
   },
   window(_, s) {
     const now = s.room.weather || "", days = s.forecast || [];
-    return (now ? `<p class="lead" data-key="now">${esc(now.charAt(0).toUpperCase() + now.slice(1))}</p>` : "")
+    return (now ? `<p class="lead" data-key="now">${esc(cap(now))}</p>` : "")
       + (days.length ? wxDays(days) : "");
   },
 };

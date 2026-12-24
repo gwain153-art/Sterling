@@ -1,11 +1,9 @@
 // The phone's windows: the inbox (what needs his OK, reminders, ideas, upgrades and the settings), Sterling's memory, and
 // the work journal. They slide up over whatever he was looking at.
 import {esc} from "/s/shared/link.js";
-import {patch} from "/s/shared/fmt.js";
+import {patch, upLine} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
-const STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
-  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
 const none = (text) => `<div class="none">${text}</div>`;
 const press = (box, on) => box.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(on(b.dataset.v))));
 
@@ -26,7 +24,7 @@ export function makeSheets({send, toast}) {
       + `<div class="acts"><button data-a="${a.id}" data-ok="0">Reject</button><button class="yes" data-a="${a.id}" data-ok="1">Approve</button></div></div>`).join("") : none("Nothing waiting"));
     patch($("reminders"), rems.length ? rems.map((x) => `<div class="item row" data-id="${x.id}"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("") : none("No reminders"));
     $("upWrap").hidden = !ups.length;
-    patch($("upgrades"), ups.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? `, ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join(""));
+    patch($("upgrades"), ups.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(upLine(u))}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join(""));
     const told = (m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`;
     $("pendWrap").hidden = !pend.length;                     // things Sterling couldn't finish yet; it offers to pick them up again
     patch($("pending"), pend.map(told).join(""));
@@ -125,8 +123,13 @@ export function makeSheets({send, toast}) {
   });
 
   return {
-    /** Open one: inbox, memory or journal. */
-    show(which) { show(which); if (which === "journal") listJournal(); },
+    /** Open one: inbox, memory or journal. at: the part of it to start from, or the top. */
+    show(which, at) {
+      show(which);
+      $(which).querySelector(".sheet").scrollTop = 0;
+      if (at) $(at).scrollIntoView();
+      if (which === "journal") listJournal();
+    },
     close() { for (const id of ["inbox", "memory", "journal", "jEntry"]) shut(id); },
     /** The latest from the core. */
     state(s) { inbox(s); journal(s); },
