@@ -4,6 +4,7 @@ Covers: tiles only for discovered devices (all, heating missing, nothing), layou
 overlaps, devices appearing/vanishing without a reload, tiles updated in place (a slider survives updates mid-drag,
 meters glide rather than being rebuilt), and the wall's input
 (pointer hiding, clickable tiles, typing to Sterling, night wake). Wall checks run at 1600x900.
+All of it is true of both looks. The new one opens on Calm, so its dashboard is opened first; run_look.py checks the rest of it.
 """
 import json
 import os
@@ -17,6 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 BASE, SCEN, SHOTS = os.environ["BASE"], Path(os.environ["SCENARIO"]), Path(os.environ["SHOTS"])
 CALLS = SCEN.with_suffix(".calls")
 PIN = "1234"
+NEW = os.environ.get("LOOK", "new") != "classic"
 
 LAMP = ("light.desk_lamp", {"state": "on", "attributes": {"friendly_name": "Desk lamp", "brightness": 153}})
 RAD = ("climate.radiator", {"state": "heat", "attributes": {"friendly_name": "Radiator", "current_temperature": 17.0, "temperature": 20}})
@@ -62,7 +64,15 @@ def overlaps(bs):
 
 def settle(page):
     """Waits for tiles and panels to finish gliding in, so they're measured where they end up."""
-    page.evaluate("Promise.all(document.getAnimations().filter(a => /^(tileIn|hudIn|orbIn)$/.test(a.animationName)).map(a => a.finished))")
+    page.evaluate("Promise.all(document.getAnimations().filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => 0)))")
+
+
+def dashboard(page):
+    """Everything at once: what the old look always shows, and one press away in the new one."""
+    if NEW:
+        page.wait_for_function("() => document.querySelector('#bigTime').textContent !== '--:--'")
+        page.click("#dashB") if "/phone" in page.url else page.keyboard.press("ArrowUp")
+        expect(page.locator("#dash")).to_be_visible()
 
 
 def check_phone(page, names, absent, label):
@@ -77,11 +87,11 @@ def check_phone(page, names, absent, label):
     bs = boxes(page, "#tiles .tile")
     check(not overlaps(bs), f"phone [{label}]: tiles don't overlap")
     if bs:
-        grid = page.eval_on_selector("#tiles", "e => {const r = e.getBoundingClientRect(); return [r.x, r.width]}")
+        wide, gap = page.eval_on_selector("#tiles", "e => {const c = getComputedStyle(e), px = parseFloat; return [e.clientWidth - px(c.paddingLeft) - px(c.paddingRight), px(c.columnGap)]}")
         rows = {}
         for b in bs:
             rows.setdefault(round(b[1]), []).append(b)
-        full = all(abs(sum(b[2] for b in r) + 8 * (len(r) - 1) - (grid[1] - 28)) < 3 for r in rows.values())
+        full = all(abs(sum(b[2] for b in r) + gap * (len(r) - 1) - wide) < 3 for r in rows.values())
         check(full, f"phone [{label}]: every tile row is filled edge to edge (no empty gap)")
 
 
@@ -123,6 +133,7 @@ def main():
         for pg in (phone, wall):
             pg.on("pageerror", lambda e: errors.append(str(e)))
         phone.goto(BASE + "/phone"); wall.goto(BASE + "/wall")
+        dashboard(phone); dashboard(wall)
         for label, devs, names, absent in cases:
             print(f"\n== {label}")
             scenario(*devs, calendar=label != "nothing")  # changed live: no reload, no restart
@@ -172,6 +183,7 @@ def main():
         wall.on("pageerror", lambda e: errors.append(str(e)))
         wall.clock.install()
         wall.goto(BASE + "/wall")
+        dashboard(wall)
         wall.add_style_tag(content="#stage{transition:none!important}")  # read the final dim level, not mid-fade
         expect(wall.locator("#devs .tile")).to_have_count(3, timeout=8000)
         cursor = lambda: wall.evaluate("getComputedStyle(document.querySelector('#devs .tile')).cursor")
