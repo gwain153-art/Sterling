@@ -167,6 +167,7 @@ Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play
 | Restart everything | `sudo docker compose restart` |
 | Is it up? | `curl localhost:8000/api/health` |
 | Change PIN, limits, night hours | edit `.env`, then `./deploy/update.sh` |
+| Update Home Assistant, Music Assistant or Tailscale | stop it, copy its settings folder, change its version in `docker-compose.yml`, then `./deploy/update.sh` |
 
 **The wall:** the pointer appears when you move the mouse and hides after a few idle seconds. Tiles can be clicked, just like on the phone. Start typing to open a text box: Enter sends it to Sterling (the reply is spoken and shown on the wall), Esc closes it. At night, any click, key or mouse move brightens the screen for 60 seconds.
 
