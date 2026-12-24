@@ -172,7 +172,7 @@ function tiles(s) {
   const r = s.room, box = $("tiles"), cold = new Map((s.alerts || []).map((a) => [a.device, a.text]));
   const list = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: cold.has(d.id) ? "Alert: colder than it should be" : devSub(d), on: devOn(d), red: cold.has(d.id),
     lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
-  if (r.calendar) list.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked"});
+  if (s.calendar_on) { const e = (s.agenda || [])[0]; list.push({cal: 1, k: e ? when(e.start) || "Next up" : "Next up", v: e ? e.summary || "Busy" : "Nothing booked"}); }   // the same as in Calm and on the wall
   if (r.weather) {
     const next = (s.forecast || []).find((d) => wxDay(d.date) !== "Today");
     list.push({wx: 1, k: "Weather", v: cap(r.weather), sub: next ? `${wxDay(next.date)}: ${wxCond(next.condition)}, ${wxTemps(next)}` : ""});

@@ -66,6 +66,8 @@ def unwrap(U, I, D, size):
             best, a = (s, *got), s
         else:
             b = s
+    if best is None:
+        raise SystemExit(f"This room has {n} separate surfaces, too many for a light picture {size} pixels across. Use a bigger one.")
     s, x, y = best
     q = (U - lo[I]) * D[:, None] * s
     q = np.where(turn[I][:, None], q[:, ::-1], q) * np.maximum(1, LEAST / np.maximum(e * s, 1e-6))[I]

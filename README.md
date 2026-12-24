@@ -2,8 +2,10 @@
 
 George's room assistant. One brain on the Q558 mini PC, two screens:
 
-- **Wall** (`/wall`): the monitor on the wall. Clock, next event, reminders, lights, music, heating, and the node-network orb that lights up with whatever Sterling touches. Phone chats show here silently, except private ones. Red means something needs you.
-- **Phone** (`/phone`): home (orb, tiles, big ask button) and chat. Inbox for approvals, reminders and the wall's night mode. Private mode keeps a chat on the phone, along with everything that comes of it.
+- **Wall** (`/wall`): the monitor on the wall. Your own room in 3D, lit the colour your lamp really is, with the clock and at most two lines that matter now. Talk to it and Sterling comes forward, with what you asked about beside it. Tap something in the room, or say "show me the music", to go up close and get its controls. One tap, or "show me the dashboard", shows everything at once. Phone chats show here silently, except private ones. Red means something needs you.
+- **Phone** (`/phone`): the same four views, upright. It opens on the room with a talk button under your thumb. The dashboard has the work journal, memory and the Inbox (approvals, reminders and the wall's night mode) along the top. Private mode keeps a chat on the phone, along with everything that comes of it.
+
+**The 3D room** is built from a description kept in `data/room/`, never in this repo: [room/README.md](room/README.md) says how. With no room there, Sterling sits on a plain background and everything else works. Colours, light, camera and sizes are all in `web/shared/look.js`. `LOOK=classic` in `.env` brings the old screens back.
 
 ```
 phone ─┐                      ┌─ Home Assistant ── bulb, heating, Spotify, calendar, phone notifications
@@ -29,9 +31,9 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Sophie's here:** saying or typing "Sophie's here" turns the bedroom light red at 40% and plays "Earned It" by The Weeknd on the Soundbar, then similar songs.
 
-**Work journal:** say "start my work journal" (or press Start in the Work journal section, JOURNAL on the wall or the notebook icon on the phone) and just talk: the Jabra writes down everything, no wake word, until you say "end journal". On the phone, type or dictate with the keyboard's mic. Claude then tidies it into notes in your own plain words with a short title, saved with the date and time and the original transcript (`journal` table in `data/sterling.db`). Past entries are listed newest first, searchable by words and date, and Sterling can be asked about them.
+**Work journal:** say "start my work journal" (or press Start in the Work journal section: Journal on the wall, the notebook icon on the phone's dashboard) and just talk: the Jabra writes down everything, no wake word, until you say "end journal". On the phone, type or dictate with the keyboard's mic. Claude then tidies it into notes in your own plain words with a short title, saved with the date and time and the original transcript (`journal` table in `data/sterling.db`). Past entries are listed newest first, searchable by words and date, and Sterling can be asked about them.
 
-**Deep Think:** the button at the top of the wall switches Sterling's answers to Claude Opus (`STERLING_DEEP_MODEL`, about twice the cost) and fades the whole screen to black, grey and white. It stays on, even through a restart, until you press it again.
+**Deep Think:** the switch on the wall (tap the monitor in the room, or use the dashboard) moves Sterling's answers to Claude Opus (`STERLING_DEEP_MODEL`, about twice the cost) and fades the whole screen to black, grey and white. It stays on, even through a restart, until you press it again.
 
 **Browser:** Sterling can use websites in its own Chrome window on the mini PC ("open OneFile and log two hours of shadowing"). You sign in there yourself; it can't read or type passwords, codes or card numbers. Anything that could submit, send, buy, save or delete waits for your tap in approvals, showing the page and what's in the form, and is refused if the page has changed since.
 
@@ -182,11 +184,12 @@ Your data (chat log, memory facts and rules, reminders, approvals, usage) lives 
 ## For Claude Code working on this repo
 
 - `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (instant device commands only), `brain.py` (Claude lane: persona, tools, streaming, caching), `memorypass.py` (background memory filing and summary), `proactive.py` (briefing, heads-ups), `journal.py` (the work journal), `audience.py` (who may see or hear what), `privacy.py` (secret filter), `costs.py` (prices), `browser.py` (its Chrome window and what needs a tap), `host.py` (client for `deploy/host-helper.py`), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
-- `web/`: `shared/orb.js` (the orb), `shared/link.js` (WebSocket with reconnect), `wall/`, `phone/`. Three.js 0.160 is vendored in `web/vendor/three`, so the wall works offline.
+- `web/`: `wall/`, `phone/`, and what they share in `shared/`: `look.js` (every colour, light, camera and size setting), `accent.js` (the lamp's colour made readable), `views.js` (which of the four views is up), `talk.js` (a conversation on the screen), `scene.js` and `room.js` (the 3D room, drawn only when something changes), `sterling.js` (its shape), `things.js` (the controls up close), `link.js` (WebSocket with reconnect). `classic/` is the old screens, for `LOOK=classic`. Three.js 0.160 is vendored in `web/vendor/three`, so the wall works offline.
+- `room/`: builds the 3D room. Nothing about the real one goes in this repo, and a test checks.
 - Tests: `cd core && pip install -r requirements-dev.txt && pytest`. Run locally in demo mode: `cd core && uvicorn sterling.main:get_app --factory --port 8000`.
 - **No canned answers.** The fast lane is for device commands only. Questions, small talk and anything needing judgement go to Claude; don't add fixed replies (the idea generator is told the same and filters them out).
-- **No fixed text about the room.** Devices come from the `STERLING_AREA` area (`home.py`, `Room.devices`), and tiles, chips (`suggest.py`), Claude's tools (`brain.tools_for`) and the orb are all built from them. If a device isn't connected, it doesn't exist anywhere.
+- **No fixed text about the room.** Devices come from the `STERLING_AREA` area (`home.py`, `Room.devices`), and the tiles, what can be tapped in the room and Claude's tools (`brain.tools_for`) are all built from them. If a device isn't connected, it doesn't exist anywhere.
 - **Upgrades:** approved changes become jobs in `data/upgrades/<id>.json`, run by `deploy/upgrader.py` (see step 9). `data/change-requests.md` is only a log.
-- Tests: `docker build --target test -t sterling-test . && docker run --rm sterling-test`. Browser tests (phone and wall, fake HA): `core/tests/e2e/run.sh`. Upgrader end to end with a fake claude: `core/tests/e2e/upgrader_e2e.sh`.
+- Tests: `docker build --target test -t sterling-test . && docker run --rm sterling-test`. Browser tests: `core/tests/e2e/run.sh` (phone and wall, fake HA), `run_chat.sh` (chats) and `run_look.sh` (the four views). `LOOK=classic` in front of the first two tests the old screens. Upgrader end to end with a fake claude: `core/tests/e2e/upgrader_e2e.sh`.
 - `voice/`: the voice service (`sterling_voice/`: `main.py` turn logic, `audio.py` ALSA, `engines.py` Vosk/Whisper/Kokoro, `text.py`, `listen.py`). It connects to core as device `voice`. Tests: `docker build --target test -t sterling-voice-test voice && docker run --rm sterling-voice-test`.
 - Rules: replies go back to the device that asked; the room only speaks for the wall and the voice service; phone chats mirror to the wall silently unless private; who may be given what is decided in `audience.py` and nowhere else, so anything new that's stored carries its marks and anything that reads it says who it's for; anything that spends, sends or goes past a limit goes through approvals.

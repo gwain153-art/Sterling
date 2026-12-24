@@ -399,6 +399,7 @@ def phone(b):
     check(small == 0, "nothing to tap is smaller than a fingertip")
 
     p.click("#dashB"); check(f.at("dash") and p.locator("#tiles .tile").count() >= 3, "one tap shows everything"); f.wait(900); f.shot("phone-dash")
+    check(f.js("sterling.last.agenda[0].summary") in p.inner_text("#tiles .tile[data-cal]"), "with the same next event as the wall")
     check(f.js("document.documentElement.scrollWidth <= innerWidth"), "nothing runs off the side")
     p.click("#dashB"); check(f.at("calm"), "and another goes back")
     p.locator('.spot[data-id="light"]').click(); check(f.at("light", "zoom") and f.shows("#near"), "tapping the lamp goes up close"); f.wait(1600); f.shot("phone-light")

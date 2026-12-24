@@ -361,18 +361,30 @@ class HomeAssistant:
         """The picture of what's playing, by its Device.art name: (bytes, media type). Only one that's playing now."""
         if (path := self._pictures.get(name)) is None:
             return None
-        try:   # only Home Assistant gets its token; music services keep some pictures on their own sites
-            r = await self.client.get(path) if path.startswith("/") else await self._elsewhere(path)
+        if path.startswith("/"):
+            return await self._picture(self.client, path)
+        # Music services keep some on their own sites, and a radio station can say anything is its logo. So: without Home
+        # Assistant's token, and only where the site can prove who it is, which nothing on the box or the home network can.
+        if not path.startswith("https://"):
+            return None
+        async with httpx.AsyncClient(timeout=8) as c:
+            return await self._picture(c, path)
+
+    @staticmethod
+    async def _picture(client: httpx.AsyncClient, url: str) -> tuple[bytes, str] | None:
+        try:
+            async with client.stream("GET", url) as r:
+                kind, body = r.headers.get("content-type", "").split(";")[0].strip().lower(), b""
+                if r.status_code != 200 or kind not in PICTURES:
+                    return None
+                async for part in r.aiter_bytes():
+                    body += part
+                    if len(body) > PICTURE_MAX:
+                        return None
+                return body, kind
         except httpx.HTTPError as e:
             log.info("no picture: %s", type(e).__name__)
             return None
-        kind = r.headers.get("content-type", "").split(";")[0].strip().lower()
-        return (r.content, kind) if r.status_code == 200 and kind in PICTURES and len(r.content) <= PICTURE_MAX else None
-
-    @staticmethod
-    async def _elsewhere(url: str) -> httpx.Response:
-        async with httpx.AsyncClient(timeout=8, follow_redirects=True) as c:
-            return await c.get(url)
 
     async def events(self, days: float = 1, start: dt.datetime | None = None) -> list[dict]:
         """Calendar events from `start` (default now) for `days` days: [{"summary", "start", "end", "all_day"}]."""

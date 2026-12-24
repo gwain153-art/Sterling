@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from sterling import config
+from sterling import config, fastlane
 from sterling.brain import Turn
 from sterling.home import Device, HomeAssistant
 from sterling.hub import room_rev
@@ -134,6 +134,17 @@ async def test_a_cover_kept_on_another_site_is_fetched_without_home_assistants_t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url, sends", [("http://192.0.2.1/admin", "a picture"), ("ftp://covers.example/a.jpg", "a picture"), ("https://covers.example/a.jpg", "elsewhere")])
+async def test_a_stations_logo_cant_send_sterling_round_the_home_network(monkeypatch, url, sends):
+    home, _, _ = picture_home(url)
+    seen, real = [], httpx.AsyncClient
+    reply = httpx.Response(200, content=b"cover", headers={"content-type": "image/png"}) if sends == "a picture" else httpx.Response(302, headers={"location": "http://192.0.2.1/admin"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**kw, transport=httpx.MockTransport(lambda req: (seen.append(str(req.url)), reply)[1])))
+    assert await home.picture((await home.refresh()).devices[0].art) is None
+    assert not [u for u in seen if "192.0.2.1" in u]
+
+
+@pytest.mark.asyncio
 async def test_a_command_given_during_an_answer_says_so(tmp_path):
     """So the screen can leave the answer where it is. One he says out loud is its own conversation, and one on another
     screen has nothing to do with it."""
@@ -152,6 +163,12 @@ async def test_a_command_given_during_an_answer_says_so(tmp_path):
 
 
 # ---------- "show me the music" ----------
+@pytest.mark.parametrize("words", ["go to bed", "take me to bed", "open the window", "close the window", "put up the heating", "bring up the lights", "go to your room",
+                                   "open the bedroom", "look at that", "show me", "show me my calendar"])
+def test_words_that_arent_about_the_screen_go_to_claude(words):
+    assert fastlane.parse(words) is None
+
+
 PLACES = {"dash": "the dashboard", "calm": "the whole room", "music": "the music, on Demo speaker", "sterling": "Sterling's own controls"}
 
 
@@ -161,7 +178,8 @@ async def look_out(hub, *clients):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("words, to", [("show me the music", "music"), ("dashboard", "dash"), ("back to the room", "calm"), ("go back to the room", "calm"), ("open your settings", "sterling")])
+@pytest.mark.parametrize("words, to", [("show me the music", "music"), ("dashboard", "dash"), ("back to the room", "calm"), ("go back to the room", "calm"), ("open your settings", "sterling"),
+                                       ("open the music", "music"), ("bring up the dashboard please", "dash"), ("zoom in on the soundbar", "music")])
 async def test_asked_out_loud_the_wall_moves_and_nothing_is_said(tmp_path, words, to):
     hub = make(tmp_path)
     phone, wall, voice = await join(hub)
