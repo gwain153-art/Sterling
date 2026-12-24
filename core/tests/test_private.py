@@ -78,6 +78,11 @@ async def say(hub, c, words, *tools, private=False, reply="Very good.", **kw) ->
     return json.dumps(fake.calls[n:], default=str)
 
 
+def result(calls: str, n: int = 0) -> str:
+    """What Claude's nth tool told it, from what say() returned."""
+    return json.loads(calls)[-1]["messages"][-1]["content"][n]["content"]
+
+
 def js(**out):
     return resp("end_turn", text(json.dumps(out)))
 
@@ -148,10 +153,9 @@ async def test_asked_in_the_room_the_list_says_how_many_are_private_not_what_the
     assert WORD not in heard and "The bins" in heard and "1 private left out" in heard
     assert "1 private left out" in hub.brain.client.calls[-1]["messages"][-3]["content"]      # what he's told unasked adds up too
     # nor can the room cancel it, or find out by asking whether there is one like it
-    guess = await say(hub, voice, "cancel the odd one", ("cancel_reminder", {"reminder": WORD[:6]}))
-    other = await say(hub, voice, "cancel the odd one", ("cancel_reminder", {"reminder": "qqqq"}))
-    said = lambda calls: [b["content"] for b in json.loads(calls)[-1]["messages"][-1]["content"] if b["type"] == "tool_result"][0]
-    assert said(guess).replace(WORD[:6], "") == said(other).replace("qqqq", "")
+    guess = result(await say(hub, voice, "cancel the odd one", ("cancel_reminder", {"reminder": WORD[:6]})))
+    other = result(await say(hub, voice, "cancel the odd one", ("cancel_reminder", {"reminder": "qqqq"})))
+    assert guess.replace(WORD[:6], "") == other.replace("qqqq", "")
     assert len(hub.mem.reminders()) == 2
     assert WORD in await say(hub, phone, "what are my reminders", ("list_reminders", {}), private=True)
 
@@ -163,9 +167,7 @@ async def test_a_list_gives_a_quiet_one_its_place_and_its_words_only_when_he_ask
     await say(hub, phone, "remind me about that thing", ("add_reminder", {"text": f"The {WORD}", "when": "in 1 minute", "topic": "health"}))
     await say(hub, phone, "remind me about the bins", ("add_reminder", {"text": "The bins"}))
     for c in (voice, phone):                       # an ordinary phone chat shows on the wall as well
-        n = len(hub.brain.client.calls)
-        await say(hub, c, "what are my reminders", ("list_reminders", {}))
-        listed = json.dumps(hub.brain.client.calls[n:][-1]["messages"][-1], default=str)
+        listed = result(await say(hub, c, "what are my reminders", ("list_reminders", {})))
         assert WORD not in listed and "1. (kept to his phone)" in listed and "2. The bins" in listed
         assert f"1. The {WORD}" in await say(hub, c, "what's the one on my phone", ("list_reminders", {"quiet": True}))
     await say(hub, voice, "cancel the first one", ("cancel_reminder", {"reminder": "1"}))      # the numbers are the same ones
@@ -195,6 +197,35 @@ async def test_what_is_plainly_about_money_or_health_is_quiet_without_anyone_say
     assert WORD in json.dumps(wall.ws.of("state")[-1]["reminders"])
 
 
+@pytest.mark.asyncio
+async def test_his_iphones_list_gives_up_money_and_health_only_when_asked(tmp_path):
+    hub = make(tmp_path)
+    phone, voice = await join(hub, "phone", "voice")
+    hub.home.room.todo_entity = "todo.x"
+    async def todo():
+        return [{"summary": f"Pay {WORD} £20", "due": "2026-12-28", "description": f"{WORD} again"}, {"summary": "Buy milk"}]
+    hub.home.todo = todo
+    for c in (voice, phone):
+        heard = await say(hub, c, "what's on my list", ("iphone_reminders", {}))
+        assert WORD not in heard and "(kept to his phone) (due 2026-12-28)" in heard and "Buy milk" in heard
+        assert f"Pay {WORD}" in await say(hub, c, "who do i owe money", ("iphone_reminders", {"quiet": True}))
+    assert f"Pay {WORD}" in await say(hub, phone, "what's on my list", ("iphone_reminders", {}), private=True)
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_about_money_keeps_its_place_in_the_list(tmp_path):
+    hub = make(tmp_path)
+    phone, voice = await join(hub, "phone", "voice")
+    for title in ("Rain on the wall", f"A {WORD} budget tile"):
+        await say(hub, phone, "propose that", ("request_change", {"title": title, "details": "Add it."}))
+        await hub.approve(phone, hub.mem.approvals()[0]["id"], True)
+    heard = await say(hub, voice, "how are the upgrades going", ("upgrade_status", {}))
+    assert WORD not in heard and '1. "(kept to his phone)" queued\n2. "Rain on the wall" queued' in result(heard)
+    assert WORD in result(await say(hub, voice, "and the one on my phone", ("upgrade_status", {"quiet": True})))
+    await say(hub, voice, "drop the first one", ("remove_upgrade", {"upgrade": "1", "confirm": True}))      # the numbers are the same ones
+    assert WORD in json.dumps(hub.upgrades.jobs()) and len(hub.upgrades.jobs()) == 2                        # but upgrades aren't changed by voice
+
+
 # ---------- conversation ----------
 @pytest.mark.asyncio
 async def test_a_private_exchange_is_only_there_in_a_private_chat(tmp_path):
@@ -210,6 +241,39 @@ async def test_a_private_exchange_is_only_there_in_a_private_chat(tmp_path):
     assert f"worried about the {WORD}" in mine and f"The {WORD} will keep" in mine
     assert WORD not in sent(wall, voice)
     assert WORD in json.dumps(hub.history(phone, 0)) and WORD not in json.dumps(hub.history(wall, 0))
+
+
+@pytest.mark.asyncio
+async def test_money_talk_on_his_phone_isnt_part_of_a_spoken_conversation(tmp_path):
+    """The "Hey Sterling" chat is shared by his phone and the room, and it needn't have been private to be awkward aloud."""
+    hub = make(tmp_path)
+    phone, wall, voice = await join(hub)
+    await say(hub, phone, "how much is in the tin", reply=f"£40, last time you counted the {WORD}.")
+    await say(hub, phone, "sort that out then", ("add_reminder", {"text": f"Count the {WORD} savings"}))     # only what it did says so
+    await say(hub, phone, "is it cold out", reply="Bitterly.")
+    ask = "what were we just talking about"
+    for c in (voice, wall):
+        heard = await say(hub, c, ask)
+        assert WORD not in heard and "in the tin" not in heard and "Bitterly." in heard
+        assert "kept back here" in hub.brain.client.calls[-1]["messages"][-1]["content"]                    # so it can offer to look
+        assert WORD in result(await say(hub, c, "how much was it", ("recall", {"query": "counted", "quiet": True})))
+    # he can carry on with it where he typed it, or with the chat open in front of him
+    assert WORD in await say(hub, phone, ask) and WORD in await say(hub, wall, ask, typed=True)
+    # and what he does ask for out loud is part of the conversation
+    await say(hub, voice, "what do i owe rowan", reply="£15, sir.")
+    assert "15, sir." in await say(hub, voice, "and what was that again")
+
+
+@pytest.mark.asyncio
+async def test_what_sterling_says_unprompted_stays_in_the_conversation(tmp_path):
+    """So that "less of that" still means something, whatever he typed on his phone just before."""
+    hub = make(tmp_path)
+    phone, voice = await join(hub, "phone", "voice")
+    await say(hub, phone, "is it cold out", reply="Bitterly.")
+    await say(hub, phone, "how much is in the tin", reply=f"£40, last time you counted the {WORD}.")
+    hub.mem.log("sterling", "sterling", "The gym is in ten minutes.", kind="proactive")
+    heard = await say(hub, voice, "less of that")
+    assert "The gym is in ten minutes." in heard and WORD not in heard
 
 
 @pytest.mark.asyncio
@@ -276,7 +340,6 @@ async def test_the_recall_tool_never_says_whether_a_private_chat_matched(tmp_pat
     cid = hub.mem.add_chat(private=True)
     await say(hub, phone, f"the tuesday appointment is about the {WORD}", chat=cid, private=True)
     index(hub, monkeypatch)
-    result = lambda calls: json.loads(calls)[-1]["messages"][-1]["content"][0]["content"]
     for quiet in ({}, {"quiet": True}):
         hit = result(await say(hub, voice, "look that up", ("recall", {"query": "tuesday appointment", **quiet})))
         miss = result(await say(hub, voice, "look that up", ("recall", {"query": "xylophone qqqq", **quiet})))
@@ -454,6 +517,19 @@ async def test_old_chats_and_notes_plainly_about_money_wait_to_be_asked_for_too(
     assert "Savings so far" in found and f"from {WORD}" in found
 
 
+@pytest.mark.asyncio
+async def test_a_journal_entry_plainly_about_health_waits_too(tmp_path, monkeypatch):
+    hub = make(tmp_path)
+    phone, voice = await join(hub, "phone", "voice")
+    hub.mem.add_journal("Tuesday", f"The kite needs a {WORD}. Blood test after lunch.", "")
+    hub.mem.add_journal("Wednesday", "The kite flew.", "")
+    index(hub, monkeypatch)
+    heard = await say(hub, voice, "tell me about the kite", ("recall", {"query": "kite"}))
+    assert WORD not in heard and "The kite flew." in heard and "There's more" in heard
+    assert WORD in await say(hub, voice, "tell me about the kite", ("recall", {"query": "kite", "quiet": True}))
+    assert WORD in await say(hub, voice, "what did i write on tuesday", ("journal", {"query": "kite"}))      # he asked for the journal itself
+
+
 def test_changing_what_is_quiet_costs_no_new_vectors(tmp_path):
     (tmp_path / "money.md").write_text("The jar is on the shelf.\n")
     (tmp_path / "garden.md").write_text("The shed is by the hedge.\n")
@@ -605,10 +681,36 @@ async def test_a_calendar_entry_from_a_private_chat_stays_off_the_wall(tmp_path)
     day = {"start": soon.strftime("%Y-%m-%d"), "days": 2}
     for c in (voice, wall, phone):
         heard = await say(hub, c, "what's on", ("calendar", day), ("calendar_find", day))
-        assert WORD not in heard and "Gym" in heard and "1 private" in heard
+        assert WORD not in heard and "Gym" in heard and "1 private" in heard and "a private one, left out" in heard
         assert WORD not in await say(hub, c, "is there anything like that", ("calendar_find", {**day, "query": WORD[:6]}))
     assert WORD in await say(hub, phone, "what's on", ("calendar", day), private=True)
     # the nudge before it starts goes to his phone, and nowhere else
+    hub.brain.client.script = [js(say=f"The {WORD} is in ten minutes.")]
+    await hub.proactive.tick()
+    assert WORD in phone.ws.of("proactive")[-1]["text"] and any(WORD in n for n in hub.home.notifications)
+    assert WORD not in sent(wall, voice)
+
+
+@pytest.mark.asyncio
+async def test_an_entry_plainly_about_health_only_says_he_is_busy(tmp_path):
+    """Nobody marks these, so it goes by the title. The room can still see that the time is taken."""
+    hub = make(tmp_path, proactive=True)
+    hub.mem.set("briefing_date", MORNING.date().isoformat())
+    phone, wall, voice = await join(hub)
+    soon = (dt.datetime.now() + dt.timedelta(minutes=10)).astimezone()
+    title = f"Hospital appointment, {WORD}"
+    hub.home.demo_events = [{"summary": title, "start": soon.isoformat(), "end": "", "all_day": False},
+                            {"summary": "Gym", "start": (soon + dt.timedelta(hours=2)).isoformat(), "end": "", "all_day": False}]
+    hub.home.room.next_event, hub.home.room.next_event_when = title, soon.isoformat()
+    await hub.refresh_feeds(); await hub.push_state()
+    assert [e["summary"] for e in wall.ws.of("state")[-1]["agenda"]] == ["", "Gym"]      # the wall writes "Busy" for one with no title
+    assert [e["summary"] for e in phone.ws.of("state")[-1]["agenda"]] == [title, "Gym"]
+    day = {"start": soon.strftime("%Y-%m-%d"), "days": 2}
+    for c in (voice, wall, phone):
+        heard = await say(hub, c, "what's on", ("calendar", day), ("calendar_find", day))
+        assert WORD not in heard and "Gym" in heard and "Next calendar event: (kept to his phone)" in heard and heard.count(": (kept to his phone)") >= 3
+        assert WORD in await say(hub, c, "when is the hospital", ("calendar_find", {**day, "query": "hospital"}))
+        assert WORD in await say(hub, c, "anything about my health", ("calendar_find", {**day, "quiet": True}))
     hub.brain.client.script = [js(say=f"The {WORD} is in ten minutes.")]
     await hub.proactive.tick()
     assert WORD in phone.ws.of("proactive")[-1]["text"] and any(WORD in n for n in hub.home.notifications)
@@ -789,6 +891,30 @@ def test_anything_that_isnt_his_own_device_counts_as_the_room():
     for kind in ("wall", "voice", "", "tablet", None):
         assert in_room(kind) and shows_in_room(kind, True)
     assert shows_in_room("phone", False) and not shows_in_room("phone", True)
+
+
+@pytest.mark.parametrize("kind, private, offered_to, asked_for", [
+    ("phone", True, (True, True), (True, True)),           # a private chat: everything
+    ("phone", False, (False, False), (False, True)),       # any other is copied to the wall, so it counts as the room
+    ("wall", False, (False, False), (False, True)),
+    ("voice", False, (False, False), (False, True)),
+    ("", False, (False, False), (False, True)),            # nobody in particular: the room
+])
+def test_what_an_answer_is_given_and_what_it_may_look_up(kind, private, offered_to, asked_for):
+    from sterling.audience import ALOUD, asked, offered, screen
+    view = lambda p, q: {"include_private": p, "include_quiet": q}
+    assert offered(kind, private) == view(*offered_to) and asked(kind, private) == view(*asked_for)
+    assert screen(kind) == view(kind == "phone", kind == "phone") and ALOUD == view(False, False)
+
+
+@pytest.mark.parametrize("topic, words", [
+    ("health", ["Doctor's appointment", "GP", "see my GP", "hospital appointment at 3", "Blood test", "pick up the prescription", "started therapy"]),
+    ("money", ["Pay Rowan £20", "it cost $5", "payday", "put it in the ISA", "a lifetime isa", "the credit card bill", "my savings"]),
+    ("", ["Dentist", "MotoGP on Sunday", "Isa's birthday", "Bank holiday", "Work", "the doctor who film", "20 minutes", "", None]),
+])
+def test_words_that_are_plainly_about_money_or_health(topic, words):
+    from sterling.audience import quiet_topic
+    assert {w: quiet_topic(w) for w in words} == dict.fromkeys(words, topic)
 
 
 def test_a_note_is_quiet_by_any_word_in_its_path():

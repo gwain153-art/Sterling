@@ -225,8 +225,8 @@ class Recall:
             for e in self.mem.journal(limit=100000):
                 when = time.strftime("%a %d %b %Y", time.localtime(e["ts"]))
                 for n, piece in enumerate(journal_pieces(e["notes"])):
-                    want[f"journal:{e['id']}#{n}"] = ("journal", f"{e['id']}#{n}", f"{e['title']}, {when}",
-                                                      f"Work journal, {when}: {e['title']}\n{piece}", False, False)
+                    text = f"Work journal, {when}: {e['title']}\n{piece}"
+                    want[f"journal:{e['id']}#{n}"] = ("journal", f"{e['id']}#{n}", f"{e['title']}, {when}", text, False, bool(quiet_topic(text)))
         return want
 
     def sync(self, kinds: tuple[str, ...] = ("fact", "chat", "vault", "journal"), wait: bool = True) -> int:

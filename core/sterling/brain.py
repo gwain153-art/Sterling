@@ -255,6 +255,20 @@ def build_history(msgs: list[dict], budget: int = HISTORY_TOKENS, now: float | N
     return out
 
 
+def fit_to_say(msgs: list[dict]) -> list[dict]:
+    """The messages for an answer given aloud in his room: without the exchanges on his phone that are plainly about money
+    or health (his message, what he added to it, and the reply with what it did). Recall finds those when he asks."""
+    where, hush, n, on_phone = [], set(), 0, False
+    for m in msgs:
+        kind = m.get("kind", "chat")
+        if m["role"] == "user" and kind != "steer":
+            n, on_phone = n + 1, not in_room(m["device"])
+        where.append(0 if kind == "proactive" else n)   # said unprompted: not part of an exchange
+        if on_phone and where[-1] and quiet_topic("\n".join([m["text"]] + [str(a.get("r", "")) for a in m.get("actions") or []])):
+            hush.add(n)
+    return [m for m, i in zip(msgs, where) if i not in hush]
+
+
 def rules_block(rules: list[dict]) -> str:
     if not rules:
         return "George's standing rules: none yet. When he gives you one, it goes here and overrides everything below."
@@ -277,8 +291,7 @@ def _device_prop(devs) -> dict:
 
 
 # On every tool that looks something up: the difference between offering it to the room and being asked (audience.py).
-_QUIET = {"quiet": {"type": "boolean", "description": "True only if money, health or something he keeps quiet is what he's asking about. "
-                    "Without it, where others may see or hear your answer, those come back without their words."}}
+_QUIET = {"quiet": {"type": "boolean", "description": "True only if money, health or something kept quiet is what he's asking about."}}
 
 MEMORY_TOOLS = [
     {"name": "remember", "description": "Save to long-term memory: a durable fact about George (kind=fact), or a standing "
@@ -286,9 +299,9 @@ MEMORY_TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "kind": {"type": "string", "enum": ["fact", "rule"]},
          "text": {"type": "string", "description": "E.g. 'Works as a nurse at St Thomas', usually nights.' or 'Don't mention the weather unless asked.'"},
-         "topic": {"type": "string", "enum": TOPICS, "description": "For facts. Anything about money or health gets that topic, whatever else it's about."},
-         "private": {"type": "boolean", "description": "Facts only. True keeps it to private chats on his phone. In a private chat that's what "
-                     "happens unless you say false. A rule applies everywhere, his room included, so leave anything private out of its wording."}},
+         "topic": {"type": "string", "enum": TOPICS, "description": "For facts. Money or health comes first, whatever else it's about."},
+         "private": {"type": "boolean", "description": "Facts only: true keeps it to private chats, which is what happens in one unless you "
+                     "say false. Rules apply in his room too, so leave anything private out of their wording."}},
          "required": ["kind", "text"]}},
     {"name": "update_memory", "description": "Rewrite a fact or rule you already have (by its id, e.g. 3 for F3) when it changes, "
      "or change whether a fact is private (\"that one's not private\").",
@@ -438,7 +451,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                   "input_schema": {"type": "object", "properties": {
                       "text": {"type": "string"}, "when": {"type": "string"},
                       "topic": {"type": "string", "enum": list(QUIET_TOPICS), "description": "Only if it's about one of these."},
-                      "private": {"type": "boolean", "description": "True if he wants it kept to his phone, and not shown or read out in his room."}},
+                      "private": {"type": "boolean", "description": "True if he wants it kept to his phone, not shown or read out in his room."}},
                       "required": ["text"]}})
     tools.append({"name": "list_reminders", "description": "List George's saved reminders, numbered, with the time each is set for.",
                   "input_schema": {"type": "object", "properties": {**_QUIET}}})
@@ -632,29 +645,35 @@ class Brain:
     def _window(self, chat: int = DEFAULT_CHAT) -> list[dict]:
         """The logged messages this chat's history is built from. The default chat starts at the running summary's
         cut-off (memorypass moves it forward when the chat grows); any other chat is read back by size alone.
-        Private messages are only in it when this is a private chat."""
+        Private messages are only in it when this is a private chat, and an answer said aloud gets less still."""
         msgs = self.mem.recent(250, include_private=self.a.offered["include_private"], visible_only=True, chat=chat)
         after = int(self.mem.get("history_from", "0") or 0) if chat == DEFAULT_CHAT else 0
-        return [m for m in msgs if m["id"] > after]
+        msgs = [m for m in msgs if m["id"] > after]
+        return fit_to_say(msgs) if self.a.asker[2] else msgs
 
     def history(self, chat: int = DEFAULT_CHAT) -> list[dict]:
         """This chat's recent conversation, for Claude."""
         return build_history(self._window(chat), HISTORY_TOKENS if chat == DEFAULT_CHAT else CHAT_TOKENS)
 
-    def _private_note(self, chat: int) -> str:
-        """On his phone: whether this is a private chat, or has private messages he may be referring to. Never in the room."""
+    def _chat_note(self, chat: int) -> str:
+        """Whether this is a private chat or, if it isn't, that there's something in it Claude can't see from here and he may
+        be referring to. The room is never told of a private message."""
+        kind, _, aloud = self.a.asker
         if self.a.offered["include_private"]:
             return "This is a private chat: it stays on his phone, and so does whatever you save, set or propose in it."
-        if not in_room(self.a.asker[0]) and any(m["private"] for m in self.mem.recent(20, visible_only=True, chat=chat)):
+        msgs = self.mem.recent(20, include_private=not in_room(kind), visible_only=True, chat=chat)
+        if any(m["private"] for m in msgs):
             return ("There are private messages in this chat that you can't see from here: if he means something in those, he can "
                     "switch private back on and ask again.")
+        if aloud and len(fit_to_say(msgs)) < len(msgs):
+            return "Something he typed on his phone in this chat is kept back here. If that's what he's asking about, recall finds it with quiet true."
         return ""
 
     def turn_note(self, device: str, text: str, relevant: str = "", chat: int = DEFAULT_CHAT) -> str:
         now = dt.datetime.now().astimezone()
         lines = [f"Now: {now:%A %d %B %Y, %H:%M}.", STYLE.get(device, STYLE["phone"]), "Room right now:", self.a.snapshot()]
-        if private := self._private_note(chat):
-            lines.insert(2, private)
+        if note := self._chat_note(chat):
+            lines.insert(2, note)
         if relevant:
             lines.append(relevant)
         if RULE_HINT.search(text):
@@ -818,7 +837,9 @@ class Brain:
         if words:
             parts.append("Past messages with those words:\n" + "\n".join(
                 f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in words))
-        entries = self.mem.journal(query, limit=5)
+        found = self.mem.journal(query, limit=3)
+        entries = [e for e in found if may["include_quiet"] or not quiet_topic(f"{e['title']}\n{e['notes']}")]
+        held += len(found) - len(entries)
         if entries:
             parts.append("Work journal entries with those words:\n" + "\n".join(
                 f"[{fmt_time(e['ts'])}] {e['title']}: {' '.join(e['notes'].split())[:600]}" for e in entries))
