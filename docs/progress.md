@@ -5,7 +5,7 @@ One row per work order. States: not started, building, waiting for approval, liv
 | Order | What | State | Commit | Numbers |
 |---|---|---|---|---|
 | 01 | Safe to change | live | 8bba959 | exact versions: 0 of 3 before, 3 of 3 after. Home Assistant 2026.12.2 to 2026.12.3, running again in 18 s |
-| 02 | Private means private | waiting for approval | branch `audience-rules` | tests 471 to 536, all passing. A spoken question is ready for Claude in 24 ms (46 before). Every prompt is about 530 tokens longer |
+| 02 | Private means private | live | 8989df0 | tests 471 to 536, all passing. A spoken question is ready for Claude in 24 ms (46 before). Every prompt is about 530 tokens longer |
 | 03 | Better locks, the right day, and an undo for "forget that" | not started | | |
 | 04 | Never cut him off | not started | | |
 | 05 | Hear the words right, and stop binning real requests | not started | | |
@@ -64,3 +64,6 @@ One row per work order. States: not started, building, waiting for approval, liv
 - **For orders 12, 14 and 23:** use the same two marks, and pass lists through `allowed()`.
 - What was already stored is marked once, on the first start (`_mark_what_is_there` in `memory.py`). Only counts are logged.
 - To undo: revert the merge and deploy. Tried on a copy: the code from before runs on a database this has changed.
+- Deployed with `deploy/update.sh` in 20 s, with Sterling out for 16 s of it. The voice service reads the same `.env`, so a changed setting restarts it too. The other containers weren't touched.
+- Checked live: the one-off marking did what it did on a copy; the wall lists senders without subjects; three questions typed silently on the wall gave the right answers (nothing quiet when it wasn't asked for, and the right note when it was); five minutes of logs.
+- Not checked yet: the reminder test with his phone, and a spoken question. Both need him in the room.
