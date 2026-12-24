@@ -6,7 +6,9 @@ Routing rules:
 - Voice: the voice service (Jabra speakerphone) connects as device "voice". What George says to it shows on
   the wall as the wall's own question and answer, and the voice service speaks the reply. When it is
   connected it also speaks the wall's typed answers and reminders (the wall's browser voice is then unused).
-- Private mode on the phone keeps its chats off the wall.
+- Private mode on the phone keeps its chats off the wall, and everything that comes of them: reminders, approvals,
+  upgrades, calendar entries. What's about money or health is kept to the phone too, unless he asked for it in the room.
+  audience.py decides what each screen and the voice service may have.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from fastapi import WebSocket
 
 from . import fastlane
 from .actions import HA, Actions, Result, fmt_due, fmt_time, names
+from .audience import in_room, screen
 from .brain import Brain, Turn, strip_records, tools_for
 from .ideas import Ideas
 from .journal import Journal
@@ -81,7 +84,7 @@ DEMO_MAIL = [{"from": "Smile Dental", "subject": "Your appointment on Friday", "
 
 
 def mail_item(m: dict) -> dict:
-    """What the wall shows of an email: who it's from, the subject, when, read or not. Never the body."""
+    """What a screen shows of an email: who it's from, when, read or not, and on his phone the subject. Never the body."""
     try:
         when = parsedate_to_datetime(m["date"]).isoformat()
     except (TypeError, ValueError):
@@ -129,11 +132,11 @@ class Hub:
         self.brain.journal = self.journal
         self.recall = None
         if settings.recall and getattr(self.brain, "recall", None) is None:
-            self.recall = Recall(memory, Embedder(settings.embed_models), settings.vault_dir)
+            self.recall = Recall(memory, Embedder(settings.embed_models), settings.vault_dir, settings.vault_quiet)
             self.brain.recall = self.recall
         self._recall_next = 0.0      # monotonic time of the next index refresh
         self.agenda: list[dict] = []  # the wall's calendar panel: the next few events
-        self.mail: list[dict] = []    # the wall's mail panel: the newest inbox emails (sender and subject only)
+        self.mail: list[dict] = []    # the mail panel: the newest inbox emails (snapshot leaves the subject off the wall)
         self.forecast: list[dict] = []  # the Weather panels: the next few days from Home Assistant's weather entity
         self._feeds_next = 0.0
         self._mail_status = ""
@@ -164,6 +167,11 @@ class Hub:
         for c in list(self.clients):
             await self._send(c, msg)
 
+    async def tell(self, msg: dict, kept: bool) -> None:
+        """Everyone, or if it's kept to his phone, only George's own devices: nothing in the room."""
+        for c in [c for c in self.clients if not (kept and in_room(c.kind))]:
+            await self._send(c, msg)
+
     def night(self) -> bool:
         if self.night_override is not None:
             return self.night_override
@@ -180,15 +188,22 @@ class Hub:
                 d["note"] = away["text"] if away and d["id"] in away["ids"] and not d["on"] else ""
         return room
 
-    def snapshot(self) -> dict:
+    def snapshot(self, kind: str = "") -> dict:
+        """What this kind of client may know. The room (and anyone unnamed) gets no more of an email than who sent it."""
+        may, his, room = screen(kind), not in_room(kind), self.room_state()
+        agenda = self.mem.events_for(self.agenda, **may)
+        mail = self.mail if self.actions.gmail and self.actions.gmail.connected else DEMO_MAIL if self.s.demo else []
+        coming = {"summary": room.get("next_event", "")}
+        if self.mem.events_for([coming], **may) != [coming]:
+            room["next_event"] = room["next_event_when"] = ""
         return {
             "t": "state",
-            "room": self.room_state(),
+            "room": room,
             "reminders": [{"id": r["id"], "text": r["text"], "due": r["due"], "when": fmt_due(r["due"]) if r["due"] else ""}
-                          for r in self.mem.reminders()],
-            "approvals": self.mem.approvals(),
+                          for r in self.mem.reminders(**may)],
+            "approvals": self.mem.approvals(**may),
             "missed": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.missed()],
-            "pending": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.pending()],
+            "pending": [{"id": m["id"], "text": m["text"], "when": fmt_time(m["ts"])} for m in self.mem.pending(**may)],
             "night": self.night(),
             "deep": self.actions.deep(),
             "away_light": self.actions.away_light(),
@@ -198,18 +213,19 @@ class Hub:
             "demo": self.s.demo,
             "claude": self.brain.available,
             "nodes": self.nodes(),
-            "upgrades": self.upgrades.list(),
-            "ideas": self.ideas.list(),
+            "upgrades": self.upgrades.list(**may),
+            "ideas": self.ideas.list() if his else [],   # shown on his phone only
             "ideas_on": self.ideas.available,
             "ideas_busy": self.ideas.busy,
             "journal": self.journal.state(),
             "version": self.version,
             "area": self.s.area.replace("_", " "),
             "jabra": {"on": self.voice_on(), "muted": self.actions.jabra_muted()},
-            "agenda": self.agenda,
-            "calendar_on": self.home.room.calendar or bool(self.actions.gmail and self.actions.gmail.connected),
+            "agenda": agenda,
+            # With only private entries left out of it, the panel goes: "nothing on" would be wrong.
+            "calendar_on": (self.home.room.calendar or bool(self.actions.gmail and self.actions.gmail.connected)) and bool(agenda or not self.agenda),
             "mail": {"status": self.actions.gmail.status() if self.actions.gmail else "not set up",
-                     "items": self.mail if self.actions.gmail and self.actions.gmail.connected else DEMO_MAIL if self.s.demo else []},
+                     "items": mail if his else [{**m, "subject": ""} for m in mail]},
             "forecast": self.forecast if self.home.room.weather_entity else [],
             # The two sliders: the music (the Soundbar's own volume, in room) and Sterling's speaking voice.
             "volume": {"music": music.id if (music := self.actions.music_speaker()) else None,
@@ -242,7 +258,11 @@ class Hub:
         return any(c.kind == "voice" for c in self.clients)
 
     async def push_state(self) -> None:
-        await self.everyone(self.snapshot())
+        states: dict[bool, dict] = {}   # one for the room, one for his phone
+        for c in list(self.clients):
+            if (room := in_room(c.kind)) not in states:
+                states[room] = self.snapshot(c.kind)
+            await self._send(c, states[room])
 
     # ---------- connections ----------
     async def join(self, c: Client) -> None:
@@ -255,7 +275,7 @@ class Hub:
             await self._send(c, {"t": "journal", "on": self.journal.jabra})  # and a journal entry being dictated
             await self.push_state()  # the orb gains its Voice node
         else:
-            await self._send(c, self.snapshot())
+            await self._send(c, self.snapshot(c.kind))
         if c.kind == "phone":
             await self._send(c, self.history(c, DEFAULT_CHAT))
             await self._send(c, self.memory_state())
@@ -265,14 +285,14 @@ class Hub:
 
     # ---------- chats (the Chats tab on the phone and the wall) ----------
     def chats_state(self, c: Client) -> dict:
-        """Every chat with its title and when it was last used. Private phone chats stay off the wall."""
+        """Every chat with its title and when it was last used. Private chats stay on his phone."""
         return {"t": "chats", "chats": [{"id": x["id"], "title": x["title"], "default": x["default"],
                                          "when": dt.datetime.fromtimestamp(x["updated"]).astimezone().isoformat() if x["updated"] else ""}
-                                        for x in self.mem.chats(include_private=c.kind == "phone")]}
+                                        for x in self.mem.chats(include_private=not in_room(c.kind))]}
 
     def history(self, c: Client, chat: int) -> dict:
         """One chat's messages, to show when it's opened (the wall never sees private ones)."""
-        msgs = self.mem.recent(40, include_private=c.kind == "phone", chat=chat)
+        msgs = self.mem.recent(40, include_private=not in_room(c.kind), chat=chat)
         return {"t": "history", "chat": chat,
                 "messages": [{"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in msgs]}
 
@@ -281,7 +301,7 @@ class Hub:
             await self._send(c, self.chats_state(c))
 
     def _chat_ok(self, c: Client, chat: int) -> bool:
-        return self.mem.has_chat(chat) and not (c.kind == "wall" and self.mem.chat_private(chat))
+        return self.mem.has_chat(chat) and not (in_room(c.kind) and self.mem.chat_private(chat))
 
     async def chat_op(self, c: Client, msg: dict) -> None:
         """George starts, opens, renames or deletes a chat (each screen asks him before it sends a delete)."""
@@ -291,7 +311,7 @@ class Hub:
         except (TypeError, ValueError):
             return
         if op == "new":
-            cid = self.mem.add_chat(private=c.kind == "phone" and bool(msg.get("private")))
+            cid = self.mem.add_chat(private=not in_room(c.kind) and bool(msg.get("private")))
             await self.push_chats()
             await self._open(c, cid)
         elif op == "open":
@@ -315,7 +335,7 @@ class Hub:
         c.chat = chat
         await self._send(c, self.history(c, chat))
         t = self.turns.get(chat)
-        if t is not None and not (t.private and c.kind == "wall"):
+        if t is not None and not (t.private and in_room(c.kind)):
             await self._send(c, {"t": "busy", "chat": chat, "on": True, "steps": t.steps, "text": t.text[t.cut or 0:]})
 
     def _viewers(self, c: Client, chat: int) -> list[Client]:
@@ -368,6 +388,7 @@ class Hub:
     # ---------- incoming ----------
     async def handle(self, c: Client, msg: dict) -> None:
         kind = msg.get("t")
+        self.actions.asker = (c.kind, False, False)   # until a message says more: this isn't still the last one's asker
         if kind == "say":
             try:
                 chat = int(msg.get("chat") or DEFAULT_CHAT)
@@ -380,7 +401,7 @@ class Hub:
                 turn = self.turns.get(int(msg.get("chat") or DEFAULT_CHAT))
             except (TypeError, ValueError):
                 return
-            if turn is not None and not (turn.private and c.kind == "wall"):
+            if turn is not None and not (turn.private and in_room(c.kind)):
                 turn.stop()
         elif kind == "chat" and c.kind in ("wall", "phone"):
             await self.chat_op(c, msg)
@@ -527,6 +548,7 @@ class Hub:
             await self._send(c, {"t": "toast", "text": "That chat has been deleted. Start a new one or pick another."})
             await self._send(c, self.chats_state(c))
             return
+        private = private or self.mem.chat_private(chat)   # a chat that began private stays private, whatever the switch says now
         if c.kind == "voice" and self.journal.jabra and intent is None:
             j = fastlane.parse(text)
             if not (j and j.name == "journal"):   # an entry is being dictated: written down, not answered
@@ -611,9 +633,10 @@ class Hub:
         for x in audience:
             await self._send(x, {"t": "route", "labels": result.route})
         self.mem.log("sterling", "sterling", result.reply, private, kind=result.kind, actions=result.actions, chat=chat)
-        for a in result.actions or []:   # what failed is kept, so upgrade ideas go after the causes
+        for a in result.actions or []:   # what failed is kept, so upgrade ideas go after the causes (in a private chat, only which tool)
             if not a.get("ok", True) and a.get("r"):
-                self.mem.add_failure("failed", a["r"], "" if private else text)
+                what = f"{a.get('tool') or (intent.name if intent else 'A tool')} failed in a private chat" if private else a["r"]
+                self.mem.add_failure("failed", what, "" if private else text)
         # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser. Typed chats are only read.
         out = {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "chat": chat, "typed": typed, "quick": turn is None}
         if turn is not None and turn.cut is not None:   # he added something part-way: only what's been said since goes below it
@@ -716,16 +739,18 @@ class Hub:
             await self._send(c, {"t": "journal_entry", "entry": e} if e else {"t": "toast", "text": "That entry isn't there any more."})
 
     async def approve(self, c: Client, aid: int, ok: bool) -> None:
-        item = self.mem.resolve_approval(aid, ok)
+        """George's tap. One that's kept to his phone can only be answered there, and what comes of it stays there."""
+        item = self.mem.resolve_approval(aid, ok, **screen(c.kind))
         if not item:
             return
+        kept = item["private"] or item["quiet"]
         if ok:
-            result = await self.actions.run_approved(item["action"], aid)
-            await self.everyone({"t": "route", "labels": ["Claude"] + result.route})
+            result = await self.actions.run_approved(item["action"], aid, item["private"], item["quiet"])
+            await self.tell({"t": "route", "labels": ["Claude"] + result.route}, kept)
             text = result.reply
         else:
             text = f"Cancelled: {item['title']}."
-        self.mem.log("sterling", "sterling", text, kind="notice")
+        self.mem.log("sterling", "sterling", text, kept, kind="notice")
         await self._send(c, {"t": "msg", "role": "sterling", "text": text, "chips": ["Approvals"]})
         await self.push_state()
 
@@ -782,7 +807,7 @@ class Hub:
 
         for r in self.mem.due_reminders():
             self.mem.mark_notified(r["id"])
-            await self.everyone({"t": "reminder", "text": r["text"]})
+            await self.tell({"t": "reminder", "text": r["text"]}, kept=r["private"] or r["quiet"])
             await self._notify(f"Reminder: {r['text']}")
             changed = True
 
@@ -846,15 +871,14 @@ class Hub:
 
     async def check_upgrades(self) -> bool:
         """Announce each upgrade that finished (done, failed, rolled back, blocked), once.
-        Same routing as reminders: phones and a phone notification; the wall too, except at night."""
+        Same routing as reminders: phones and a phone notification; the wall too, except at night or if it's kept to his phone."""
         jobs = self.upgrades.jobs()
         for j in reversed(jobs):  # oldest first
             if j["status"] in FINISHED and not self.mem.announced(j["id"], j["status"]):
                 self.mem.mark_announced(j["id"], j["status"])
-                text = self.upgrades.describe(j)
-                self.mem.log("sterling", "sterling", text, kind="notice")
-                msg = {"t": "upgrade", "status": j["status"], "title": j.get("title", ""), "text": text}
-                await (self.to("phone", msg) if self.night() else self.everyone(msg))
+                text, kept = self.upgrades.describe(j), bool(j.get("private") or j.get("quiet"))
+                self.mem.log("sterling", "sterling", text, kept, kind="notice")
+                await self.tell({"t": "upgrade", "status": j["status"], "title": j.get("title", ""), "text": text}, kept or self.night())
                 await self._notify(text)
         seen = [(j["id"], j["status"], j.get("updated")) for j in jobs]
         moved = self._upgrades_seen is not None and seen != self._upgrades_seen
@@ -1052,7 +1076,7 @@ class Hub:
         out loud or typed on the wall, and a private phone chat stays off the wall."""
         kind, private, aloud = asker
         self.mem.log("sterling", "sterling", text, private, kind="notice")
-        self.mem.add_failure("late", text)
+        self.mem.add_failure("late", "Music asked for in a private chat failed after the reply" if private else text)
         msg = {"t": "proactive", "label": "Music", "text": text, "route": [HA], "speak": False}
         await self.to("phone", msg)
         if not private and (kind in ("wall", "voice") or not self.night()):

@@ -14,6 +14,8 @@ import secrets
 import time
 from pathlib import Path
 
+from .audience import allowed
+
 STATUSES = ("queued", "running", "testing", "deploying", "done", "failed", "rolled_back", "waiting", "blocked")
 ACTIVE = ("queued", "running", "testing", "deploying", "waiting")
 FINISHED = ("done", "failed", "rolled_back", "blocked")
@@ -79,17 +81,18 @@ class Upgrades:
             self.dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self.dir, 0o777)  # the runner on the host must be able to update jobs
 
-    def queue(self, title: str, details: str, approval_id: int | None = None) -> dict:
-        """One approved upgrade -> one job. Never batched."""
+    def queue(self, title: str, details: str, approval_id: int | None = None, private: bool = False, quiet: bool = False) -> dict:
+        """One approved upgrade -> one job. Never batched. private, quiet: the marks its approval had (audience.py)."""
         self._ensure_dir()
         now = time.time()
         job = {"id": new_id(now), "title": title.strip()[:120], "details": details.strip(), "status": "queued",
                "approval_id": approval_id, "created": now, "updated": now, "summary": "", "reason": "",
-               "history": [{"status": "queued", "at": now}]}
+               "history": [{"status": "queued", "at": now}],
+               **{mark: True for mark, on in (("private", private), ("quiet", quiet)) if on}}
         write_json(self.dir / f"{job['id']}.json", job)
         return job
 
-    def jobs(self) -> list[dict]:
+    def jobs(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
         """All jobs, newest first. Unreadable or half-written files are skipped."""
         out = []
         if not self.dir.exists():
@@ -103,11 +106,12 @@ class Upgrades:
                 continue
             if isinstance(j, dict) and j.get("id") and j.get("status") in STATUSES:
                 out.append(j)
-        return sorted(out, key=lambda j: j.get("created", 0), reverse=True)
+        return sorted(allowed(out, include_private, include_quiet), key=lambda j: j.get("created", 0), reverse=True)
 
-    def numbered(self) -> str:
-        """Every entry, numbered newest first: the numbers remove_upgrade and edit_upgrade take."""
-        return "\n".join(f"{i}. \"{j.get('title', '')}\" {j['status']}" for i, j in enumerate(self.jobs(), 1))
+    def numbered(self, jobs: list[dict] | None = None) -> str:
+        """Every entry, numbered newest first: the numbers remove_upgrade and edit_upgrade take.
+        jobs, here and below: only these."""
+        return "\n".join(f"{i}. \"{j.get('title', '')}\" {j['status']}" for i, j in enumerate(self.jobs() if jobs is None else jobs, 1))
 
     def save(self, job: dict) -> None:
         write_json(self.dir / f"{job['id']}.json", job)
@@ -118,11 +122,12 @@ class Upgrades:
         for suffix in (".json", ".log"):
             (self.dir / f"{job_id}{suffix}").unlink(missing_ok=True)
 
-    def list(self, limit: int = 8) -> list[dict]:
+    def list(self, limit: int = 8, **may) -> list[dict]:
+        """may: include_private and include_quiet."""
         return [{"id": j["id"], "title": j.get("title", ""), "status": j["status"],
                  "summary": j.get("summary") or j.get("reason") or "", "when": ago(j.get("updated")),
                  "updated": j.get("updated") or 0}
-                for j in self.jobs()[:limit]]
+                for j in self.jobs(**may)[:limit]]
 
     @staticmethod
     def describe(j: dict) -> str:
@@ -132,16 +137,16 @@ class Upgrades:
         extra = j.get("summary") if j["status"] == "done" else (j.get("reason") or j.get("summary"))
         return f"{head}. {extra}".strip() if extra else f"{head}."
 
-    def status_text(self) -> str:
-        jobs = self.jobs()
+    def status_text(self, jobs: list[dict] | None = None) -> str:
+        jobs = self.jobs() if jobs is None else jobs
         if not jobs:
             return "There are no upgrades yet."
         active = [j for j in jobs if j["status"] in ACTIVE]
         shown = active or jobs[:1]
         return " ".join(self.describe(j) for j in shown[:3])
 
-    def summary_for_claude(self) -> str:
-        jobs = self.jobs()[:5]
+    def summary_for_claude(self, jobs: list[dict] | None = None) -> str:
+        jobs = (self.jobs() if jobs is None else jobs)[:5]
         if not jobs:
             return "Upgrades: none yet."
         return "Upgrades (newest first): " + "; ".join(

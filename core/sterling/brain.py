@@ -6,6 +6,8 @@ The prompt is built for prompt caching, most stable first (tools, then system, t
   3. what Sterling knows about George, and a summary of older chats   <- cache breakpoint
   4. the conversation history                                       <- cache breakpoint
   5. this turn: George's message, then a system note with the time, where he is, and the room
+The first three are the same wherever he is, so nothing private or quiet goes in them (audience.py). A private chat gets
+those in its note and history. Any other answer may be seen or heard in his room, so it has to look the quiet ones up.
 Replies stream: the hub gets each piece of text as it's written.
 """
 from __future__ import annotations
@@ -21,6 +23,7 @@ from dataclasses import dataclass, field
 
 from . import costs
 from .actions import Actions, Result, fmt_time
+from .audience import ALOUD, QUIET_TOPICS, in_room, quiet_topic
 from .fastlane import parse_when
 from .host import SERVICES, SETTINGS
 from .memory import DEFAULT_CHAT
@@ -47,8 +50,9 @@ Memory
 - Each turn's note may also list memory matched to his message: other facts, past chats, and his own notes (his brain vault, which he keeps with Claude). Use what helps and ignore the rest. Notes carry a status and an updated date: paused, done, dead or archived means not current, and a time-relative claim in an old note ("next week") has probably expired.
 - When he tells you something durable about himself (who he is, work, routine, people, preferences, plans), save it with remember. If it changes something you already know, use update_memory on that fact instead of adding another. Don't save small talk or one-offs.
 - When he says "from now on", "always", "never", "stop doing X", "don't tell me about X", "less of that" or the like, save it as a rule with remember straight away, confirm in a few words, and follow it from then on.
-- He keeps separate chats (the Chats tab), like threads; spoken "Hey Sterling" conversations are their own chat. The conversation you see is this chat's only, but your memory is shared by every chat: what you save in one is known in all, and recall searches them all.
+- He keeps separate chats (the Chats tab), like threads; spoken "Hey Sterling" conversations are their own chat. The conversation you see is this chat's only, but your memory is shared by every chat (private ones aside): what you save in one is known in all, and recall searches them all.
 - Never invent facts about him. If you don't know, use recall before saying so: it searches everything you remember, his past messages and his notes.
+- Other people come into his room, and an ordinary phone chat shows on the wall there. So unless this is a private chat (a switch in his phone app), you aren't given anything that was said in one or came of it, and whatever is about money or health, or in notes he keeps quiet, is held back: it shows as "(kept to his phone)", or recall says there's more. If that's what he's asking about, look it up with quiet true. If it isn't, say at most that there's something on his phone, not what kind. If he's after something you can't find at all, it may be in a private chat: say he can ask you there. His phone's own screens show him everything.
 - Never save passwords, PINs, card or bank numbers, codes or keys, even if asked.
 - Asked what you know about him, give a straight, complete answer from your memory, plainly.
 
@@ -95,7 +99,7 @@ RULE_HINT = re.compile(r"\b(from now on|from today|going forward|always|never|st
                        r"when|want you to))\b", re.I)
 
 RECALL_TOOL_MIN = 0.45   # the recall tool digs deeper than the automatic matches
-TOPICS = ["about", "work", "routine", "people", "preferences", "plans", "home", "health", "other"]
+TOPICS = ["about", "work", "routine", "people", "preferences", "plans", "home", "health", "money", "other"]
 
 MAX_TOKENS = 16000
 MAX_STEPS = 30             # tool rounds per turn, so multi-step requests (above all in the browser) can finish
@@ -272,25 +276,33 @@ def _device_prop(devs) -> dict:
             "description": "Which one. Leave out to use " + ("all of them." if len(devs) > 1 else "the only one.")}
 
 
+# On every tool that looks something up: the difference between offering it to the room and being asked (audience.py).
+_QUIET = {"quiet": {"type": "boolean", "description": "True only if money, health or something he keeps quiet is what he's asking about. "
+                    "Without it, where others may see or hear your answer, those come back without their words."}}
+
 MEMORY_TOOLS = [
     {"name": "remember", "description": "Save to long-term memory: a durable fact about George (kind=fact), or a standing "
      "instruction he gave (kind=rule), in a short sentence in your own words. Never passwords, PINs, card or bank numbers, codes or keys.",
      "input_schema": {"type": "object", "properties": {
          "kind": {"type": "string", "enum": ["fact", "rule"]},
          "text": {"type": "string", "description": "E.g. 'Works as a nurse at St Thomas', usually nights.' or 'Don't mention the weather unless asked.'"},
-         "topic": {"type": "string", "enum": TOPICS, "description": "For facts."}},
+         "topic": {"type": "string", "enum": TOPICS, "description": "For facts. Anything about money or health gets that topic, whatever else it's about."},
+         "private": {"type": "boolean", "description": "Facts only. True keeps it to private chats on his phone. In a private chat that's what "
+                     "happens unless you say false. A rule applies everywhere, his room included, so leave anything private out of its wording."}},
          "required": ["kind", "text"]}},
-    {"name": "update_memory", "description": "Rewrite a fact or rule you already have (by its id, e.g. 3 for F3) when it changes.",
+    {"name": "update_memory", "description": "Rewrite a fact or rule you already have (by its id, e.g. 3 for F3) when it changes, "
+     "or change whether a fact is private (\"that one's not private\").",
      "input_schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["fact", "rule"]},
-                                                        "id": {"type": "integer"}, "text": {"type": "string"}},
-                      "required": ["kind", "id", "text"]}},
+                                                        "id": {"type": "integer"}, "text": {"type": "string", "description": "Leave out to keep the words."},
+                                                        "private": {"type": "boolean", "description": "Facts only, as for remember."}},
+                      "required": ["kind", "id"]}},
     {"name": "forget", "description": "Delete a fact or rule (by its id) when George asks you to forget it or it's no longer true.",
      "input_schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["fact", "rule"]}, "id": {"type": "integer"}},
                       "required": ["kind", "id"]}},
     {"name": "recall", "description": "Search everything you remember about George: facts, his past messages to you (with your "
      "replies), his work journal and his own notes (projects, money, work, people, plans). Use it before saying you don't know something about him.",
-     "input_schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you're looking for, in a few words or a question."}},
-                      "required": ["query"]}},
+     "input_schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you're looking for, in a few words or a question."},
+                                                        **_QUIET}, "required": ["query"]}},
     {"name": "journal", "description": "Read George's work journal (the entries he dictated, tidied into notes), newest first: "
      "by date, by keywords, or both; with neither, the latest entries. Use it when he asks what he wrote or said in his journal. "
      "He starts and ends an entry himself by saying \"start my work journal\" and \"end journal\".",
@@ -423,15 +435,19 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         tools.append({"name": "stop_alarm", "description": "Stop the alarm that's going off now, or snooze it for nine minutes.",
                       "input_schema": {"type": "object", "properties": {"snooze": {"type": "boolean"}}}})
     tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
-                  "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "when": {"type": "string"}}, "required": ["text"]}})
+                  "input_schema": {"type": "object", "properties": {
+                      "text": {"type": "string"}, "when": {"type": "string"},
+                      "topic": {"type": "string", "enum": list(QUIET_TOPICS), "description": "Only if it's about one of these."},
+                      "private": {"type": "boolean", "description": "True if he wants it kept to his phone, and not shown or read out in his room."}},
+                      "required": ["text"]}})
     tools.append({"name": "list_reminders", "description": "List George's saved reminders, numbered, with the time each is set for.",
-                  "input_schema": {"type": "object", "properties": {}}})
+                  "input_schema": {"type": "object", "properties": {**_QUIET}}})
     if getattr(room, "todo_entity", ""):
         tools.append({"name": "iphone_reminders", "description": "Read the reminders on George's iPhone (synced through Home Assistant). These are "
                       "separate from the ones you hold (list_reminders): check both whenever he asks about his reminders, to-dos, or something "
                       "he may have noted down, such as when to cancel a trial. Read-only: you can't tick off, change or delete them, so say so if "
                       "asked. Only bring them up when he asks; to be reminded at a time, save one with add_reminder.",
-                      "input_schema": {"type": "object", "properties": {}}})
+                      "input_schema": {"type": "object", "properties": {**_QUIET}}})
     tools.append({"name": "pending_request", "description": "Notes of things George asked for that you couldn't finish (music that "
                   "wouldn't start, a service that was down, a job that needs something first), so you can pick them up later "
                   "without him repeating himself. save: one line in your own words, when a request fails and can't be finished "
@@ -439,7 +455,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                   "input_schema": {"type": "object", "properties": {
                       "action": {"type": "string", "enum": ["save", "list", "clear"]},
                       "text": {"type": "string", "description": "save: what he wanted and what stopped it."},
-                      "which": {"type": "string", "description": "clear: its number, e.g. '3', or words from it."}},
+                      "which": {"type": "string", "description": "clear: its number, e.g. '3', or words from it."}, **_QUIET},
                       "required": ["action"]}})
     tools.append({"name": "cancel_reminder", "description": "Cancel one saved reminder, by its number from list_reminders or by its text.",
                   "input_schema": {"type": "object", "properties": {"reminder": {"type": "string", "description": "E.g. '2' or 'call mum'."}},
@@ -476,7 +492,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "input_schema": {"type": "object", "properties": {
                           "query": {"type": "string", "description": "Words in the event, e.g. 'dentist'. Leave out for everything."},
                           "start": {"type": "string", "description": "YYYY-MM-DD; leave out for now."},
-                          "days": {"type": "integer", "minimum": 1, "maximum": 366},
+                          "days": {"type": "integer", "minimum": 1, "maximum": 366}, **_QUIET,
                           **({"calendar": {"type": "string", "description": "Only this calendar, by name. Leave out for all."}} if gmail else {})}}})
         tools.append({"name": "calendar_add", "description": "Add an event to George's Google Calendar.",
                       "input_schema": {"type": "object", "properties": _ev, "required": ["title", "start"]}})
@@ -524,7 +540,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                                        "details": {"type": "string", "description": "Exactly what to change and why, in full, so it can be built without asking. This is shown to George before he approves."}},
                                        "required": ["title", "details"]}})
         tools.append({"name": "upgrade_status", "description": "Check how George's upgrades are going (queued, running, done, failed and so on), with the whole list numbered newest first.",
-                      "input_schema": {"type": "object", "properties": {}}})
+                      "input_schema": {"type": "object", "properties": {**_QUIET}}})
         tools.append({"name": "remove_upgrade", "description": "Remove one entry from the upgrade list because George asked, by its number from upgrade_status or its title. One that is queued, running or waiting is only removed with confirm true, after George has clearly confirmed it in this chat.",
                       "input_schema": {"type": "object", "properties": {"upgrade": {"type": "string", "description": "E.g. '3' or 'Connect Spotify'."},
                                        "confirm": {"type": "boolean", "description": "True only once George has clearly confirmed removing one that's still in progress."}},
@@ -606,7 +622,7 @@ class Brain:
 
     # ---------- prompt ----------
     def system(self) -> list[dict]:
-        facts = self.mem.facts()
+        facts = self.mem.facts(**ALOUD)
         if self.recall is not None and self.recall.ready:   # the rest is matched to each message in the turn note
             facts = [f for f in facts if f.get("topic") in CORE_TOPICS]
         return [{"type": "text", "text": rules_block(self.mem.rules())},
@@ -615,19 +631,30 @@ class Brain:
 
     def _window(self, chat: int = DEFAULT_CHAT) -> list[dict]:
         """The logged messages this chat's history is built from. The default chat starts at the running summary's
-        cut-off (memorypass moves it forward when the chat grows); any other chat is read back by size alone."""
-        if chat != DEFAULT_CHAT:
-            return self.mem.recent(250, visible_only=True, chat=chat)
-        after = int(self.mem.get("history_from", "0") or 0)
-        return [m for m in self.mem.recent(250, visible_only=True, chat=DEFAULT_CHAT) if m["id"] > after]
+        cut-off (memorypass moves it forward when the chat grows); any other chat is read back by size alone.
+        Private messages are only in it when this is a private chat."""
+        msgs = self.mem.recent(250, include_private=self.a.offered["include_private"], visible_only=True, chat=chat)
+        after = int(self.mem.get("history_from", "0") or 0) if chat == DEFAULT_CHAT else 0
+        return [m for m in msgs if m["id"] > after]
 
     def history(self, chat: int = DEFAULT_CHAT) -> list[dict]:
         """This chat's recent conversation, for Claude."""
         return build_history(self._window(chat), HISTORY_TOKENS if chat == DEFAULT_CHAT else CHAT_TOKENS)
 
-    def turn_note(self, device: str, text: str, relevant: str = "") -> str:
+    def _private_note(self, chat: int) -> str:
+        """On his phone: whether this is a private chat, or has private messages he may be referring to. Never in the room."""
+        if self.a.offered["include_private"]:
+            return "This is a private chat: it stays on his phone, and so does whatever you save, set or propose in it."
+        if not in_room(self.a.asker[0]) and any(m["private"] for m in self.mem.recent(20, visible_only=True, chat=chat)):
+            return ("There are private messages in this chat that you can't see from here: if he means something in those, he can "
+                    "switch private back on and ask again.")
+        return ""
+
+    def turn_note(self, device: str, text: str, relevant: str = "", chat: int = DEFAULT_CHAT) -> str:
         now = dt.datetime.now().astimezone()
         lines = [f"Now: {now:%A %d %B %Y, %H:%M}.", STYLE.get(device, STYLE["phone"]), "Room right now:", self.a.snapshot()]
+        if private := self._private_note(chat):
+            lines.insert(2, private)
         if relevant:
             lines.append(relevant)
         if RULE_HINT.search(text):
@@ -636,7 +663,7 @@ class Brain:
 
     # ---------- tools ----------
     async def _tool(self, name: str, args: dict) -> Result:
-        dev = args.get("device") or None
+        dev, quiet = args.get("device") or None, args.get("quiet") is True   # quiet: see _QUIET
         if name == "set_lights":
             return await self.a.lights(bool(args.get("on")), args.get("brightness"), target=dev, rgb=args.get("rgb"),
                                        kelvin=args.get("kelvin"), effect=args.get("effect"), transition=args.get("transition"))
@@ -709,10 +736,7 @@ class Brain:
                 return Result("Refused: upgrades can only be proposed from George's own chat.", ok=False)
             return self.a.request_change(args.get("title", ""), args.get("details", ""))
         if name == "upgrade_status":
-            if not self.a.upgrades:
-                return Result("Upgrades aren't set up.")
-            listing = self.a.upgrades.numbered()
-            return Result(self.a.upgrades.status_text() + (f"\nAll upgrades, newest first:\n{listing}" if listing else ""))
+            return self.a.upgrade_status(quiet)
         if name in ("remove_upgrade", "edit_upgrade"):
             if not self._from_george:
                 return Result("Refused: upgrades can only be changed from George's own chat.", ok=False)
@@ -723,22 +747,22 @@ class Brain:
             text, due = args.get("text", ""), None
             if args.get("when"):
                 _, due = parse_when(args["when"], dt.datetime.now().astimezone())
-            return await self.a.remind(text, due)
+            return await self.a.remind(text, due, private=args.get("private") is True, topic=str(args.get("topic") or ""))
         if name == "list_reminders":
-            return self.a.list_reminders()
+            return self.a.list_reminders(quiet)
         if name == "iphone_reminders":
-            return await self.a.iphone_reminders()
+            return await self.a.iphone_reminders(quiet)
         if name == "pending_request":
-            return self.a.pending_request(args.get("action", "list"), args.get("text", ""), args.get("which", ""))
+            return self.a.pending_request(args.get("action", "list"), args.get("text", ""), args.get("which", ""), quiet)
         if name == "cancel_reminder":
             return self.a.cancel_reminder(args.get("reminder", ""))
         if name == "calendar":
-            return await self.a.calendar_events(args.get("start"), int(args.get("days") or 1))
+            return await self.a.calendar_events(args.get("start"), int(args.get("days") or 1), quiet)
         if name == "weather_forecast":
             return await self.a.weather()
         if name == "calendar_find":
             return await self.a.cal_find(str(args.get("query", "") or ""), args.get("start"), int(args.get("days") or 7),
-                                         args.get("calendar"))
+                                         args.get("calendar"), quiet)
         if name == "calendar_add":
             return await self.a.cal_add(str(args.get("title", "")), str(args.get("start", "")), args.get("end"),
                                         bool(args.get("all_day")), str(args.get("location", "") or ""), str(args.get("notes", "") or ""),
@@ -762,7 +786,7 @@ class Brain:
         if name in ("remember", "update_memory", "forget"):
             return self._memory_tool(name, args)
         if name == "recall":
-            return await self._recall(str(args.get("query", "")))
+            return await self._recall(str(args.get("query", "")), quiet)
         if name == "journal":
             from .journal import Journal   # late import: journal imports actions
             j = self.journal or Journal(self.mem, self, self.s)
@@ -773,41 +797,67 @@ class Brain:
             return j.search(str(args.get("query", "") or ""), str(args.get("date", "") or ""), limit)
         return Result(f"Unknown tool {name}. Nothing was done.", ok=False)
 
-    async def _recall(self, query: str) -> Result:
-        parts = []
+    async def _recall(self, query: str, quiet: bool = False) -> Result:
+        """quiet: that's what he's asking about, so it's found wherever he is. Otherwise it only says that there's more.
+        Private things are only found in a private chat. Anywhere else a line says so, the same one every time: it
+        never tells whether one matched."""
+        may, private = self.a.asked if quiet else self.a.offered, self.a.offered["include_private"]
+        parts, held = [], 0
         if self.recall is not None and self.recall.ready:
-            hits = await asyncio.to_thread(self.recall.search, query, 8, RECALL_TOOL_MIN)
+            found = await asyncio.to_thread(self.recall.search, query, 8, RECALL_TOOL_MIN, include_private=private)
+            hits = [h for h in found if may["include_quiet"] or not h.quiet]
+            held = len(found) - len(hits)
             if hits:
                 parts.append(format_hits(hits, limit=1500))
-        words = self.mem.search_messages(query)
+        elif facts := self._other_facts(query):
+            held = 0 if may["include_quiet"] else len(facts)
+            parts += [] if held else ["\n".join(facts)]
+        found = self.mem.search_messages(query, include_private=private)
+        words = [m for m in found if may["include_quiet"] or not quiet_topic(m["text"])]
+        held += len(found) - len(words)
         if words:
             parts.append("Past messages with those words:\n" + "\n".join(
                 f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in words))
-        entries = self.mem.journal(query, limit=3)
+        entries = self.mem.journal(query, limit=5)
         if entries:
             parts.append("Work journal entries with those words:\n" + "\n".join(
                 f"[{fmt_time(e['ts'])}] {e['title']}: {' '.join(e['notes'].split())[:600]}" for e in entries))
-        return Result("\n\n".join(parts) if parts else "Nothing found in memory, past messages, his journal or his notes.")
+        if held:
+            parts.append("(There's more, about money or health or in notes he keeps quiet. If that's what he's asking about, search again with quiet true.)")
+        parts = parts or ["Nothing found in memory, past messages, his journal or his notes."]
+        if not private:
+            parts.append("(Private chats aren't searched from here. If it might be in one, he can ask in a private chat on his phone.)")
+        return Result("\n\n".join(parts))
+
+    def _other_facts(self, query: str = "") -> list[str]:
+        """For when there's no index to match with: the facts that aren't in every prompt, which is the quiet ones and, in a
+        private chat, the private ones. query: only those with one of its words."""
+        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+        return [f"- F{f['id']} [{f['topic']}{', private' if f['private'] else ''}]: {f['text']}"
+                for f in self.mem.facts(**self.a.asked) if (f["private"] or f["quiet"])
+                and (not query or any(w in f"{f['topic']} {f['text']}".lower() for w in words))]
 
     async def relevant(self, text: str, chat: int = DEFAULT_CHAT) -> str:
         """Memory matched to this message, for the turn note: from every chat, less what this chat already shows.
-        Empty without the recall index."""
-        r = self.recall
+        Nobody has asked for it, so there's nothing private or quiet in it unless this is a private chat."""
+        r, may = self.recall, self.a.offered
         if r is None or not r.ready:
-            return ""
+            rest = self._other_facts() if may["include_quiet"] else []
+            return "\n".join(["Also in your memory:"] + rest) if rest else ""
         try:
             await asyncio.to_thread(r.sync, ("fact",), False)   # a fact saved last turn is findable now
             query = text
             if len(text.split()) < 6:   # "and tomorrow?" means little alone: add what he said before
-                prev = [m for m in self.mem.recent(6, visible_only=True, chat=chat) if m["role"] == "user" and m["text"] != text]
+                prev = [m for m in self.mem.recent(6, include_private=may["include_private"], visible_only=True, chat=chat)
+                        if m["role"] == "user" and m["text"] != text]
                 if prev:
                     query = prev[-1]["text"] + " " + text
             if chat == DEFAULT_CHAT:
                 after = int(self.mem.get("history_from", "0") or 0)
-                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, after + 1, BAND)
+                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, after + 1, BAND, **may)
             else:
                 shown = {str(m["id"]) for m in self._window(chat)}
-                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, None, BAND, shown)
+                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, None, BAND, shown, **may)
         except Exception:
             log.exception("recall failed")
             return ""
@@ -816,31 +866,41 @@ class Brain:
     def _memory_tool(self, name: str, args: dict) -> Result:
         kind = args.get("kind") if args.get("kind") in ("fact", "rule") else "fact"
         table = "facts" if kind == "fact" else "rules"
-        text = " ".join(str(args.get("text", "")).split())[:400]
+        text = " ".join(str(args.get("text") or "").split())[:400]
+        # What's said in a private chat is private unless he says otherwise (None: nothing said about it).
+        # Rules apply everywhere, wherever he gave them, so they never are.
+        private = args["private"] if isinstance(args.get("private"), bool) else True if self.a.private and text else None
+        private = private if kind == "fact" else None
+        # Outside a private chat, a private fact isn't there: not to change, forget or run into.
+        existing = self.mem.facts(**self.a.asked) if kind == "fact" else self.mem.rules()
+        words = "" if private and not self.a.private else f": {text}"   # made private from here: this chat's record doesn't repeat it
         if name in ("remember", "update_memory"):
-            if not text:
+            if not text and (name == "remember" or private is None):   # update_memory may change the mark alone
                 return Result("Nothing to save.", ok=False)
             if looks_secret(text):
                 return Result("Not saved: that looks like a password, number or code, and those are never stored.", ok=False)
         if name == "remember":
-            existing = self.mem.facts() if kind == "fact" else self.mem.rules()
             if any(e["text"].lower() == text.lower() for e in existing):
                 return Result(f"Already in memory: {text}", ["Memory"])
             if kind == "fact":
                 topic = args.get("topic") if args.get("topic") in TOPICS else "other"
-                iid = self.mem.add_fact(text, topic, source="chat")
+                iid = self.mem.add_fact(text, topic, source="chat", private=bool(private))
             else:
                 iid = self.mem.add_rule(text, source="chat")
-            return Result(f"Saved {kind} {'F' if kind == 'fact' else 'R'}{iid}: {text}", ["Memory"], changed=True)
+            return Result(f"Saved {'private ' if private else ''}{kind} {'F' if kind == 'fact' else 'R'}{iid}{words}", ["Memory"], changed=True)
         try:
             iid = int(args.get("id"))
         except (TypeError, ValueError):
             return Result("Which one? Give its number.", ok=False)
+        item = next((e for e in existing if e["id"] == iid), None)
+        if item is None:
+            return Result(f"There's no {kind} {iid}.", ok=False)
         if name == "update_memory":
-            ok = self.mem.update_item(table, iid, text)
-            return Result(f"Updated {kind} {iid}: {text}" if ok else f"There's no {kind} {iid}.", ["Memory"] if ok else [], changed=ok, ok=ok)
-        ok = self.mem.delete_item(table, iid)
-        return Result(f"Forgot {kind} {iid}." if ok else f"There's no {kind} {iid}.", ["Memory"] if ok else [], changed=ok, ok=ok)
+            self.mem.update_item(table, iid, text or item["text"], private=private)
+            now = "" if private is None or private == bool(item["private"]) else " (now private)" if private else " (no longer private)"
+            return Result(f"Updated {kind} {iid}{now}{words if text else ''}", ["Memory"], changed=True)
+        self.mem.delete_item(table, iid)
+        return Result(f"Forgot {kind} {iid}.", ["Memory"], changed=True)
 
     # ---------- the turn ----------
     @property
@@ -882,7 +942,7 @@ class Brain:
             history.append({"role": "user", "content": text})
         if len(history) > 1:  # cache the conversation up to this turn
             history[-2] = _cached(history[-2])
-        messages = history + [{"role": "system", "content": self.turn_note(device, text, await self.relevant(text, chat))}]
+        messages = history + [{"role": "system", "content": self.turn_note(device, text, await self.relevant(text, chat), chat)}]
         tools = tools_for(self.a.room, upgrades=from_george and self.a.upgrades is not None, web=self.s.web_search,
                           jabra=self.a.voice_on(), system=True, host=self.a.host.available, gmail=self.a.gmail is not None and self.a.gmail.connected)
         system = self.system()
@@ -942,7 +1002,8 @@ class Brain:
                         if b.name not in ("recall", "journal", "calendar", "weather_forecast", "upgrade_status", "list_reminders", "iphone_reminders", "list_alarms",
                                           "email_search", "email_read", "calendar_find", "system_status", "browser_look") or not r.ok:
                             # a browser reply is the whole page: only its first line is what was done
-                            acts.append({"r": r.reply.split("\n")[0][:300] if b.name.startswith("browser_") else r.reply, "ok": r.ok})
+                            acts.append({"r": r.reply.split("\n")[0][:300] if b.name.startswith("browser_") else r.reply, "ok": r.ok,
+                                         **({} if r.ok else {"tool": b.name})})
                         results.append({"type": "tool_result", "tool_use_id": b.id, "content": r.reply, "is_error": not r.ok})
                 if results:
                     results[-1] = {**results[-1], "cache_control": CACHE}

@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 
 from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, NoCalendarList, valid_addresses
 from .gmail import fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list
+from . import audience
+from .audience import KEPT, quiet_topic
 from .browser import Browser, BrowserError
 from .fastlane import NEEDS
 from .home import HomeError
@@ -116,7 +118,7 @@ def fmt_cal(e: dict) -> str:
             when += u.strftime("-%H:%M" if u.date() == t.astimezone().date() else "-%a %d %b %H:%M")
     except (ValueError, KeyError):
         when = e.get("start", "")
-    return f"{when}: {e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
+    return f"{when}: {KEPT if e.get('kept') else e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
 
 
 # Google Calendar's event colours (colorId), by their names in Google and plain ones.
@@ -337,6 +339,45 @@ class Actions:
     def asker(self, who: tuple) -> None:
         _ASKER.set(who)
 
+    # ---------- the audience: what this answer may have, and the marks on what's made for it (audience.py) ----------
+    @property
+    def private(self) -> bool:
+        return bool(self.asker[1])
+
+    @property
+    def offered(self) -> dict:
+        """What this answer may be given that he hasn't asked for."""
+        return audience.offered(*self.asker[:2])
+
+    @property
+    def asked(self) -> dict:
+        """What it may look up once he has."""
+        return audience.asked(*self.asker[:2])
+
+    def marks(self, text: str, topic: str = "") -> dict:
+        """The marks on something made now: private if the chat is, and quiet if it's about money or health, unless he asked
+        for it in the room (then that's where it comes up)."""
+        quiet = topic in audience.QUIET_TOPICS or bool(quiet_topic(text))
+        return {"private": self.private, "quiet": quiet and not audience.in_room(self.asker[0])}
+
+    def _hush(self, items: list[dict], *words: str, quiet: bool = False) -> list[dict]:
+        """A list for this answer: something quiet keeps its place in it but not its words. quiet: he's asked for those."""
+        if quiet or self.offered["include_quiet"]:
+            return items
+        return [{**x, **dict.fromkeys(words, ""), words[0]: KEPT} if x.get("quiet") else x for x in items]
+
+    @staticmethod
+    def _left(every: list, mine: list) -> str:
+        """The line about what's private and so left out of a list: how many, never what they are."""
+        n = len(every) - len(mine)
+        return f" ({n} private left out: he can ask in a private chat on his phone.)" if n else ""
+
+    def _approval(self, title: str, detail: str, action: dict) -> str:
+        """Put something in George's approvals. Returns where he'll find it."""
+        marks = self.marks(f"{title}\n{detail}")
+        self.mem.add_approval(title, detail, action, **marks)
+        return "his phone's Inbox, and not on the wall" if any(marks.values()) else "phone Inbox or the wall"
+
     def _pick(self, kind: str, target: str | None, default_all: bool):
         """Resolve which devices an action is for. Returns (devices, error Result or None)."""
         devs = self.room.of(kind)
@@ -471,10 +512,9 @@ class Actions:
             temp = base + (delta or 0)
         temp = round(float(temp) * 2) / 2
         if temp > self.s.heating_max:
-            aid = self.mem.add_approval(f"{d.name} to {temp:g}°",
-                                        f"That's above your {self.s.heating_max:g}° limit, so it needs your tap.",
-                                        {"kind": "heating", "temp": temp, "entity": d.id, "name": d.name})
-            return Result(f"{temp:g}° is above your limit. I've put it in approvals for you.", ["Phone"], changed=bool(aid))
+            self._approval(f"{d.name} to {temp:g}°", f"That's above your {self.s.heating_max:g}° limit, so it needs your tap.",
+                           {"kind": "heating", "temp": temp, "entity": d.id, "name": d.name})
+            return Result(f"{temp:g}° is above your limit. I've put it in approvals for you.", ["Phone"], changed=True)
         if temp < 5:
             return fail("That's too cold to set.", route)
         return await self._do([self.home.set_heating(d.id, temp)], route, f"{d.name} set to {temp:g}°.")
@@ -639,9 +679,9 @@ class Actions:
 
     def _unconfirmed(self, d, name: str, request: str) -> Result:
         """Music Assistant said yes, but the speaker isn't playing: say so, and note it as something to fix."""
-        what = f"{name} was accepted for {d.name}" if name else f"Play was accepted by {d.name}"
-        text = f"{what}, but it isn't playing. Spotify seems to have stalled."
-        self.mem.add_failure("unconfirmed", text, "" if self.asker[1] else request)
+        play, stalled = f"Play was accepted by {d.name}", "but it isn't playing. Spotify seems to have stalled."
+        text = f"{f'{name} was accepted for {d.name}' if name else play}, {stalled}"
+        self.mem.add_failure("unconfirmed", f"{play}, {stalled}" if self.private else text, "" if self.private else request)
         return fail(text, [HA, d.name])
 
     def _spotify_stuck(self) -> bool:
@@ -1002,13 +1042,16 @@ class Actions:
         return Result(f"{light.reply} {music.reply}", list(dict.fromkeys(light.route + music.route)),
                       changed=light.changed or music.changed, ok=light.ok and music.ok)
 
-    async def remind(self, text: str, due: float | None) -> Result:
+    async def remind(self, text: str, due: float | None, private: bool = False, topic: str = "") -> Result:
+        """private: he wants this one kept to his phone. topic: "money" or "health" if it's about that."""
         text = text.strip().rstrip(".")
         if not text:
             return fail("What should I remind you about?", REMIND)
-        self.mem.add_reminder(text, due)
+        marks = self.marks(text, topic)
+        marks["private"] = marks["private"] or private
+        self.mem.add_reminder(text, due, **marks)
         when = f" at {fmt_due(due)}" if due else ""
-        return Result(f"Saved: {text}{when}.", REMIND, changed=True)
+        return Result(f"Saved: {text}{when}." + (" It comes up on his phone, not in the room." if any(marks.values()) else ""), REMIND, changed=True)
 
     async def wake_light(self) -> Result:
         """George's alarm went off: the lights come on dim and warm, then fade up to bright over a minute."""
@@ -1282,15 +1325,20 @@ class Actions:
         self._save_alarms(alarms + [{"id": max([x["id"] for x in alarms] + [r["id"]]) + 1, "at": at, "music": r["music"], "snooze": True}])
         return Result(f"Snoozed until {dt.datetime.fromtimestamp(at).astimezone():%H:%M}.", ["Alarm"], changed=True)
 
-    def list_reminders(self) -> Result:
-        """George's open reminders, numbered in the order the phone shows them."""
-        rems = self.mem.reminders()
-        if not rems:
-            return Result("No reminders saved.", ["Reminders"])
-        return Result("\n".join(f"{i}. {r['text']} ({fmt_due(r['due']) if r['due'] else 'no time set'})"
-                                for i, r in enumerate(rems, 1)), ["Reminders"])
+    def _reminders(self, quiet: bool = False) -> tuple[list[dict], str]:
+        """The open ones as this answer may have them, and the line about any that are left out."""
+        rems = self.mem.reminders(**self.asked)
+        return self._hush(rems, "text", quiet=quiet), self._left(self.mem.reminders(), rems)
 
-    async def iphone_reminders(self) -> Result:
+    def list_reminders(self, quiet: bool = False) -> Result:
+        """George's open reminders, numbered in the order the phone shows them."""
+        rems, left = self._reminders(quiet)
+        if not rems:
+            return Result(f"None to list here.{left}" if left else "No reminders saved.", ["Reminders"])
+        return Result("\n".join(f"{i}. {r['text']} ({fmt_due(r['due']) if r['due'] else 'no time set'})"
+                                for i, r in enumerate(rems, 1)) + left, ["Reminders"])
+
+    async def iphone_reminders(self, quiet: bool = False) -> Result:
         """His iPhone's reminders, as its Home Assistant app last synced them. Read-only."""
         route = [HA, "iPhone reminders"]
         if not getattr(self.room, "todo_entity", ""):
@@ -1301,6 +1349,8 @@ class Actions:
             return fail("I couldn't read the iPhone reminders from Home Assistant just now.", route)
         if not items:
             return Result("No open iPhone reminders.", route)
+        items = self._hush([{**i, "quiet": bool(quiet_topic(f"{i['summary']}\n{i.get('description') or ''}"))} for i in items],
+                           "summary", "description", quiet=quiet)
         return Result("Open on his iPhone, as last synced (a date may only be in the words, and \"tomorrow\" was true when he wrote it):\n"
                       + "\n".join(f"- {i['summary']}" + (f" (due {i['due']})" if i.get("due") else "")
                                   + (f": {i['description'][:200]}" if i.get("description") else "") for i in items[:100]), route)
@@ -1308,19 +1358,19 @@ class Actions:
     def cancel_reminder(self, which: str) -> Result:
         """Cancel one reminder by its number in list_reminders or by its text."""
         which = str(which or "").strip().rstrip(".")
-        rems = self.mem.reminders()
+        rems, left = self._reminders(quiet=True)   # he's named one, or gives its number
         if not which:
             return fail("Which reminder? Give its number or name.")
         if which.isdigit():
             n = int(which)
             if not 1 <= n <= len(rems):
-                return fail(f"There's no reminder {n}." + ("" if rems else " There are no reminders saved."))
+                return fail(f"There's no reminder {n}." + (left or ("" if rems else " There are no reminders saved.")))
             hits = [rems[n - 1]]
         else:
             hits = [r for r in rems if r["text"].lower() == which.lower()] or \
                    [r for r in rems if which.lower() in r["text"].lower()]
         if not hits:
-            return fail(f"There's no reminder matching '{which}'.")
+            return fail(f"There's no reminder matching '{which}'.{left}")
         if len(hits) > 1:
             return fail("More than one reminder matches: " + "; ".join(r["text"] for r in hits) + ". Which one?")
         r = hits[0]
@@ -1333,7 +1383,7 @@ class Actions:
         kind = NEEDS.get(intent)
         return kind is None or bool(self.room.of(kind))
 
-    async def calendar_events(self, start: str | None = None, days: int = 1) -> Result:
+    async def calendar_events(self, start: str | None = None, days: int = 1, quiet: bool = False) -> Result:
         """Claude's calendar tool: every event in a range, read live from Home Assistant."""
         if not self.room.calendar:
             return fail("No calendar is connected.")
@@ -1346,9 +1396,28 @@ class Actions:
             events = await self.home.events(days, begin)
         except HomeError:
             return fail("I couldn't read the calendar just now.", CAL)
-        if not events:
-            return Result(f"Nothing in the calendar from {begin:%a %d %b} for {days} day{'s' if days > 1 else ''}.", CAL)
-        return Result("\n".join(fmt_cal(e) for e in events), CAL)
+        shown = self._events(events, quiet)
+        left = self._left(events, shown)
+        if not shown:
+            return Result(f"Nothing{' to list here' if left else ''} in the calendar from {begin:%a %d %b} for {days} day{'s' if days > 1 else ''}.{left}", CAL)
+        return Result("\n".join(fmt_cal(e) for e in shown) + left, CAL)
+
+    def _events(self, evs: list[dict], quiet: bool = False) -> list[dict]:
+        return self.mem.events_for(evs, **(self.asked if quiet else self.offered))
+
+    def _found(self, evs: list[dict], query: str, quiet: bool) -> tuple[list[dict], str]:
+        """What a search of the calendar may show, and the line about what it doesn't. He's named what he's after, so quiet
+        ones have their words. The line is the same whatever he searched for, or it would say whether a private one matched."""
+        shown = self._events(evs, quiet or bool(query.strip()))
+        if not query.strip():
+            return shown, self._left(evs, shown)
+        return shown, "" if self.offered["include_private"] or not self.mem.has_private_events() else \
+            " (Entries he made in a private chat aren't searched here: he can ask in one, on his phone.)"
+
+    def _on_wall(self, e: dict) -> str:
+        """What the wall makes of an entry, if it isn't simply shown there."""
+        seen = self.mem.events_for([e], **audience.ALOUD)
+        return " It stays off the wall." if not seen else " The wall only shows that he's busy then." if seen[0].get("kept") else ""
 
     async def weather(self) -> Result:
         if not getattr(self.room, "weather_entity", ""):
@@ -1368,15 +1437,31 @@ class Actions:
         details = details.strip()
         if not title or not details:
             return fail("I need a title and the full details of the change.")
-        self.mem.add_approval(f"Upgrade: {title}", details[:4000],
-                              {"kind": "upgrade", "title": title, "details": details[:8000]})
-        return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there.",
+        self._approval(f"Upgrade: {title}", details[:4000], {"kind": "upgrade", "title": title, "details": details[:8000]})
+        return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there."
+                      + (" It stays off the wall, but once it's built, its title and what changed go into the code's history on "
+                         "GitHub: tell him, if they say anything private." if self.private else ""),
                       ["Claude Code", "Phone"], changed=True)
+
+    def _upgrades(self, quiet: bool = False) -> tuple[list[dict], str]:
+        """All of them as this answer may have them, newest first, and the line about any that are left out."""
+        jobs = self.upgrades.jobs(**self.asked)
+        return self._hush(jobs, "title", "summary", "reason", quiet=quiet), self._left(self.upgrades.jobs(), jobs)
+
+    def upgrade_status(self, quiet: bool = False) -> Result:
+        """How the upgrades are going, then all of them, numbered as remove_upgrade and edit_upgrade take them."""
+        if self.upgrades is None:
+            return Result("Upgrades aren't set up.")
+        jobs, left = self._upgrades(quiet)
+        if left and not jobs:
+            return Result(f"None to list here.{left}")
+        listing = self.upgrades.numbered(jobs)
+        return Result(self.upgrades.status_text(jobs) + (f"\nAll upgrades, newest first:\n{listing}" if listing else "") + left)
 
     def _find_upgrade(self, which: str) -> tuple[dict | None, str]:
         """One upgrade entry by its number (newest first, as upgrade_status lists them) or its title."""
         which = str(which or "").strip().strip('"').rstrip(".")
-        jobs = self.upgrades.jobs() if self.upgrades is not None else []
+        jobs = self._upgrades(quiet=True)[0] if self.upgrades is not None else []
         if not which:
             return None, "Which upgrade? Give its number or title."
         if which.isdigit():
@@ -1481,9 +1566,9 @@ class Actions:
             return fail(f"\"{to}\" isn't an email address I can send to.")
         what = f"reply to message {reply_to}" if reply_to else "new email"
         detail = f"To: {to or '(the sender of the email being replied to)'}\nSubject: {subject or '(Re: the original)'}\n({what})\n\n{body}"
-        self.mem.add_approval(f"Send email to {to or 'reply'}: {subject or 'reply'}"[:120], detail[:4000],
-                              {"kind": "email", "to": to, "subject": subject, "body": body, "reply_to": reply_to or None})
-        return Result("Waiting for George's OK: the email is in his approvals (phone Inbox or the wall). It hasn't been sent.",
+        where = self._approval(f"Send email to {to or 'reply'}: {subject or 'reply'}"[:120], detail[:4000],
+                               {"kind": "email", "to": to, "subject": subject, "body": body, "reply_to": reply_to or None})
+        return Result(f"Waiting for George's OK: the email is in his approvals ({where}). It hasn't been sent.",
                       ["Gmail", "Approvals"], changed=True)
 
     # ---------- Google Calendar (through the same Google sign-in) ----------
@@ -1511,18 +1596,18 @@ class Actions:
     def _google_cal(self) -> bool:
         return self.gmail is not None and self.gmail.connected
 
-    async def _ha_find(self, query: str, t0: dt.datetime, t1: dt.datetime) -> Result:
+    async def _ha_find(self, query: str, t0: dt.datetime, t1: dt.datetime, quiet: bool = False) -> Result:
         try:
             evs = await self.home.events((t1 - t0).total_seconds() / 86400, t0)
         except HomeError as e:
             return fail(f"I couldn't read the calendar ({e}).")
         words = [w for w in query.lower().split() if w]
-        evs = [e for e in evs if all(w in (e["summary"] + " " + e.get("location", "")).lower() for w in words)]
+        evs, left = self._found([e for e in evs if all(w in (e["summary"] + " " + e.get("location", "")).lower() for w in words)], query, quiet)
         if not evs:
-            return Result("No events found.", [HA])
+            return Result("No events found." + left, [HA])
         lines = [f"- [{e.get('uid', '')}{'::' + e['recurrence_id'] if e.get('recurrence_id') else ''}] {fmt_cal(e)}"
                  + (" (repeating)" if e.get("recurrence_id") else "") for e in evs]
-        return Result("His calendar (event ids in brackets, for deleting):\n" + "\n".join(lines), [HA])
+        return Result("His calendar (event ids in brackets, for deleting):\n" + "\n".join(lines) + left, [HA])
 
     async def _calendar(self, name: str | None) -> dict:
         """One of his Google calendars by name (or id): {"id", "name", "writable"}. His main one when no name."""
@@ -1585,7 +1670,8 @@ class Actions:
             return self._plus(start, all_day, dt.timedelta(hours=1))
         return self._plus(end, True, dt.timedelta(days=1)) if all_day else end
 
-    async def cal_find(self, query: str = "", start: str | None = None, days: int = 7, calendar: str | None = None) -> Result:
+    async def cal_find(self, query: str = "", start: str | None = None, days: int = 7, calendar: str | None = None,
+                       quiet: bool = False) -> Result:
         now = dt.datetime.now().astimezone()
         try:
             t0 = dt.datetime.fromisoformat(start).astimezone() if start and "T" in start else \
@@ -1594,7 +1680,7 @@ class Actions:
             return fail("I couldn't read that date. Use YYYY-MM-DD.")
         t1 = t0 + dt.timedelta(days=max(1, min(366, int(days or 7))))
         if not self._google_cal():
-            return await self._ha_find(query, t0, t1)
+            return await self._ha_find(query, t0, t1, quiet)
         async def work():
             note = ""
             if calendar:
@@ -1608,7 +1694,8 @@ class Actions:
             return await self.gmail.events(t0.isoformat(), t1.isoformat(), query, 50, cals), note
 
         def show(found):
-            evs, note = found
+            evs, left = self._found(found[0], query, quiet)
+            note = left + found[1]
             if not evs:
                 return Result("No events found." + note, ["Google Calendar"])
             lines = [f"- [{e['id']}] {fmt_cal(e)}" + (f" @ {e['location']}" if e['location'] else "") + (" (repeating)" if e['repeating'] else "")
@@ -1630,6 +1717,8 @@ class Actions:
             return fail(str(e))
         except ValueError:
             return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
+        if self.private:   # before it's there, so no screen can show it first
+            self.mem.mark_event_private(title)
         if not self._google_cal():
             if any(extras.values()) or calendar:
                 return fail("Repeats, reminders, colours, guests and other calendars need George's Google account connected: "
@@ -1640,7 +1729,7 @@ class Actions:
                 return fail(f"I couldn't add it ({e}).")
             ev = {"summary": title, "start": body["start"].get("dateTime") or body["start"]["date"],
                   "end": body["end"].get("dateTime") or body["end"]["date"], "all_day": all_day}
-            return self._cal_done(f"Added to his calendar: {fmt_cal(ev)}.")
+            return self._cal_done(f"Added to his calendar: {fmt_cal(ev)}.{self._on_wall({**ev, 'location': location})}")
         if location:
             body["location"] = location
         if notes:
@@ -1652,7 +1741,7 @@ class Actions:
             if not cal.get("writable", True):
                 raise GmailError(f"His \"{cal['name']}\" calendar is read-only.")
             return {**await self.gmail.add_event(body, cal["id"]), "calendar_name": cal["name"]}
-        return await self._gmail(work, lambda e: self._cal_done(f"Added to his calendar: {fmt_cal_full(e)}."))
+        return await self._gmail(work, lambda e: self._cal_done(f"Added to his calendar: {fmt_cal_full(e)}.{self._on_wall(e)}"))
 
     async def cal_change(self, event_id: str, title: str | None = None, start: str | None = None, end: str | None = None,
                          all_day: bool | None = None, location: str | None = None, notes: str | None = None,
@@ -1672,6 +1761,8 @@ class Actions:
             old = await self.gmail.get_event(event_id)
             if old["series"] and (scope == "all" or "recurrence" in extras or calendar):
                 old = await self.gmail.get_event(old["series"])
+            if self.private and (title or location is not None or notes is not None):   # new words from a private chat
+                self.mem.mark_event_private(title or old["summary"])
             series = bool(old["recurrence"])
             body: dict = dict(extras)
             if title:
@@ -1716,7 +1807,7 @@ class Actions:
             old, new = pair
             what = ("the whole repeating series " if old["recurrence"] else
                     "just this occurrence of " if old["series"] else "")
-            return self._cal_done(f"Changed {what}\"{old['summary']}\": now {fmt_cal_full(new)}.")
+            return self._cal_done(f"Changed {what}\"{old['summary']}\": now {fmt_cal_full(new)}.{self._on_wall(new)}")
         try:
             return await self._gmail(work, done)
         except ValueError:
@@ -1804,8 +1895,8 @@ class Actions:
         if key in NEEDS_APPROVAL:
             if not re.fullmatch(r"\d+(\.\d+)?", value):
                 return fail("That needs to be a number.")
-            self.mem.add_approval(f"Change {key} to {value}", "A safety limit, so it only changes if you approve it. Sterling restarts to use it.",
-                                  {"kind": "setting", "key": key, "value": value})
+            self._approval(f"Change {key} to {value}", "A safety limit, so it only changes if you approve it. Sterling restarts to use it.",
+                           {"kind": "setting", "key": key, "value": value})
             return Result(f"Changing {key} to {value} is waiting for George's approval. Nothing has changed yet.", ["Phone"], changed=True)
         return self._from_host(await self.host.ask("set", key=key, value=value))
 
@@ -1818,7 +1909,8 @@ class Actions:
         """One browser action. A click that could submit, buy or delete becomes an approval instead (see browser.py)."""
         try:
             if what == "open":
-                return Result(await self.browser.open(a["url"]), ["Browser"])
+                note = "\n(This chat is private, but the browser window is open on the mini PC's screen, in his room: tell him.)"
+                return Result(await self.browser.open(a["url"]) + (note if self.private else ""), ["Browser"])
             if what == "fill":
                 return Result(await self.browser.fill(a["ref"], a["label"], a["text"]), ["Browser"])
             if what == "click":
@@ -1826,16 +1918,17 @@ class Actions:
                 if ask is None:
                     return Result(text, ["Browser"])
                 button = f"Press Enter in \"{ask['label']}\"" if ask["enter"] else f"Click \"{ask['label'] or 'a button with no name'}\""
-                self.mem.add_approval(f"{button} on {ask['site']}", f"{ask['page']}\n{ask['url'][:300]}" + (f"\n\n{ask['fields']}" if ask["fields"] else ""),
-                                      {"kind": "browser", "click": {k: v for k, v in ask.items() if k != "fields"}})
-                return Result(f"Not clicked yet: {button} is waiting for George's tap in his approvals (wall or phone). "
+                where = self._approval(f"{button} on {ask['site']}", f"{ask['page']}\n{ask['url'][:300]}" + (f"\n\n{ask['fields']}" if ask["fields"] else ""),
+                                       {"kind": "browser", "click": {k: v for k, v in ask.items() if k != "fields"}})
+                return Result(f"Not clicked yet: {button} is waiting for George's tap in his approvals ({where}). "
                               f"Don't touch the page until then, or it has to be asked again. What's filled in:\n{ask['fields'] or '(nothing)'}",
                               ["Browser", "Phone"], changed=True)
             return Result(await {"back": self.browser.back, "look": self.browser.look, "close": self.browser.close}[what](), ["Browser"])
         except BrowserError as e:
             return fail(str(e))
 
-    async def run_approved(self, action: dict, approval_id: int | None = None) -> Result:
+    async def run_approved(self, action: dict, approval_id: int | None = None, private: bool = False, quiet: bool = False) -> Result:
+        """private, quiet: the approval's marks, for what comes of it."""
         kind = action.get("kind")
         if kind == "browser":
             try:
@@ -1851,7 +1944,7 @@ class Actions:
         if kind in ("upgrade", "change"):
             if self.upgrades is None:
                 return fail("Upgrades aren't set up on this box.")
-            job = self.upgrades.queue(action["title"], action.get("details", ""), approval_id)
+            job = self.upgrades.queue(action["title"], action.get("details", ""), approval_id, private, quiet)
             self._log_change(action, job["id"])
             return Result(f"Approved. Upgrade \"{action['title']}\" is queued; I'll tell you how it goes.", ["Claude Code"], changed=True)
         if kind == "heating":
@@ -1862,7 +1955,7 @@ class Actions:
         return fail("I don't know how to do that one, so I haven't done anything.")
 
     def snapshot(self) -> str:
-        """What Claude is told about the room. Only connected things are listed."""
+        """What Claude is told about the room. Only connected things are listed, and lists leave out what the tools' do."""
         r = self.room
         parts = []
         if not r.online:
@@ -1889,7 +1982,12 @@ class Actions:
                                  + (f"; {', '.join(extra)}" if extra else ""))
         else:
             parts.append("No devices are connected, so you can't control anything in the room.")
-        parts.append(f"Next calendar event: {fmt_event(r)}" if r.calendar else "No calendar is connected.")
+        if not r.calendar:
+            parts.append("No calendar is connected.")
+        elif not (e := self._events([{"summary": r.next_event}])):
+            parts.append("Next calendar event: a private one, left out.")
+        else:
+            parts.append("Next calendar event: " + (fmt_event(r).replace(r.next_event, KEPT, 1) if e[0].get("kept") else fmt_event(r)))
         if getattr(r, "weather", ""):
             parts.append(f"Weather outside now: {r.weather}.")
         if self.voice_on():
@@ -1916,33 +2014,36 @@ class Actions:
             now = dt.datetime.now().astimezone()
             parts.append("Alarms: " + "; ".join(self._alarm_when(a) for a in sorted(alarms, key=lambda a: self._next_ring(a, now))[:8])
                          + f". Default alarm music: {self.alarm_music()}.")
-        rems = self.mem.reminders()
-        if rems:
-            parts.append("Reminders: " + "; ".join(x["text"] + (f" ({fmt_time(x['due'])})" if x["due"] else "") for x in rems[:8]))
-        if pend := self.mem.pending():
+        rems, left = self._reminders()
+        if rems or left:
+            parts.append("Reminders: " + "; ".join(x["text"] + (f" ({fmt_time(x['due'])})" if x["due"] else "") for x in rems[:8]) + left)
+        if pend := self._hush(self.mem.pending(**self.asked), "text"):
             now = time.time()
             parts.append("Unfinished for George (things you couldn't finish when he asked; offer to try again only when it's "
                          "relevant, and clear one with pending_request once it's done or he drops it): "
                          + "; ".join(f"#{x['id']} {x['text']} ({_ago(now - x['ts'])})" for x in pend[:8]))
         if self.upgrades is not None:
-            parts.append(self.upgrades.summary_for_claude())
+            jobs, left = self._upgrades()
+            if jobs or not left:
+                parts.append(self.upgrades.summary_for_claude(jobs))
         return "\n".join(parts)
 
-    def pending_request(self, action: str, text: str = "", which: str = "") -> Result:
+    def pending_request(self, action: str, text: str = "", which: str = "", quiet: bool = False) -> Result:
         """Notes of what George asked for that couldn't be finished, so it can be picked up later unasked."""
         if action == "save":
             text = " ".join(str(text).split())
             if len(text) < 4:
                 return fail("Say in a line what couldn't be finished.")
-            pid = self.mem.add_pending(text)
+            pid = self.mem.add_pending(text, **self.marks(text))
             return Result(f"Noted as unfinished (#{pid}): {text}", ["Memory"], changed=True)
-        items = self.mem.pending()
+        items = self.mem.pending(**self.asked)
+        left, listed = self._left(self.mem.pending(), items), self._hush(items, "text", quiet=quiet)
         if action == "clear":
             m = re.search(r"\d+", str(which))
             hit = [x for x in items if m and x["id"] == int(m.group())] or \
                   [x for x in items if which and str(which).lower() in x["text"].lower()]
             if len(hit) != 1:
-                return fail("Which one? Unfinished: " + ("; ".join(f"#{x['id']} {x['text']}" for x in items) or "none."))
+                return fail("Which one? Unfinished: " + ("; ".join(f"#{x['id']} {x['text']}" for x in listed) or "none.") + left)
             self.mem.clear_pending(hit[0]["id"])
             return Result(f"Cleared: {hit[0]['text']}", ["Memory"], changed=True)
-        return Result("Unfinished: " + ("; ".join(f"#{x['id']} {x['text']} ({_ago(time.time() - x['ts'])})" for x in items) or "nothing."), ["Memory"])
+        return Result("Unfinished: " + ("; ".join(f"#{x['id']} {x['text']} ({_ago(time.time() - x['ts'])})" for x in listed) or "nothing.") + left, ["Memory"])

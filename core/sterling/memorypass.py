@@ -6,15 +6,21 @@ start stays fixed between passes, which keeps the prompt cache warm).
 
 Only George's own words count as evidence. Nothing is filed from Sterling's replies, web pages, calendar
 text or anything else, and nothing that looks like a password, number or code is ever stored.
+
+What was said in private chats is read in a call of its own, made only when there is some, and every fact that comes out
+of it is private: that's decided by which call it came from, not by Claude. The summary goes with every prompt, the
+room's included, so private messages leave the history without going into it, and it's kept free of money and health.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
 import logging
+import re
 import time
 
 from . import costs
+from .audience import quiet_topic
 from .brain import HISTORY_TOKENS, TOPICS, est_tokens
 from .memory import DEFAULT_CHAT
 from .privacy import looks_secret
@@ -37,6 +43,7 @@ File only what George himself said about himself, in his own messages (lines sta
   Skip anything already known, small talk, one-off requests, moods and device commands.
   Never file anything about devices, gadgets, Sterling itself, its setup, upgrades or what's connected:
   Sterling sees its room live. A fact must still be worth knowing about George as a person in a month.
+  Anything about money gets the topic money, and anything about health the topic health, whatever else it's about.
 - rules: standing instructions to Sterling ("from now on…", "always…", "never…", "stop…", "don't tell me
   about…", "less of that") that are not already in the rules. Write them as instructions to Sterling.
 Never infer, guess or embellish. Never file anything from Sterling's lines. Never file passwords, PINs,
@@ -47,11 +54,12 @@ did something that hadn't happened (he says it isn't playing or working), did th
 him, made him repeat or rephrase himself, or he is plainly frustrated with it. Sterling's lines show in [brackets]
 what its tools actually did. One entry each: request = what he wanted, in his words; what = what went wrong and
 the likely cause, in one sentence. Not when Sterling rightly said it can't do something, or when he simply
-changed his mind, and never from lines marked (private). Empty is normal.
+changed his mind. Empty is normal.
 
 summary: only when there is a "Leaving the recent history" section: rewrite the running summary so it also
 covers those messages, in at most 200 words of plain prose (what was discussed, decided, asked for,
-promised). Otherwise return the current summary unchanged."""
+promised), leaving out anything about money or health: it's used in his room, where other people may be listening.
+Otherwise return the current summary unchanged."""
 
 SCHEMA = {
     "type": "object",
@@ -80,9 +88,14 @@ def _did(m: dict) -> str:
     return f" [did: {' | '.join(acts[:4])}]" if acts and m["role"] != "user" else ""
 
 
+def _for_company(summary: str) -> str:
+    """The summary without any sentence that's plainly about money or health. It was asked for without, but isn't trusted."""
+    return " ".join(s for s in re.split(r"(?<=[.!?])\s+", summary.strip()) if not quiet_topic(s))
+
+
 def _lines(msgs: list[dict]) -> str:
     return "\n".join(f"[{dt.datetime.fromtimestamp(m['ts']).astimezone():%a %d %b %Y %H:%M}] "
-                     f"{'(private) ' if m.get('private') else ''}{'George' if m['role'] == 'user' else 'Sterling'}: {m['text'][:600]}{_did(m)}"
+                     f"{'George' if m['role'] == 'user' else 'Sterling'}: {m['text'][:600]}{_did(m)}"
                      for m in msgs)
 
 
@@ -99,7 +112,8 @@ class MemoryPass:
         return self.mem.messages_since(int(self.mem.get("facts_cursor", "0") or 0))
 
     def _overflow(self) -> tuple[list[dict], int | None]:
-        """Messages to fold into the summary, and the new start of the recent history (or [], None).
+        """Messages leaving the recent history (run() folds the ones that aren't private into the summary), and its new
+        start (or [], None).
         Only the default chat is summarised: the other chats each keep their own history (facts from every chat
         are still filed, from _since_cursor)."""
         after = int(self.mem.get("history_from", "0") or 0)
@@ -126,31 +140,44 @@ class MemoryPass:
             return False
         return any(m["role"] == "user" for m in self._since_cursor()) or self._overflow()[1] is not None
 
+    async def _read(self, facts: list[dict], rules: list[dict], new: list[dict], leaving: list[dict] | None = None) -> dict:
+        """One look by the background model at some of the conversation: what it says to file (see SCHEMA)."""
+        prompt = ["Known facts:"] + [f"- F{f['id']} [{f['topic']}]: {f['text']}" for f in facts] + (["- none"] if not facts else [])
+        prompt += ["\nStanding rules:"] + [f"- R{r['id']}: {r['text']}" for r in rules] + (["- none"] if not rules else [])
+        prompt += [f"\nCurrent summary:\n{self.mem.get('summary', '') or '(none yet)'}"]
+        if leaving:
+            prompt += ["\nLeaving the recent history (fold these into the summary):", _lines(leaving)]
+        prompt += ["\nNew conversation since the last pass:", _lines(new) or "(none)"]
+        resp = await self.brain.client.messages.create(
+            model=self.s.background_model, max_tokens=4000, system=SYSTEM,
+            messages=[{"role": "user", "content": "\n".join(prompt)}],
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}})
+        costs.charge(self.mem, self.s.background_model, resp.usage)
+        raw = "".join(b.text for b in resp.content if b.type == "text")
+        return json.loads(raw) if raw else {}
+
     async def run(self) -> dict:
         """One pass. Returns what changed: {"facts": n, "rules": n, "summary": bool}."""
         self.busy = True
         try:
             new = self._since_cursor()
             leaving, cut = self._overflow()
-            facts, rules, summary = self.mem.facts(), self.mem.rules(), self.mem.get("summary", "") or ""
-            prompt = ["Known facts:"] + [f"- F{f['id']} [{f['topic']}]: {f['text']}" for f in facts] + (["- none"] if not facts else [])
-            prompt += ["\nStanding rules:"] + [f"- R{r['id']}: {r['text']}" for r in rules] + (["- none"] if not rules else [])
-            prompt += [f"\nCurrent summary:\n{summary or '(none yet)'}"]
-            if leaving:
-                prompt += ["\nLeaving the recent history (fold these into the summary):", _lines(leaving)]
-            prompt += ["\nNew conversation since the last pass:", _lines(new) or "(none)"]
-            resp = await self.brain.client.messages.create(
-                model=self.s.background_model, max_tokens=4000, system=SYSTEM,
-                messages=[{"role": "user", "content": "\n".join(prompt)}],
-                output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}})
-            costs.charge(self.mem, self.s.background_model, resp.usage)
-            raw = "".join(b.text for b in resp.content if b.type == "text")
-            out = json.loads(raw) if raw else {}
+            private = [m for m in new if m["private"]]
+            openly, folding = [m for m in new if not m["private"]], [m for m in leaving if not m["private"]]
+            facts, rules = self.mem.facts(include_private=False), self.mem.rules()
+            # Both answers before anything is filed, so if one fails, all of it is tried again next time.
+            out = await self._read(facts, rules, openly, folding) if openly or folding else {}
+            hush = await self._read(self.mem.facts(), rules, private) if private else {}
             changed = self.apply(out, facts, rules)
-            if leaving and cut is not None and isinstance(out.get("summary"), str) and out["summary"].strip():
-                self.mem.set("summary", out["summary"].strip()[:2000])
+            if private:
+                more = self.apply({**hush, "letdowns": []}, self.mem.facts(), self.mem.rules(), private=True)
+                changed.update({k: changed[k] + more[k] for k in ("facts", "rules")})
+            if folding and isinstance(out.get("summary"), str) and out["summary"].strip():
+                self.mem.set("summary", _for_company(out["summary"])[:2000])
                 self.mem.set("history_from", cut)
                 changed["summary"] = True
+            elif leaving and not folding:   # all of it private: it only leaves
+                self.mem.set("history_from", cut)
             if new:
                 self.mem.set("facts_cursor", new[-1]["id"])
             log.info("memory pass: %s", changed)
@@ -161,7 +188,9 @@ class MemoryPass:
         finally:
             self.busy = False
 
-    def apply(self, out: dict, facts: list[dict], rules: list[dict]) -> dict:
+    def apply(self, out: dict, facts: list[dict], rules: list[dict], private: bool = False) -> dict:
+        """File what came back. private: it was read from private chats, so the facts it adds or changes are private.
+        Rules apply everywhere, wherever he gave them."""
         known_f = {f["id"]: _norm(f["text"]) for f in facts}
         seen = set(known_f.values())   # old and new wording both count as already known
         known_r = {_norm(r["text"]) for r in rules}
@@ -169,14 +198,14 @@ class MemoryPass:
         for u in out.get("update_facts") or []:
             text = " ".join(str(u.get("text", "")).split())[:400]
             if u.get("id") in known_f and text and not looks_secret(text) and _norm(text) != known_f[u["id"]]:
-                self.mem.update_item("facts", int(u["id"]), text)
+                self.mem.update_item("facts", int(u["id"]), text, private=private or None)
                 seen.add(_norm(text))
                 n_f += 1
         for a in out.get("add_facts") or []:
             text = " ".join(str(a.get("text", "")).split())[:400]
             if not text or looks_secret(text) or _norm(text) in seen:
                 continue
-            self.mem.add_fact(text, a.get("topic") if a.get("topic") in TOPICS else "other", source="background")
+            self.mem.add_fact(text, a.get("topic") if a.get("topic") in TOPICS else "other", source="background", private=private)
             seen.add(_norm(text))
             n_f += 1
         for a in out.get("add_rules") or []:
