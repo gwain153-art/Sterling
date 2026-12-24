@@ -27,7 +27,9 @@ SPEAKER = dict(id="media_player.speaker", kind="media", name="Speaker", playing=
 class Asked(Slow):
     def pick(self, last):
         if "tool_result" in last:
-            return resp("end_turn", text("A quiet day, sir. " * (12 if "at length" in last else 1))), 0.05
+            return resp("end_turn", text("A quiet day, sir.")), 0.05
+        if "slowly" in last:
+            return resp("end_turn", text("Hello there. " * 12)), 0.1
         if "tomorrow" in last:
             return resp("tool_use", tool("calendar_find", {"days": 2}, "a"), tool("weather_forecast", {}, "b")), 0
         if "playing" in last:

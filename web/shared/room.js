@@ -121,7 +121,7 @@ void main() {
   if (uCapture > 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, dot(c, vec3(0.33))); return; }
   if (uHasEnv > 0.5) {                                              // the room, faintly, in the glass
     vec4 e = textureLod(uEnv, vec3(d.x, d.y, -d.z), 1.0);
-    c += (e.rgb * uLamp + e.a * uRest) * (0.05 + 0.6 * pow(1.0 - abs(d.z), 4.0));
+    c += (e.rgb * uLamp + e.a * uRest) * (0.05 + 0.6 * pow(1.0 - abs(d.z), 4.0)) + uLamp * 0.022;
   }
   gl_FragColor = vec4(finish(c * uDim * shade()), 1.0);
 }`;
@@ -134,7 +134,7 @@ const SCREEN_FRAG = `uniform vec3 uAccent, uScreen, uLamp, uRest; uniform float 
 void main() {
   vec2 p = (vU - 0.5) * vec2(1.70, 1.0);
   float d = length(p), g = exp(-d * d * 26.0);
-  vec3 c = vec3(0.012, 0.013, 0.015) + uAccent * 0.16 * g;
+  vec3 c = vec3(0.010, 0.011, 0.013) + uLamp * 0.0045 + uAccent * 0.16 * g;       // a dark screen still catches the light it's in
   if (uCapture > 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, dot(c, vec3(0.33))); return; }
   gl_FragColor = vec4(finish(c * uDim * shade() * 1.6), 1.0);
 }`;
@@ -333,8 +333,8 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     const d = THREE.MathUtils.smoothstep(deg, -7, 12), dusk = Math.exp(-(((deg + 1) / 5) ** 2));
     const mix = (a, b) => a.map((v, i) => v * (1 - d) + b[i] * d);
     want.window.set(...mix(L.night.colour, L.day.colour)).multiplyScalar(L.night.level * (1 - d) + L.day.level * d);
-    U.uSkyTop.value.set(...mix([0.010, 0.019, 0.055], [0.30, 0.47, 0.78])).add(V([0.05, 0.035, 0.07]).multiplyScalar(dusk));
-    U.uSkyLow.value.set(...mix([0.045, 0.070, 0.150], [0.72, 0.80, 0.88])).add(V([0.42, 0.20, 0.09]).multiplyScalar(dusk));
+    U.uSkyTop.value.set(...mix([0.011, 0.015, 0.055], [0.30, 0.47, 0.78])).add(V([0.05, 0.035, 0.07]).multiplyScalar(dusk));
+    U.uSkyLow.value.set(...mix([0.046, 0.058, 0.150], [0.72, 0.80, 0.88])).add(V([0.42, 0.20, 0.09]).multiplyScalar(dusk));
     U.uStars.value = 1 - d;
     kick();
   }
@@ -356,7 +356,7 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
       const at = c.clone().addScaledVector(t.out, wide / (2 * Math.tan(THREE.MathUtils.degToRad(13))));
       for (let i = 0; i < 40 && !within(at); i++) at.lerp(c, 0.05);
       const fov = THREE.MathUtils.radToDeg(2 * Math.atan(wide / 2 / at.distanceTo(c)));
-      return {at, to: c, fov: Math.min(58, phone ? fov * 1.25 : fov), shift: LOOK.camera.aside[phone ? "phone" : "wall"]};
+      return {at, to: c, fov: Math.min(58, phone ? fov * 1.25 : fov), shift: LOOK.camera.aside[!phone ? "wall" : front === "glance" ? "phoneGlance" : "phone"]};
     }
     return {at: own.at ? V(own.at) : put(P.at), to: own.to ? V(own.to) : put(P.to), fov: own.fov || P.fov, shift: own.shift || P.shift};
   }
@@ -391,7 +391,7 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     spot = front || (room ? spot : "calm");
     const cut = now || still.matches, t = target(v);
     if (!same || !glide) {
-      const there = pose.at.distanceTo(t.at) < 0.02 && Math.abs(pose.fov - t.fov) < 0.1;
+      const there = pose.at.distanceTo(t.at) < 0.02 && Math.abs(pose.fov - t.fov) < 0.1 && Math.hypot(pose.shift.x - t.shift[0], pose.shift.y - t.shift[1]) < 0.01;
       glide = {from: {at: pose.at.clone(), to: pose.to.clone(), fov: pose.fov, shift: pose.shift.clone()}, dest: t, t: cut ? 1 : 0, secs: cut ? 0.001 : there ? 0.01 : LOOK.motion.glide};
     }
     want.dim = front === "dash" ? L.dim.dash : front === "glance" ? L.dim.glance : front ? L.dim.talk : v.startsWith("zoom:") ? L.dim.zoom : 1;

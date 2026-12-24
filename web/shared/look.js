@@ -29,7 +29,7 @@ export const LOOK = {
       any: {out: [0.2, 0.3, -1], room: 2.6}, music: {out: [0.25, 0.35, -1], room: 2.6}, light: {out: [0.2, -0.35, -1], room: 3.0},
       sterling: {out: [0, 0.24, 1], room: 1.6}, bed: {out: [0.90, 0.62, 0.16], room: 1.1}, window: {out: [0.05, 0.12, -1], room: 1.5}, heating: {out: [0.3, 0.35, -1], room: 1.8},
     },
-    aside: {wall: [-0.18, 0], phone: [0, 0.16]},          // where the thing goes, so its controls have room beside it
+    aside: {wall: [-0.18, 0], phone: [0, 0.16], phoneGlance: [0, 0.02]},     // where the thing goes, so its controls have room beside it (and what Sterling's saying, above it)
   },
 
   sterling: {

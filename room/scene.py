@@ -177,7 +177,7 @@ def camera(at, to, fov, w, h):
 
 
 def look(room, out, args):
-    """look ROOM OUT [name fov ax,ay,az tx,ty,tz hidden,pieces] ..."""
+    """look ROOM OUT [name|fov|ax,ay,az|tx,ty,tz|hidden,pieces|WxH] ...   With no pictures asked for: the one the wall shows."""
     t0 = time.time()
     soft = covers(room, out)
     sc = fresh()
@@ -204,6 +204,11 @@ def look(room, out, args):
     sc.cycles.samples, sc.cycles.use_denoising = 24, True
     sc.cycles.max_bounces = 6
     sc.view_settings.exposure = 0.6
+    if not args:                                                       # from outside the nearest wall, as in web/shared/look.js
+        xs, zs = zip(*room["outline"])
+        put = lambda x, y, z: f"{min(xs) + (max(xs) - min(xs)) * x},{room['height'] * y},{min(zs) + (max(zs) - min(zs)) * z}"
+        near = [n for n, o in obs.items() if n.startswith("wall_") and all(abs(v.co.y + min(zs)) < 0.02 for v in o.data.vertices)]
+        args = [f"room|42|{put(0.536, 0.683, -0.526)}|{put(0.496, 0.493, 0.553)}|{','.join(near)}|1600x900"]
     for shot in args:
         v = shot.split("|")
         name, fov = v[0], float(v[1])

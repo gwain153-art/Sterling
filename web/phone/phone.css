@@ -229,4 +229,4 @@ button.nudge{border:0}
 .short #bigTime{font-size:72px}
 .typing #calm,.typing #signs{display:none}
 @media (max-height:700px){#bigTime{font-size:76px}#calm{padding-top:calc(var(--st) + 18px)}.tile{min-height:74px;padding:9px 14px 10px}}
-html.deep img{filter:grayscale(1)}
+html.deep img,html.deep .sw{filter:grayscale(1)}

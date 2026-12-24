@@ -93,6 +93,14 @@ class Screen:
         except Exception:
             return False
 
+    def leave(self):
+        """Send Sterling away, on the phone, unless it has already gone by itself."""
+        try:
+            self.page.click("#talkClose", timeout=1500)
+        except Exception:
+            pass
+        self.at("calm", "calm")
+
     def room(self):
         """Tap the room itself, where there's nothing."""
         x, y = self.js("""() => { for (let y = innerHeight - 160; y > 60; y -= 20) for (let x = 60; x < innerWidth - 60; x += 20) {
@@ -207,7 +215,7 @@ def talking(b):
     ms, seen, mode = w.js(FIRST, {"t": "mode", "mode": "listening"})
     check(ms < 400 and seen == 1 and mode == "listening", f"it hears its name: that shows at once, before anything has moved ({ms:.0f} ms there and back, fully lit: {seen == 1})")
     voice({"t": "heard", "v": 60}); w.still(); w.shot("wall-listening")
-    voice({"t": "hush"}); w.wait(300)
+    voice({"t": "hush"}); w.wait(600)
     check(p.inner_text("#stateT") == "Thinking", "he stops talking: it says it's thinking")
     drawn = w.frames(1500)
     check(drawn <= 2, f"and hardly draws while his words are worked out, which needs the whole processor ({drawn} frames)")
@@ -403,15 +411,22 @@ def phone(b):
     p.click("#talkB"); p.fill("#askIn", "what's on tomorrow"); p.press("#askIn", "Enter"); expect(p.locator("#cards .card")).to_have_count(2, timeout=6000)
     check("Dentist" in p.inner_text("#cards"), "what he asked about comes up under it"); f.wait(1200); f.shot("phone-talking")
     check(not f.spoken(), "and the bedroom stays quiet")
-    p.click("#talkClose"); f.at("calm", "calm")
+    f.leave()
     p.click("#talkB"); p.fill("#askIn", "show me the music"); p.press("#askIn", "Enter"); check(f.at("music", "zoom"), '"show me the music" goes there'); p.keyboard.press("Escape")
     p.click("#talkB"); p.fill("#askIn", "show me the dashboard"); p.press("#askIn", "Enter"); check(f.at("dash", "dash"), '"show me the dashboard" too'); p.click("#dashB"); f.at("calm")
 
     # part-way through an answer
+    p.click("#talkB"); p.fill("#askIn", "find my trials"); p.press("#askIn", "Enter"); expect(p.locator("#state")).to_have_text("Checking reminders", timeout=5000)
+    p.fill("#askIn", "and prime"); p.press("#askIn", "Enter"); expect(p.locator("#reply")).to_contain_text("And noted.", timeout=6000); p.wait_for_function("() => !sterling.asked")
+    check(p.inner_text("#said") == '"and prime"', "he can add to what he asked while it's working on it, and the answer takes it in"); f.leave()
+    dot = "getComputedStyle(document.querySelector('#chatBtn .unread')).opacity !== '0' && document.querySelector('#chatBtn .unread').classList.contains('on')"
+    p.click("#talkB"); p.fill("#askIn", "say hello slowly"); p.press("#askIn", "Enter"); f.wait(200); p.click("#talkClose"); f.wait(5000)
+    check(f.now()["view"] == "calm" and f.js(dot), "put away before it's answered: it stays away, with a dot on the chats button")
+    p.click("#chatBtn"); f.wait(300); check("Hello there." in p.inner_text("#chat") and not f.js(dot), "the answer's in there, and the dot goes"); p.click("#back"); f.wait(300)
     p.click("#talkB"); p.fill("#askIn", "tell me a long story"); p.press("#askIn", "Enter"); expect(p.locator("#reply")).to_contain_text("word word", timeout=6000)
     p.fill("#askIn", "lights off"); p.press("#askIn", "Enter"); f.wait(900)
     check("word word" in p.inner_text("#reply") and "Lamp off" in p.inner_text("#toast"), "a quick command while it's answering is done, and the answer carries on")
-    p.click("#talkClose"); f.at("calm", "calm"); p.click("#chatBtn"); f.wait(300)
+    f.leave(); p.click("#chatBtn"); f.wait(300)
     check(f.shows("#stop"), "it's still going in the chat, with a Stop button"); p.click("#stop")
     expect(p.locator("#chat .st").last).to_contain_text("(Stopped.)", timeout=4000); check(True, "which stops it")
     poke(["set", "light.lamp", {"on": True, "brightness": 70}])
