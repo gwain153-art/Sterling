@@ -4,7 +4,7 @@ One row per work order. States: not started, building, waiting for approval, liv
 
 | Order | What | State | Commit | Numbers |
 |---|---|---|---|---|
-| 01 | Safe to change | waiting for approval | | version numbers fixed: 0 of 3 before, 3 of 3 after |
+| 01 | Safe to change | live | 8bba959 | exact versions: 0 of 3 before, 3 of 3 after. Home Assistant 2026.12.2 to 2026.12.3, running again in 18 s |
 | 02 | Private means private | not started | | |
 | 03 | Better locks, the right day, and an undo for "forget that" | not started | | |
 | 04 | Never cut him off | not started | | |
@@ -43,4 +43,7 @@ One row per work order. States: not started, building, waiting for approval, liv
 - Tried first on a copy of the real settings with no network: 2026.12.3 logged exactly the same errors as 2026.12.2 (all of them the missing network), so nothing new broke.
 - **For order 10, which copies settings the same way:** Music Assistant keeps `library.db` and `auth.db` locked to itself while it runs, so SQLite's backup call waits for ever, and it kept no `-shm` file beside them. What works: read the `.db` and its `-wal` together, check neither changed while reading, then open the copy to fold the log in and run `integrity_check`. Or stop it first. Give every copy a time limit.
 - To start a copied Music Assistant as a test it needs a network card with an address, or it exits. Don't put it on a network the live Home Assistant can see: the copy has the same identity, and Home Assistant could switch to it.
-- Tests: 471 of 471 before.
+- After any Music Assistant restart, wait for `Loaded music provider Spotify` in its log before testing a song. Spotify limits how fast it can sign back in, so that took 57 s; a song tapped before then fails.
+- **For order 14:** the heads-ups before calendar events (`_calendar` in `proactive.py`) read Home Assistant's copy of the calendar. The screens and answers read Google directly. If Home Assistant's own Google sign-in has lapsed, then after its next restart the heads-ups stop without a word and core logs `calendar refresh failed` every ten seconds. One source for both would fix it.
+- `deploy/update.sh` wasn't used: only these three programs were restarted, one at a time, with `docker compose up -d --no-deps NAME`. Sterling's own containers weren't touched, so `/api/health` still says 09d4d2a.
+- Checked live: the light off and on (0.6 s each), a song (sound card running), a calendar question (both events right, 4.0 s), Tailscale back in 2 s at the same address. Tests: 471 of 471, before and after.
