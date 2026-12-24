@@ -61,7 +61,7 @@ _RULES: list[tuple[str, str, dict]] = [
 _SHOW = r"(?:show|open|bring up|pull up|put up|go to|take me to|zoom in on|look at)(?: me)?(?: up)?(?: the| my| your)? "
 _RULES += [
     (rf"(?:{_SHOW})?dashboard|{_SHOW}(?:everything|whole lot)", "show", {"what": "dash"}),
-    (rf"{_SHOW}(?:room|clock|bedroom)|(?:close|hide)(?: the| that| this)?(?: dashboard| screen)?|back to (?:the )?(?:room|clock|normal)", "show", {"what": "calm"}),
+    (rf"{_SHOW}(?:room|clock|bedroom)|(?:close|hide)(?: the| that| this)?(?: dashboard| screen)?|(?:go )?back to (?:the )?(?:room|clock|normal)", "show", {"what": "calm"}),
     (rf"{_SHOW}(?:music|sound ?bar|speaker|song)(?: controls)?", "show", {"what": "music"}),
     (rf"{_SHOW}(?:lights?|lamp)(?: controls)?", "show", {"what": "light"}),
     (rf"{_SHOW}(?:bed|alarms?)", "show", {"what": "bed"}),

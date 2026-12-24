@@ -81,10 +81,11 @@ const near = {device: "wall", phone: false, days: "once", queue: null, again: ()
 let nearId = null;
 function nearThing(id) {
   if (id === nearId) return;
+  const from = $("near").contains(document.activeElement) && nearId;
   nearId = id;
   $("near").hidden = true;
   $("near").innerHTML = "";
-  if (!id) return;
+  if (!id) return from && [...$("spots").children].find((b) => b.dataset.id === from)?.focus({preventScroll: true});   // the keyboard goes back to where it was
   drawNear();
   $("near").hidden = false;
   if (id === "music") send({t: "music", op: "queue"});          // what's next, looked up now
@@ -209,6 +210,7 @@ link.on("state", render)
     if (!("chat" in m)) return note(m.text);                   // a button that couldn't do it
     if (sheets.mine(m) && !m.unseen) sheets.log.msg(m);        // into the open chat as well (Hey Sterling gets the spoken ones)
     if (m.typed) { if (m.role === "sterling" && sheets.open !== "chats" && m.text) talk.unasked(m.text); return; }   // he closed the window while it answered
+    if (m.aside) { if (m.role === "sterling") note(m.text); return; }      // a command typed while it's busy answering: the answer carries on
     if (m.role === "user") return m.added && views.now.talking ? talk.added(m.text) : talk.asked(m.unseen ? "" : m.text);
     talk.answer(m.unseen ? "" : m.tail || m.text);
     if (m.speak && m.text) speak(m.text);

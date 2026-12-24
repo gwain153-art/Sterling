@@ -6,16 +6,14 @@ import {patch} from "./fmt.js";
  * foot(): how much of the bottom of the screen is taken up by buttons. */
 export function makeSpots(box, {least, inside = [], foot = () => 0, go}) {
   let rects = new Map(), placed = [], things = [], here = null;
-  const area = (id) => { const r = rects.get(id); return r ? r.w * r.h : 0; };
   function style(id) {
     const r = rects.get(id);
     if (!r) return "display:none";
     const [lw, lh] = least(), w = Math.max(r.w, lw), h = Math.max(r.h, lh);
-    return `left:${Math.round(r.x + (r.w - w) / 2)}px;top:${Math.round(r.y + (r.h - h) / 2)}px;width:${Math.round(w)}px;height:${Math.round(h)}px`;
+    return `left:${Math.round(r.x + (r.w - w) / 2)}px;top:${Math.round(r.y + (r.h - h) / 2)}px;width:${Math.round(w)}px;height:${Math.round(h)}px;z-index:${Math.max(1, 9999 - Math.round(Math.sqrt(w * h)))}`;   // the smaller ones on top of the bigger
   }
-  function draw() {                                          // the smaller ones on top of the bigger
-    const seen = things.filter((t) => placed.includes(t.id)).sort((a, b) => area(b.id) - area(a.id));
-    patch(box, seen.map((t) => `<button class="spot${here === t.id ? " here" : ""}" data-id="${esc(t.id)}"${inside.includes(t.id) ? ' data-side="in"' : ""} style="${style(t.id)}"><span>${esc(t.name)}</span></button>`).join(""));
+  function draw() {                                          // always in the same order, so the keyboard stays on the one it's on
+    patch(box, things.filter((t) => placed.includes(t.id)).map((t) => `<button class="spot${here === t.id ? " here" : ""}" data-id="${esc(t.id)}"${inside.includes(t.id) ? ' data-side="in"' : ""} style="${style(t.id)}"><span>${esc(t.name)}</span></button>`).join(""));
   }
   box.addEventListener("click", (e) => { const b = e.target.closest(".spot"); if (b) go(b.dataset.id); });
   return {

@@ -268,7 +268,7 @@ link.on("state", render)
     if (m.role === "user") { if (m.added && here(m)) talk.added(m.text); return; }
     if (!m.text) return;                                       // the screen moving was the reply
     if (here(m)) {
-      if (m.quick && talk.now.said !== asked.text) return toast(plain(m.text));      // a command given while it was busy answering
+      if (m.aside) return toast(plain(m.text));                // a command given while it's busy answering: the answer carries on
       asked = null;
       talk.answer(m.tail || m.text);
       if (!views.now.talking || covered()) chat.unread(!chat.open);

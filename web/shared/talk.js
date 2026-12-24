@@ -56,7 +56,8 @@ export function makeTalk({views, scene, draw, thing = () => null, stay = () => f
     },
     asked(text) { if (views.now.talking) fresh(); waved = false; begin(); t.said = text; draw(t); if (t.mode === "idle") end(); },
     doing(text) { t.doing = text; if (t.mode !== "idle") alive(); draw(t); },
-    delta(text) { t.reply += text; t.doing = ""; t.writing = true; if (t.mode !== "idle") alive(); draw(t); },
+    /** A bit more of the reply. The first bit starts a fresh one: what's there may be a reminder, or a button's answer, that came in between. */
+    delta(text) { t.reply = (t.writing ? t.reply : "") + text; t.doing = ""; t.writing = true; if (t.mode !== "idle") alive(); draw(t); },
     answer(text) { t.reply = text; t.doing = ""; t.writing = false; draw(t); if (t.mode === "idle") end(); },
     /** He's added to what he asked while it's being answered: the rest of the reply goes under that. */
     added(text) { t.said = text; draw(t); },

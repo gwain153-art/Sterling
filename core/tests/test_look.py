@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sterling import config
+from sterling.brain import Turn
 from sterling.home import Device, HomeAssistant
 from sterling.hub import room_rev
 from sterling.main import create_app
@@ -132,6 +133,24 @@ async def test_a_cover_kept_on_another_site_is_fetched_without_home_assistants_t
     assert "authorization" not in seen[0].headers and "tok" not in str(seen[0].headers) and not asked
 
 
+@pytest.mark.asyncio
+async def test_a_command_given_during_an_answer_says_so(tmp_path):
+    """So the screen can leave the answer where it is. One he says out loud is its own conversation, and one on another
+    screen has nothing to do with it."""
+    hub = make(tmp_path)
+    phone, wall, voice = await join(hub)
+    aside = lambda c: [m.get("aside", False) for m in c.ws.of("msg")[-2:]]
+    await hub.say(wall, "lights off")
+    assert aside(wall) == [False, False]
+    hub.turns[0] = Turn(0, "wall", False)                                                # it's busy with a question typed at the wall
+    await hub.say(wall, "lights on")
+    assert aside(wall) == [True, True]
+    await hub.say(voice, "lights off")
+    assert aside(wall) == [False, False]
+    await hub.say(phone, "lights on")
+    assert aside(phone) == [False, False]
+
+
 # ---------- "show me the music" ----------
 PLACES = {"dash": "the dashboard", "calm": "the whole room", "music": "the music, on Demo speaker", "sterling": "Sterling's own controls"}
 
@@ -142,7 +161,7 @@ async def look_out(hub, *clients):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("words, to", [("show me the music", "music"), ("dashboard", "dash"), ("back to the room", "calm"), ("open your settings", "sterling")])
+@pytest.mark.parametrize("words, to", [("show me the music", "music"), ("dashboard", "dash"), ("back to the room", "calm"), ("go back to the room", "calm"), ("open your settings", "sterling")])
 async def test_asked_out_loud_the_wall_moves_and_nothing_is_said(tmp_path, words, to):
     hub = make(tmp_path)
     phone, wall, voice = await join(hub)

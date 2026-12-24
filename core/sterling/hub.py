@@ -760,8 +760,10 @@ class Hub:
         # Spoken to the room: the walls show it as their own question and the voice service answers aloud.
         room = walls if c.kind == "voice" else []
         self.mem.log(c.kind, "user", text, private, chat=chat)
+        t = self.turns.get(chat)   # a command typed while that screen is showing another answer: the answer keeps its place
+        aside = {"aside": True} if turn is None and t is not None and c.kind != "voice" and in_room(t.kind) == in_room(c.kind) else {}
         for x in self._viewers(c, chat) + room:
-            await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat, "typed": typed})
+            await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat, "typed": typed, **aside})
         if mirror:
             await self.to("wall", {"t": "convo", "from": "phone", "q": text})
         audience, shown = [c] + (walls if mirror else room), self.shown(c, chat, typed, room)
@@ -808,7 +810,7 @@ class Hub:
                 what = f"{a.get('tool') or (intent.name if intent else 'A tool')} failed in a private chat" if private else a["r"]
                 self.mem.add_failure("failed", what, "" if private else text)
         # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser. Typed chats are only read.
-        out = {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "chat": chat, "typed": typed, "quick": turn is None}
+        out = {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "chat": chat, "typed": typed, "quick": turn is None, **aside}
         if turn is not None and turn.cut is not None:   # he added something part-way: only what's been said since goes below it
             out["tail"] = strip_records(turn.text[turn.cut:]) or result.reply
         for x in self._viewers(c, chat):
