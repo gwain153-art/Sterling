@@ -1,0 +1,89 @@
+# Builds the iPhone app (ios/) on one of GitHub's Macs, which are free for public repos, and tries it out in a simulated
+# iPhone against a pretend Sterling with an invented room. Nothing here knows where the real one is, and nothing is signed:
+# whoever installs it does that with their own Apple account (ios/README.md).
+name: iPhone app
+on:
+  push:
+    branches: [iphone-app]
+    paths: ["ios/**", ".github/workflows/iphone-app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: iphone-app
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      PHONE: iPhone 17
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12"}
+
+      - name: Make the project
+        run: |
+          brew install --quiet xcodegen
+          cd ios && xcodegen --quiet
+
+      - name: Build it for a real iPhone
+        run: |
+          cd ios
+          xcodebuild -project Sterling.xcodeproj -scheme Sterling -configuration Release -destination generic/platform=iOS \
+            -derivedDataPath build/phone CODE_SIGNING_ALLOWED=NO -quiet build
+          mkdir -p build/Payload out
+          cp -R build/phone/Build/Products/Release-iphoneos/Sterling.app build/Payload/
+          (cd build && zip -qry ../out/Sterling.ipa Payload)
+          ls -l out; lipo -info build/Payload/Sterling.app/Sterling; plutil -p build/Payload/Sterling.app/Info.plist
+
+      - uses: actions/upload-artifact@v7
+        with: {name: Sterling, path: ios/out/Sterling.ipa, if-no-files-found: error}
+
+      - name: Start the pretend Sterling and the simulated iPhone
+        run: |
+          export UDID=$(xcrun simctl list devices available -j | python -c "
+          import json, os, sys
+          kinds = json.load(sys.stdin)['devices']
+          newest = sorted(k for k in kinds if '.iOS-' in k and any(p['name'] == os.environ['PHONE'] for p in kinds[k]))[-1]
+          print(next(p['udid'] for p in kinds[newest] if p['name'] == os.environ['PHONE']))")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" &
+          pip install --quiet -r core/requirements.txt
+          cd core
+          TZ=Europe/London NIGHT_START=03:00 NIGHT_END=03:01 DATA_DIR=/tmp/d nohup python -m uvicorn --app-dir tests/e2e look_core:get_app --factory \
+            --host 127.0.0.1 --port 8014 > /tmp/sterling.log 2>&1 &
+          for _ in $(seq 1 60); do curl -fs http://127.0.0.1:8014/api/health && break; sleep 1; done
+          curl -fsS -H 'Content-Type: application/json' -d '[["remember", "Likes his tea strong"], ["room", true]]' http://127.0.0.1:8014/p
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          xcrun simctl bootstatus "$UDID" -b | tail -1
+
+      - name: Try it
+        run: |
+          cd ios
+          xcodebuild test -project Sterling.xcodeproj -scheme Sterling -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build/sim -resultBundlePath build/tried.xcresult -parallel-testing-enabled NO 2>&1 \
+            | tee /tmp/try.log | grep -E "Test Case|error:|XCTAssert|passed|failed" || true
+          grep -q "TEST SUCCEEDED" /tmp/try.log
+
+      - name: iOS stops the page, and it comes back by itself
+        run: |
+          count() { grep -c '"GET /phone HTTP' /tmp/sterling.log || true; }
+          xcrun simctl install "$UDID" ios/build/sim/Build/Products/Debug-iphonesimulator/Sterling.app
+          xcrun simctl launch "$UDID" app.sterling.phone -address http://127.0.0.1:8014
+          sleep 12; before=$(count)
+          pkill -9 -f com.apple.WebKit.WebContent; sleep 12
+          xcrun simctl io "$UDID" screenshot /tmp/stopped.png
+          echo "asked for the page $before times before, $(count) after"; [ "$(count)" -gt "$before" ]
+
+      - name: Keep the pictures and the logs
+        if: always()
+        run: |
+          mkdir -p /tmp/tried && cp /tmp/sterling.log /tmp/try.log /tmp/stopped.png /tmp/tried/ 2>/dev/null || true
+          xcrun xcresulttool export attachments --path ios/build/tried.xcresult --output-path /tmp/tried/pictures || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: tried, path: /tmp/tried}

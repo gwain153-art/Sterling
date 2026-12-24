@@ -15,3 +15,7 @@ __pycache__/
 core/tests/e2e/shots/
 music-assistant/
 tailscale/
+ios/Sterling.xcodeproj/
+ios/build/
+ios/out/
+*.ipa

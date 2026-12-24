@@ -1,0 +1,46 @@
+# XcodeGen turns this into Sterling.xcodeproj, so there's no project file to keep in git.
+name: Sterling
+options:
+  deploymentTarget: {iOS: "16.0"}
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Sterling:
+    type: application
+    platform: iOS
+    sources: [App]
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: Sterling
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {UIColorName: Back}
+        UIApplicationSceneManifest: {UIApplicationSupportsMultipleScenes: false}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSAppTransportSecurity: {NSAllowsArbitraryLoads: true}       # Sterling is plain http on the home network and over Tailscale
+        NSLocalNetworkUsageDescription: To reach Sterling when you're at home.
+        SterlingAddress: ""                                          # empty in the public copy: see README.md
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sterling.phone
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  SterlingUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{target: Sterling}]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sterling.phone.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  Sterling:
+    build:
+      targets: {Sterling: all, SterlingUITests: [test]}
+    test:
+      targets: [SterlingUITests]
