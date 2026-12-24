@@ -32,7 +32,7 @@ One row per work order. States: not started, building, waiting for approval, liv
 | 26 | Guitar rig | not started | | |
 | 27 | Prove it | not started | | |
 | 28 | A proper https address (only if something needs it) | not started | | |
-| 29 | The new look | waiting for approval | branch `new-look` | On the real wall at 1920x1080: 60 frames a second gliding and talking, none drawn at rest or on the dashboard. Speech into words: 1.89 s with the old look showing, 1.40 s with this one (1.39 s with no page at all). Making a sentence of Sterling's voice: 1.64 s before, 1.31 s now while it moves (1.08 s when it doesn't). The page at rest: 36% of a core before, under 1% now. Core tests 536 to 600, all passing. Every prompt is about 250 tokens longer |
+| 29 | The new look | live | 3c5d2f2 | On the real wall at 1920x1080: 60 frames a second gliding and talking, none drawn at rest or on the dashboard. Speech into words: 1.89 s with the old look showing, 1.40 s with this one (1.39 s with no page at all). Making a sentence of Sterling's voice: 1.64 s before, 1.31 s now while it moves (1.08 s when it doesn't). The page at rest: 36% of a core before, under 1% now. Core tests 536 to 600, all passing. Every prompt is about 250 tokens longer |
 
 ## Notes for the next session
 
@@ -87,4 +87,6 @@ One row per work order. States: not started, building, waiting for approval, liv
 - **To undo:** `LOOK=classic` brings back the old screens; to undo all of it, revert the merge and deploy. Both were tried on a copy of the live data, and so was going forward again. The one new thing stored is `private_mode`, which the code from before ignores.
 - **Rehearsing on a copy of the data:** mount the vault and pass `VAULT_QUIET`. Without them the recall index drops the vault's notes, or loses the marks on the quiet ones. Use `--network none`, so nothing it does reaches the room or his phone.
 - **The repo guard** (`test_look.py`) fails if a 3D model, a room file, or a `room.json` with sizes in it is ever committed. The test image includes `room/`, `docs/` and `.gitignore` so it can look at them.
-- **Not tested here:** a real iPhone (its keyboard, dictation, and dropping the 3D in the background are only imitated), and a night of running. Both are for after it's live.
+- **Deployed** with `deploy/update.sh` in 18 s, with Sterling out for 14 s of it. The wall loaded the new page and the room by itself.
+- **Checked live:** every view with the real devices, no frames drawn at rest, one typed question answered with its card and not aloud, and five minutes of logs.
+- **Not checked yet:** a real iPhone (its keyboard, dictation, and dropping the 3D in the background are only imitated), him talking to it in the room, and a night of running.
