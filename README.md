@@ -2,8 +2,8 @@
 
 George's room assistant. One brain on the Q558 mini PC, two screens:
 
-- **Wall** (`/wall`): the monitor on the wall. Clock, next event, reminders, lights, music, heating, and the node-network orb that lights up with whatever Sterling touches. Phone chats show here silently. Red means something needs you.
-- **Phone** (`/phone`): home (orb, tiles, big ask button) and chat. Inbox for approvals, reminders and the wall's night mode. Private mode keeps chats off the wall.
+- **Wall** (`/wall`): the monitor on the wall. Clock, next event, reminders, lights, music, heating, and the node-network orb that lights up with whatever Sterling touches. Phone chats show here silently, except private ones. Red means something needs you.
+- **Phone** (`/phone`): home (orb, tiles, big ask button) and chat. Inbox for approvals, reminders and the wall's night mode. Private mode keeps a chat on the phone, along with everything that comes of it.
 
 ```
 phone ─┐                      ┌─ Home Assistant ── bulb, heating, Spotify, calendar, phone notifications
@@ -14,6 +14,8 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 **Fast lane:** short device commands ("lights off", "lights to 30%", "pause", "volume up", "heating to 21") run instantly with no AI and no cost, but only when that device is connected. Everything else, questions, "night", reminders, "what's on", goes to Claude (Sonnet, reasoning on), which streams its answer to the phone and wall.
 
 **Memory:** tell Sterling something about yourself and it keeps it; say "from now on…", "always…", "never…" or "stop doing…" and it saves a rule that overrides its defaults. Both live in `data/sterling.db` (tables `facts` and `rules`), so they survive rebuilds. See, edit or delete every one on the phone (brain icon, top right). When things go quiet, a background pass files anything it missed and folds old chat into a running summary. It never invents facts about you and never stores passwords, card numbers or codes. Ask "What do you know about me?" for a straight answer.
+
+**Who sees and hears what:** other people come into the room, so the wall and the voice service only get what's fit for company. A private chat stays on the phone, and so do the reminders, approvals, upgrades and calendar entries made in it, and whatever Sterling learned there. Anything about money or health, and any note with a word from `VAULT_QUIET` in its path, isn't brought up in the room, but ask for it there and you'll get it. The wall shows who an email is from, not what it's about. An ordinary phone chat shows on the wall, so its answers follow the room's rules too.
 
 **Speaking first:** the first time you show up after night mode (open the phone app, touch the wall, or talk to it) before midday, Sterling gives a short spoken briefing: calendar, weather, reminders, overnight upgrades and anything from memory that matters today. Then heads-ups (an event in 15 minutes, time to leave for work) and a welcome when you get home, if Home Assistant knows where your phone is. Nothing at night, at most `PROACTIVE_PER_HOUR` an hour, and "less of that" or "don't tell me about X" becomes a rule. It only ever talks: device changes still need you to ask. `PROACTIVE=off` silences it.
 
@@ -179,7 +181,7 @@ Your data (chat log, memory facts and rules, reminders, approvals, usage) lives 
 
 ## For Claude Code working on this repo
 
-- `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (instant device commands only), `brain.py` (Claude lane: persona, tools, streaming, caching), `memorypass.py` (background memory filing and summary), `proactive.py` (briefing, heads-ups), `journal.py` (the work journal), `privacy.py` (secret filter), `costs.py` (prices), `browser.py` (its Chrome window and what needs a tap), `host.py` (client for `deploy/host-helper.py`), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
+- `core/sterling/`: `main.py` (app + WebSocket + auth), `hub.py` (routing rules, background loop), `fastlane.py` (instant device commands only), `brain.py` (Claude lane: persona, tools, streaming, caching), `memorypass.py` (background memory filing and summary), `proactive.py` (briefing, heads-ups), `journal.py` (the work journal), `audience.py` (who may see or hear what), `privacy.py` (secret filter), `costs.py` (prices), `browser.py` (its Chrome window and what needs a tap), `host.py` (client for `deploy/host-helper.py`), `actions.py` (what Sterling can do), `home.py` (Home Assistant client + demo room), `memory.py` (SQLite).
 - `web/`: `shared/orb.js` (the orb), `shared/link.js` (WebSocket with reconnect), `wall/`, `phone/`. Three.js 0.160 is vendored in `web/vendor/three`, so the wall works offline.
 - Tests: `cd core && pip install -r requirements-dev.txt && pytest`. Run locally in demo mode: `cd core && uvicorn sterling.main:get_app --factory --port 8000`.
 - **No canned answers.** The fast lane is for device commands only. Questions, small talk and anything needing judgement go to Claude; don't add fixed replies (the idea generator is told the same and filters them out).
@@ -187,4 +189,4 @@ Your data (chat log, memory facts and rules, reminders, approvals, usage) lives 
 - **Upgrades:** approved changes become jobs in `data/upgrades/<id>.json`, run by `deploy/upgrader.py` (see step 9). `data/change-requests.md` is only a log.
 - Tests: `docker build --target test -t sterling-test . && docker run --rm sterling-test`. Browser tests (phone and wall, fake HA): `core/tests/e2e/run.sh`. Upgrader end to end with a fake claude: `core/tests/e2e/upgrader_e2e.sh`.
 - `voice/`: the voice service (`sterling_voice/`: `main.py` turn logic, `audio.py` ALSA, `engines.py` Vosk/Whisper/Kokoro, `text.py`, `listen.py`). It connects to core as device `voice`. Tests: `docker build --target test -t sterling-voice-test voice && docker run --rm sterling-voice-test`.
-- Rules: replies go back to the device that asked; the room only speaks for the wall and the voice service; phone chats mirror to the wall silently unless private; anything that spends, sends or goes past a limit goes through approvals.
+- Rules: replies go back to the device that asked; the room only speaks for the wall and the voice service; phone chats mirror to the wall silently unless private; who may be given what is decided in `audience.py` and nowhere else, so anything new that's stored carries its marks and anything that reads it says who it's for; anything that spends, sends or goes past a limit goes through approvals.
