@@ -12,17 +12,24 @@ quick box, announcements, and everything from before chats existed. Long-term me
 
 Long-term memory: facts about George and his standing rules ("from now on…"), each editable on the phone.
 Also reminders, approvals, upgrade notices, ideas, missed requests, the work journal and API usage.
+
+What's stored carries the marks in audience.py, private and quiet (a fact is quiet by its topic, a calendar entry by its
+title), and is read with include_private and include_quiet.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import re
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
+from .audience import QUIET_TOPICS, allowed, quiet_topic
+
+log = logging.getLogger("sterling.memory")
 HIDDEN_KINDS = ("error", "notice")
 
 SCHEMA = """
@@ -51,6 +58,8 @@ FAILURE_REPEAT = 600      # the same failure again within this many seconds (fro
 #   late        music George asked for failed after he'd had his reply
 #   letdown     the background pass saw George let down: wrong thing done, he had to repeat himself, frustrated
 FAILURE_KINDS = ("failed", "unconfirmed", "late", "letdown")
+MARKS = {"facts": ("private",), "reminders": ("private", "quiet"), "approvals": ("private", "quiet"), "pending": ("private", "quiet")}
+PRIVATE_EVENTS_KEEP = 200
 DEFAULT_CHAT = 0          # the "Hey Sterling" chat: voice, the wall's quick box, and everything from before chats
 DEFAULT_TITLE = "Hey Sterling"
 TITLE_CHARS = 48
@@ -93,6 +102,15 @@ def chat_title(text: str) -> str:
     return t[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(" ,.;:") + "…"
 
 
+def _event_title(title: str) -> str:
+    return " ".join(str(title or "").lower().split())
+
+
+def _fact_topic(topic: str, text: str) -> str:
+    """A fact that's plainly about money or health is filed there, whatever topic it came with."""
+    return topic if topic in QUIET_TOPICS else quiet_topic(text) or topic
+
+
 def _row(r) -> dict:
     d = dict(r)
     if "actions" in d:
@@ -122,10 +140,18 @@ class Memory:
             ucols = {r[1] for r in self.db.execute("pragma table_info(usage)")}
             if "usd" not in ucols:
                 self.db.execute("alter table usage add column usd real default 0")
+            for table, marks in MARKS.items():
+                have = {r[1] for r in self.db.execute(f"pragma table_info({table})")}
+                for mark in marks:
+                    if mark not in have:
+                        self.db.execute(f"alter table {table} add column {mark} integer default 0")
             self.db.commit()
         if self.get("history_cleaned") != "1":
             self._clean_history()
             self.set("history_cleaned", "1")
+        if self.get("audience_marked") != "1":
+            self._mark_what_is_there()
+            self.set("audience_marked", "1")
 
     def _q(self, sql: str, args=()):
         with self.lock:
@@ -183,7 +209,8 @@ class Memory:
     # ---------- chats (the Chats tab): each keeps its own history; memory is shared by all ----------
     def chats(self, include_private: bool = True) -> list[dict]:
         """The default chat first, then the rest, most recently used first."""
-        last = self._q("select max(ts) as ts from messages where chat=?", (DEFAULT_CHAT,)).fetchone()["ts"]
+        last = self._q("select max(ts) as ts from messages where chat=?" + ("" if include_private else " and private=0"),
+                       (DEFAULT_CHAT,)).fetchone()["ts"]
         out = [{"id": DEFAULT_CHAT, "title": DEFAULT_TITLE, "updated": last or 0.0, "default": True}]
         w = "" if include_private else "where private=0"
         rows = self._q(f"select id,title,updated from chats {w} order by updated desc, id desc").fetchall()
@@ -219,12 +246,12 @@ class Memory:
         row = self._q("select * from messages order by id desc limit 1").fetchone()
         return _row(row) if row else None
 
-    def search_messages(self, query: str, limit: int = 12) -> list[dict]:
+    def search_messages(self, query: str, limit: int = 12, include_private: bool = True) -> list[dict]:
         """Past messages containing every word of the query (errors and announcements left out)."""
         words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1][:6]
         if not words:
             return []
-        cond = " and ".join("lower(text) like ?" for _ in words)
+        cond = " and ".join("lower(text) like ?" for _ in words) + ("" if include_private else " and private=0")
         rows = self._q(f"select * from messages where kind not in ('error','notice') and {cond} order by id desc limit ?",
                        [f"%{w}%" for w in words] + [limit]).fetchall()
         return [_row(r) for r in reversed(rows)]
@@ -242,43 +269,71 @@ class Memory:
             elif kind:
                 self._q("update messages set kind=? where id=?", (kind, r["id"]))
 
+    def _mark_what_is_there(self) -> None:
+        """One-off, for what was stored before it carried a mark. Anything saved close behind a private message is taken
+        to have come from that chat (George can open up a wrong one: "that's not private"), a summary that private
+        messages were folded into is started again, as they can't be picked out of it, and facts that are plainly about
+        money or health get that topic. The chats themselves are left alone. Only the counts are logged."""
+        near = "exists(select 1 from messages m where m.private=1 and {t}.{c}>=m.ts and {t}.{c}<=m.ts+{s})"
+        facts = self._q("update facts set private=1 where private=0 and (" + near.format(t="facts", c="created", s=1800)
+                        + " or " + near.format(t="facts", c="updated", s=1800) + ")").rowcount
+        others = {table: self._q(f"update {table} set private=1 where private=0 and {still_open} and "
+                                 + near.format(t=table, c="ts", s=120)).rowcount
+                  for table, still_open in (("reminders", "done=0"), ("approvals", "status='waiting'"), ("pending", "done=0"))}
+        mixed = self.get("summary") and self._q("select 1 from messages where private=1 and chat=? and id<=?",
+                                                (DEFAULT_CHAT, int(self.get("history_from", "0") or 0))).fetchone()
+        if mixed:
+            self.set("summary", "")
+        filed = [(t, f["id"]) for f in self.facts() if (t := _fact_topic(f["topic"], f["text"])) != f["topic"]]
+        for topic, iid in filed:
+            self._q("update facts set topic=? where id=?", (topic, iid))
+        if facts or any(others.values()) or mixed or filed:
+            log.info("marked private: facts %d, reminders %d, approvals %d, unfinished %d; summary %s; facts filed under money or health: %d",
+                     facts, *others.values(), "started again" if mixed else "kept", len(filed))
+
     # ---------- long-term memory: facts and standing rules ----------
-    def facts(self) -> list[dict]:
-        return [dict(r) for r in self._q("select id,text,topic,updated from facts order by topic, id").fetchall()]
+    def facts(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
+        rows = self._q("select id,text,topic,updated,private from facts order by topic, id").fetchall()
+        return allowed([{**dict(r), "quiet": r["topic"] in QUIET_TOPICS} for r in rows], include_private, include_quiet)
 
     def rules(self) -> list[dict]:
         return [dict(r) for r in self._q("select id,text,updated from rules order by id").fetchall()]
 
-    def add_fact(self, text: str, topic: str = "", source: str = "") -> int:
+    def add_fact(self, text: str, topic: str = "", source: str = "", private: bool = False) -> int:
         now = time.time()
-        return self._q("insert into facts(text,topic,created,updated,source) values(?,?,?,?,?)",
-                       (text, topic, now, now, source)).lastrowid
+        return self._q("insert into facts(text,topic,created,updated,source,private) values(?,?,?,?,?,?)",
+                       (text, _fact_topic(topic, text), now, now, source, int(private))).lastrowid
 
     def add_rule(self, text: str, source: str = "") -> int:
         now = time.time()
         return self._q("insert into rules(text,created,updated,source) values(?,?,?,?)", (text, now, now, source)).lastrowid
 
-    def update_item(self, table: str, iid: int, text: str, topic: str | None = None) -> bool:
+    def update_item(self, table: str, iid: int, text: str, topic: str | None = None, private: bool | None = None) -> bool:
+        """private (facts only): None leaves its mark as it is."""
         assert table in ("facts", "rules")
-        if topic is not None and table == "facts":
-            cur = self._q("update facts set text=?, topic=?, updated=? where id=?", (text, topic, time.time(), iid))
-        else:
-            cur = self._q(f"update {table} set text=?, updated=? where id=?", (text, time.time(), iid))
-        return cur.rowcount > 0
+        sets = {"text": text, "updated": time.time()}
+        if table == "facts":
+            row = self._q("select topic from facts where id=?", (iid,)).fetchone()
+            sets["topic"] = _fact_topic(topic if topic is not None else row["topic"] if row else "", text)
+            if private is not None:
+                sets["private"] = int(private)
+        return self._q(f"update {table} set {', '.join(f'{k}=?' for k in sets)} where id=?", (*sets.values(), iid)).rowcount > 0
 
     def delete_item(self, table: str, iid: int) -> bool:
         assert table in ("facts", "rules")
         return self._q(f"delete from {table} where id=?", (iid,)).rowcount > 0
 
     # ---------- reminders ----------
-    def add_reminder(self, text: str, due: float | None) -> int:
-        return self._q("insert into reminders(ts,text,due) values(?,?,?)", (time.time(), text, due)).lastrowid
+    def add_reminder(self, text: str, due: float | None, private: bool = False, quiet: bool = False) -> int:
+        return self._q("insert into reminders(ts,text,due,private,quiet) values(?,?,?,?,?)",
+                       (time.time(), text, due, int(private), int(quiet))).lastrowid
 
-    def reminders(self) -> list[dict]:
+    def reminders(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
         rows = self._q("select * from reminders where done=0 order by coalesce(due, 9e18), id").fetchall()
-        return [dict(r) for r in rows]
+        return allowed([dict(r) for r in rows], include_private, include_quiet)
 
     def due_reminders(self, now: float | None = None) -> list[dict]:
+        """All of them, marks and all: the hub decides who each one goes to."""
         now = now or time.time()
         rows = self._q("select * from reminders where done=0 and notified=0 and due is not null and due<=?", (now,)).fetchall()
         return [dict(r) for r in rows]
@@ -290,20 +345,21 @@ class Memory:
         self._q("update reminders set done=1 where id=?", (rid,))
 
     # ---------- approvals ----------
-    def add_approval(self, title: str, detail: str, action: dict) -> int:
-        return self._q("insert into approvals(ts,title,detail,action) values(?,?,?,?)",
-                       (time.time(), title, detail, json.dumps(action))).lastrowid
+    def add_approval(self, title: str, detail: str, action: dict, private: bool = False, quiet: bool = False) -> int:
+        return self._q("insert into approvals(ts,title,detail,action,private,quiet) values(?,?,?,?,?,?)",
+                       (time.time(), title, detail, json.dumps(action), int(private), int(quiet))).lastrowid
 
-    def approvals(self) -> list[dict]:
-        rows = self._q("select id,title,detail from approvals where status='waiting' order by id").fetchall()
-        return [dict(r) for r in rows]
+    def approvals(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
+        rows = self._q("select id,title,detail,private,quiet from approvals where status='waiting' order by id").fetchall()
+        return allowed([dict(r) for r in rows], include_private, include_quiet)
 
-    def resolve_approval(self, aid: int, ok: bool) -> dict | None:
+    def resolve_approval(self, aid: int, ok: bool, include_private: bool = True, include_quiet: bool = True) -> dict | None:
+        """One that the screen asking doesn't show can't be answered from it."""
         row = self._q("select * from approvals where id=? and status='waiting'", (aid,)).fetchone()
-        if not row:
+        if not row or not allowed([dict(row)], include_private, include_quiet):
             return None
         self._q("update approvals set status=? where id=?", ("approved" if ok else "rejected", aid))
-        return {"id": aid, "title": row["title"], "action": json.loads(row["action"])}
+        return {"id": aid, "title": row["title"], "action": json.loads(row["action"]), "private": bool(row["private"]), "quiet": bool(row["quiet"])}
 
     # ---------- upgrade outcomes already announced (so a restart doesn't repeat them) ----------
     def announced(self, job: str, status: str) -> bool:
@@ -396,15 +452,40 @@ class Memory:
         return [dict(r) for r in rows]
 
     # ---------- things Sterling couldn't finish for George, to pick up again later ----------
-    def add_pending(self, text: str) -> int:
-        return self._q("insert into pending(ts,text) values(?,?)", (time.time(), " ".join(text.split())[:300])).lastrowid
+    def add_pending(self, text: str, private: bool = False, quiet: bool = False) -> int:
+        return self._q("insert into pending(ts,text,private,quiet) values(?,?,?,?)",
+                       (time.time(), " ".join(text.split())[:300], int(private), int(quiet))).lastrowid
 
-    def pending(self) -> list[dict]:
-        rows = self._q("select id,ts,text from pending where done=0 order by id").fetchall()
-        return [dict(r) for r in rows]
+    def pending(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
+        rows = self._q("select id,ts,text,private,quiet from pending where done=0 order by id").fetchall()
+        return allowed([dict(r) for r in rows], include_private, include_quiet)
 
     def clear_pending(self, pid: int) -> bool:
         return self._q("update pending set done=1 where id=? and done=0", (pid,)).rowcount > 0
+
+    # ---------- calendar entries: the calendar has nowhere to keep a mark, so they go by title ----------
+    def _private_events(self) -> list[str]:
+        try:
+            return json.loads(self.get("private_events", "[]") or "[]")
+        except ValueError:
+            return []
+
+    def mark_event_private(self, title: str) -> None:
+        t = _event_title(title)
+        if t:
+            self.set("private_events", json.dumps(([x for x in self._private_events() if x != t] + [t])[-PRIVATE_EVENTS_KEEP:]))
+
+    def has_private_events(self) -> bool:
+        return bool(self._private_events())
+
+    def events_for(self, evs: list[dict], include_private: bool = True, include_quiet: bool = True) -> list[dict]:
+        """Calendar entries as this audience may have them. One with a title he gave in a private chat is left out. One
+        that's plainly about money or health keeps its time and loses its words, so that he's busy then still shows."""
+        private = () if include_private else self._private_events()
+        out = [e for e in evs if _event_title(e.get("summary", "")) not in private]
+        return out if include_quiet else [
+            {**e, "summary": "", "location": "", "kept": True} if quiet_topic(f"{e.get('summary', '')}\n{e.get('location', '')}") else e
+            for e in out]
 
     # ---------- API usage cap ----------
     @staticmethod

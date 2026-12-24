@@ -292,12 +292,14 @@ async def test_delete_says_what_went(tmp_path):
 @pytest.mark.asyncio
 async def test_wall_agenda_comes_from_google_when_connected(tmp_path):
     hub, google = cal_hub(tmp_path)
-    wall = Client(FakeWS(), "wall"); await hub.join(wall)
+    wall, phone = Client(FakeWS(), "wall"), Client(FakeWS(), "phone")
+    await hub.join(wall); await hub.join(phone)
     await hub.refresh_feeds()
     st = wall.ws.of("state")[-1]
     assert st["calendar_on"] and st["agenda"][0]["summary"] == "Dentist"
-    assert st["mail"]["status"] == "connected" and st["mail"]["items"][0] == {
-        "from": "Smile Dental", "subject": "Your appointment", "when": "2026-12-13T09:00:00+00:00", "unread": True}
+    item = {"from": "Smile Dental", "subject": "Your appointment", "when": "2026-12-13T09:00:00+00:00", "unread": True}
+    assert st["mail"]["status"] == "connected" and st["mail"]["items"][0] == {**item, "subject": ""}   # who wrote, not what about
+    assert phone.ws.of("state")[-1]["mail"]["items"][0] == item                                        # that's on his phone
 
 
 def test_calendar_tools_without_and_with_google():
