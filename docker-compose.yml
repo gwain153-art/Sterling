@@ -1,7 +1,9 @@
 # Everything Sterling needs on the Q558. Start with: docker compose up -d --build
+# Home Assistant, Tailscale and Music Assistant have exact versions on purpose: with "stable" or "latest" they change
+# by surprise. To update one, stop it and copy its settings folder first, then change its number here and run deploy/update.sh.
 services:
   homeassistant:
-    image: ghcr.io/home-assistant/home-assistant:stable
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3
     container_name: homeassistant
     network_mode: host          # needed so Home Assistant can find devices on your Wi-Fi
     volumes:
@@ -65,7 +67,7 @@ services:
   tailscale:
     # Reaches Sterling from outside the house: a private WireGuard network between George's own devices only.
     # Nothing is opened to the internet and no router port is forwarded. Set up once with deploy/remote-setup.sh.
-    image: tailscale/tailscale:stable
+    image: tailscale/tailscale:v1.104.7   # the way in from outside: only change it when someone's at home
     container_name: sterling-tailscale
     hostname: sterling
     network_mode: host          # phones arrive from their own Tailscale address, so they still need the PIN
@@ -87,7 +89,7 @@ services:
   music-assistant:
     # Plays Spotify (and more) on the HomePod over AirPlay; Home Assistant and Sterling control it.
     # Set up at http://sterling.local:8095 (Spotify login, AirPlay speakers).
-    image: ghcr.io/music-assistant/server:latest
+    image: ghcr.io/music-assistant/server:2.10.16
     container_name: music-assistant
     network_mode: host          # AirPlay and discovery need the local network
     volumes:
