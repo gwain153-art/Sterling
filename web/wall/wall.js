@@ -12,7 +12,7 @@ import {makeSpots} from "/s/shared/spots.js";
 import {makeTalk} from "/s/shared/talk.js";
 import {linesHtml, nowLines, startClock} from "/s/shared/now.js";
 import {cardHtml} from "/s/shared/cards.js";
-import {bindPanel, ICON, panelHtml, placesOf, showPanelValues, thingsOf} from "/s/shared/things.js";
+import {bindPanel, ICON, keepNext, panelHtml, placesOf, showPanelValues, thingsOf} from "/s/shared/things.js";
 import {bindDash, hidePhone, phoneCard, placePhone, renderDash} from "./dash.js";
 import {makeSheets} from "./sheets.js";
 
@@ -83,16 +83,17 @@ function nearThing(id) {
   if (id === nearId) return;
   const from = $("near").contains(document.activeElement) && nearId;
   nearId = id;
+  keepNext(near, null);
   $("near").hidden = true;
   $("near").innerHTML = "";
   if (!id) return from && [...$("spots").children].find((b) => b.dataset.id === from)?.focus({preventScroll: true});   // the keyboard goes back to where it was
   drawNear();
   $("near").hidden = false;
-  if (id === "music") send({t: "music", op: "queue"});          // what's next, looked up now
 }
 function drawNear() {
   const t = things.find((x) => x.id === nearId);
   if (!t || !last || midDrag($("near"))) return;
+  if (t.id === "music") keepNext(near, t.device, () => send({t: "music", op: "queue"}));
   patch($("near"), panelHtml(t, last, near));
   showPanelValues($("near"), t, last);
 }
@@ -189,9 +190,9 @@ link.on("state", render)
   .on("deaf", openAsk)                                         // no microphone: he can type instead
   .on("view", (m) => { sheets.close(); talk.left(); views.go(m.to, "asked"); })
   .on("shown", (m) => {
-    if (m.typed) return;
-    if (m.card?.kind === "queue") { near.queue = {id: last?.volume?.music, ...m.card}; drawNear(); }
-    talk.shown(m.labels, m.card);
+    if (m.card?.kind === "queue") near.queue = {id: last?.volume?.music, ...m.card}; else near.asked = null;   // it may have changed what's next
+    drawNear();
+    if (!m.typed) talk.shown(m.labels, m.card);
   })
   .on("queue", (m) => { near.queue = m; drawNear(); })
   .on("convo", (m) => phoneCard(m.q, m.a))
@@ -322,4 +323,4 @@ async function wakeLock() { try { await navigator.wakeLock?.request("screen"); }
 wakeLock();
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wakeLock());
 
-if (location.hash === "#debug") window.sterling = {views, talk, scene, sheets, note, phoneCard, render, get last() { return last; }};
+if (location.hash === "#debug") window.sterling = {views, talk, scene, sheets, note, phoneCard, hidePhone, render, get last() { return last; }};

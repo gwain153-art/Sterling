@@ -1,7 +1,7 @@
 // What he asked about, beside Sterling while they talk. Each is made only from what a tool really brought back (see
 // hub.shown): nothing appears because it was asked for, only because it came.
 import {esc} from "./link.js";
-import {when, wxCond, wxDay, wxRain, wxTemps} from "./fmt.js";
+import {cap, when, wxCond, wxDay, wxRain, wxTemps} from "./fmt.js";
 
 const MOST = 5;
 const more = (n) => (n > MOST ? `<p class="left">and ${n - MOST} more</p>` : "");
@@ -13,7 +13,7 @@ export const wxDays = (days) => `<ul class="days" data-key="days">${days.map((d)
 
 const KIND = {
   calendar: (c) => ["Calendar", list(c.items, (e) => line(when(e.day) + (e.all_day && String(e.day).includes("T") ? ", all day" : ""), e.title || "Busy", e.where), "Nothing booked")],
-  weather: (c) => ["Weather", (c.now ? `<p class="lead">${esc(c.now.charAt(0).toUpperCase() + c.now.slice(1))}</p>` : "")
+  weather: (c) => ["Weather", (c.now ? `<p class="lead">${esc(cap(c.now))}</p>` : "")
     + (c.days?.length ? wxDays(c.days.slice(0, 5)) : "")],
   reminders: (c) => ["Reminders", list(c.items, (r) => line(r.when || (r.day ? when(r.day) : ""), r.title), "No reminders")],
   alarms: (c) => ["Alarms", list(c.items, (a) => line("", a.title), "No alarms set")],

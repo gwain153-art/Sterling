@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
 import urllib.request
 from pathlib import Path
@@ -15,6 +16,9 @@ from playwright.sync_api import expect, sync_playwright
 BASE, SHOTS, PIN = os.environ["BASE"], Path(os.environ["SHOTS"]), "1234"
 ONLY = sys.argv[1:]
 failures, errors = [], []
+
+
+OLD = [["Newest thing", "done", 90], ["Second thing", "done", 150], ["Third thing", "done", 170], ["Fourth thing", "done", 180]]   # upgrades: what, how it went, hours ago
 
 
 def check(ok, what):
@@ -33,7 +37,7 @@ class Screen:
         size = {"viewport": {"width": 1600, "height": 900}} if kind == "wall" else {"viewport": {"width": 390, "height": 844}, "has_touch": True, "device_scale_factor": 2}
         self.kind, self.ctx = kind, browser.new_context(**size, **how)
         if pin:
-            self.ctx.add_init_script(f"localStorage.setItem('sterling.pin', '{PIN}')")
+            self.ctx.add_init_script(f"try {{ localStorage.setItem('sterling.pin', '{PIN}'); }} catch {{ /* a blank page */ }}")
         if first:
             self.ctx.add_init_script(first)
         self.page = self.ctx.new_page()
@@ -50,14 +54,22 @@ class Screen:
         self.wait(700)
 
     def coarse(self):
-        """Once the room is there, draw it with a tenth of the dots: in software, a full picture takes a fifth of a second."""
+        """Once the room is there, draw it with a tenth of the dots: in software, a full picture takes a fifth of a second.
+        sharp: how many dots to a pixel the page chose itself, or None without a picture."""
+        self.sharp = None
         try:
             self.page.wait_for_function("() => sterling.scene.up?.room", timeout=9000)
-            self.js("() => { sterling.scene.up.renderer.setPixelRatio(0.3); sterling.scene.resize(); }")
+            self.sharp = self.js("() => { const r = sterling.scene.up.renderer, was = r.getPixelRatio(); r.setPixelRatio(0.3); sterling.scene.resize(); return was; }")
         except Exception:
             pass                                                    # no room, no 3D or no PIN yet
 
     def wait(self, ms): self.page.wait_for_timeout(ms)
+    def until(self, true, ms):
+        """Waits for true() to be, but no longer than ms. The check after it says whether it was."""
+        end = time.monotonic() + ms / 1000
+        while not true() and time.monotonic() < end:
+            self.wait(50)
+
     def js(self, code, arg=None): return self.page.evaluate(code, arg)
     def now(self): return self.js("() => sterling.views.now")
     def voice(self, m): self.js("m => V.send(JSON.stringify(m))", m)
@@ -166,7 +178,17 @@ def wall_views(b):
 
     # by a tap
     w.room(); check(w.at("dash", "dash") and w.shows("#dash") and w.shows("#devs .tile"), "a tap on the room shows everything")
+    check(not w.shows("#w-up"), "no upgrades yet: no empty box for them")
+    poke(["upgrades", OLD]); w.wait(300)
+    ups = lambda: [t.split("\n") for t in p.locator("#ups .up").all_inner_texts() if t]
+    check([u[0] for u in ups()] == [u[0] for u in OLD[:3]] and all(u[1].startswith("Done, ") for u in ups()), f"the latest three upgrades are on it, however long ago they were ({ups()})")
     w.wait(900); w.shot("wall-dash")
+    poke(["upgrades", [*OLD[:2], ["A thing being built", "running", 200]]]); w.wait(300)
+    check(ups()[0] == ["A thing being built", "Building, " + ups()[0][1].split(", ")[1]] and p.locator("#ups .up").first.get_attribute("class") == "up busy", f"one that's being built comes first ({ups()[0]})")
+    fits = lambda: w.js("() => { const c = document.getElementById('leftCol'); return c.scrollHeight <= c.clientHeight + 1; }")
+    poke(["upgrades", OLD]); w.js("(a) => sterling.phoneCard('What can I cook with two eggs?', a)", "A line of the answer. " * 60); w.wait(300)
+    check(fits() and w.shows("#phone"), "a long answer from his phone still fits beside it all"); w.js("sterling.hidePhone()"); w.wait(300)
+    check(fits() and len(ups()) == 3, "and they're back after it")
     w.room(); check(w.at("calm", "calm"), "and another goes back")
     p.locator('.spot[data-id="light"]').click(); check(w.at("light", "zoom") and w.shows("#near") and "Brightness" in p.inner_text("#near"), "tapping the lamp goes up close, with its controls")
     w.wait(1700); w.shot("wall-light")
@@ -260,8 +282,18 @@ def talking(b):
 def coming_and_going(b):
     w = Screen(b, "wall")
     p = w.page
-    p.locator('.spot[data-id="music"]').click(); w.at("music"); w.wait(300)
-    poke(["gone", "media_player.speaker"])
+    # what's next has to be true of the song that's playing, and the queue can be a moment behind a skip
+    upnext = lambda: p.evaluate("(document.querySelector('#near [data-key=next]') || {}).textContent || ''")
+    poke(["set", "media_player.speaker", {"track": "Song one (Remastered) - Band"}], ["queue", "Song one", "Song two"])
+    p.locator('.spot[data-id="music"]').click(); w.at("music"); w.until(lambda: upnext(), 3000)
+    check(upnext() == "Next: Song two by Band", f"the speaker up close says what's next ({upnext()})")
+    poke(["set", "media_player.speaker", {"track": "Song two - Band"}]); w.wait(600)
+    check("Song two" in p.inner_text("#near") and not upnext(), f"he skips: it doesn't call the song that's playing the next one ({upnext()})")
+    poke(["queue", "Song two", "Song three"]); w.until(lambda: upnext(), 4000)
+    check(upnext() == "Next: Song three by Band", f"and finds the new one once the queue has caught up ({upnext()})")
+    poke(["queue", "Song two", "Song nine"], ["set", "media_player.speaker", {"shuffle": True}]); w.until(lambda: "nine" in upnext(), 3000)
+    check(upnext() == "Next: Song nine by Band", f"shuffle changes what's next too ({upnext()})")
+    poke(["queue"], ["gone", "media_player.speaker"])
     check(w.at("calm", "calm") and not w.shows("#near") and not p.locator('.spot[data-id="music"]').count(), "the speaker vanishes while he's up close to it: back to the room, with no trace of it")
     p.keyboard.press("ArrowUp"); w.at("dash"); poke(["back", "speaker"]); w.wait(600)
     p.locator("#devs .tile", has_text="Speaker").locator(".more").click(); check(w.at("music", "zoom"), "it comes back, and opens from its tile")
@@ -401,6 +433,11 @@ def phone(b):
     p.click("#dashB"); check(f.at("dash") and p.locator("#tiles .tile").count() >= 3, "one tap shows everything"); f.wait(900); f.shot("phone-dash")
     check(f.js("sterling.last.agenda[0].summary") in p.inner_text("#tiles .tile[data-cal]"), "with the same next event as the wall")
     check(f.js("document.documentElement.scrollWidth <= innerWidth"), "nothing runs off the side")
+    check(not p.locator("#tiles .tile[data-up]").count(), "no upgrades yet: no tile for them"); poke(["upgrades", OLD]); f.wait(300)
+    tile = p.locator("#tiles .tile[data-up]"); check(OLD[0][0] in tile.inner_text() and "Done, " in tile.inner_text(), f"the latest upgrade has a tile ({tile.inner_text()!r})"); f.shot("phone-dash-upgrades")
+    tile.click(); f.wait(600); seen = p.locator("#upWrap").bounding_box()
+    check(p.locator("#upgrades .item").count() == len(OLD) and 0 <= seen["y"] < 600 and OLD[0][0] + "." in p.inner_text("#upgrades"), f"which opens the list of them all, and what each one did ({seen['y']:.0f} down)"); f.shot("phone-upgrades")
+    p.click("#closeInbox"); f.wait(300); p.click("#inboxBtn"); f.wait(500); check(p.locator("#inT").bounding_box()["y"] > 0, "the inbox itself still opens at the top"); p.click("#closeInbox"); poke(["upgrades", []]); f.wait(300)
     p.click("#dashB"); check(f.at("calm"), "and another goes back")
     p.locator('.spot[data-id="light"]').click(); check(f.at("light", "zoom") and f.shows("#near"), "tapping the lamp goes up close"); f.wait(1600); f.shot("phone-light")
     f.room(); check(f.at("calm"), "a tap away goes back")
@@ -413,7 +450,10 @@ def phone(b):
     check("Dentist" in p.inner_text("#cards"), "what he asked about comes up under it"); f.wait(1200); f.shot("phone-talking")
     check(not f.spoken(), "and the bedroom stays quiet")
     f.leave()
-    p.click("#talkB"); p.fill("#askIn", "show me the music"); p.press("#askIn", "Enter"); check(f.at("music", "zoom"), '"show me the music" goes there'); p.keyboard.press("Escape")
+    p.click("#talkB"); p.fill("#askIn", "show me the music"); p.press("#askIn", "Enter"); check(f.at("music", "zoom"), '"show me the music" goes there')
+    upnext = lambda: p.evaluate("(document.querySelector('#near [data-key=next]') || {}).textContent || ''")
+    poke(["set", "media_player.speaker", {"track": "Song four - Band"}], ["queue", "Song four", "Song five"]); f.until(lambda: "five" in upnext(), 4000)
+    check(upnext() == "Next: Song five by Band", f"and what's next there follows the song ({upnext()})"); poke(["queue"]); p.keyboard.press("Escape")
     p.click("#talkB"); p.fill("#askIn", "show me the dashboard"); p.press("#askIn", "Enter"); check(f.at("dash", "dash"), '"show me the dashboard" too'); p.click("#dashB"); f.at("calm")
 
     # part-way through an answer
@@ -463,8 +503,28 @@ def phone(b):
     f.js("sterling.views.go('music')"); f.wait(250); a = f.js(cam); f.wait(900); check(a == f.js(cam), "with reduced motion the phone cuts too")
     f.close()
 
+    # an iPhone short of memory restarts the whole page, with no error to catch: the picture must never be what stops him using it
+    f = Screen(b, "phone")
+    def again(crash):
+        """Open the page again: after he left it, or after it went down part-way through the picture and nothing got to say goodbye."""
+        try:
+            f.page.goto("chrome://crash" if crash else "about:blank")
+        except Exception:
+            pass                                                    # it went down
+        f.page.close(); f.page = f.ctx.new_page(); f.page.on("pageerror", lambda e: errors.append(f"phone: {e}")); f.open()
+    first = f.sharp; again(False); check(first == f.sharp == 2, f"leaving early isn't taken for a fall ({first}, {f.sharp})")
+    again(True); check(f.sharp == 1 and f.page.locator(".spot").count() == 5, f"the page went down with the picture: next time it's drawn with fewer dots ({f.sharp})")
+    again(False); check(f.sharp == 1, f"and stays that way ({f.sharp})")
+    again(True); check(f.sharp is None and not f.js("() => sterling.scene.up") and not f.page.locator("canvas").count(), "down again: it's left out")
+    f.page.click("#dashB"); check(f.at("dash") and f.page.locator("#tiles .tile").count() >= 3, "and everything else works without it"); f.page.click("#dashB")
+    poke(["room", True, [1.2, 1.05, 4.05]]); f.coarse(); check(f.sharp == 2, f"his room is made again: so is the picture, as good as ever ({f.sharp})")
+    poke(["room", True]); f.close()
+    f = Screen(b, "phone", clock=True); record = "() => JSON.parse(localStorage.getItem('sterling.picture')).open"
+    was = f.js(record); f.page.clock.fast_forward(6100); check(was and not f.js(record), "one that lasts is ticked off"); f.close()
+
 
 def main():
+    poke(["feeds"])                                                 # any part can be run on its own
     with sync_playwright() as p:
         b = p.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
         for part in (accent, wall_views, talking, coming_and_going, private, odds, phone):

@@ -3,7 +3,7 @@
 // shared/views.js; this file puts that on the screen. Chats: chat.js. Inbox, memory and journal: sheets.js.
 import {applyLook, LOOK} from "/s/shared/look.js";
 import {connect, esc, reloadWhenUp, savedPin, savePin} from "/s/shared/link.js";
-import {devColour, devLevel, devMeterLabel, devOn, devSub, devText, isMusic, MUSIC_ROW, patch, readMs, SKIP, skipOnce, statusText, tapAction, when, wxCond, wxDay, wxTemps} from "/s/shared/fmt.js";
+import {cap, devColour, devLevel, devMeterLabel, devOn, devSub, devText, isMusic, MUSIC_ROW, patch, readMs, SKIP, skipOnce, statusText, tapAction, upFirst, upLine, when, wxCond, wxDay, wxTemps} from "/s/shared/fmt.js";
 import {md, plain} from "/s/shared/md.js";
 import {bindSliders, midDrag, renderSliders, volumes} from "/s/shared/slider.js";
 import {CALM, DASH, makeViews} from "/s/shared/views.js";
@@ -13,7 +13,7 @@ import {makeTalk} from "/s/shared/talk.js";
 import {linesHtml, nowLines, startClock} from "/s/shared/now.js";
 import {cardHtml} from "/s/shared/cards.js";
 import {sendOnEnter} from "/s/shared/chatlog.js";
-import {bindPanel, ICON, panelHtml, placesOf, showPanelValues, thingsOf} from "/s/shared/things.js";
+import {bindPanel, ICON, keepNext, panelHtml, placesOf, showPanelValues, thingsOf} from "/s/shared/things.js";
 import {makeChat} from "./chat.js";
 import {makeSheets} from "./sheets.js";
 
@@ -110,16 +110,17 @@ let nearId = null;
 function nearThing(id) {
   if (id === nearId) return;
   nearId = id;
+  keepNext(near, null);
   $("near").hidden = true;
   $("near").innerHTML = "";
   if (!id) return;
   drawNear();
   $("near").hidden = false;
-  if (id === "music") send({t: "music", op: "queue"});          // what's next, looked up now
 }
 function drawNear() {
   const t = things.find((x) => x.id === nearId);
   if (!t || !last || midDrag($("near")) || $("near").contains(document.activeElement) && document.activeElement.type === "time") return;   // he's setting the time
+  if (t.id === "music") keepNext(near, t.device, () => send({t: "music", op: "queue"}));
   patch($("near"), panelHtml(t, last, near));
   showPanelValues($("near"), t, last);
 }
@@ -166,21 +167,22 @@ $("ask").addEventListener("submit", (e) => { e.preventDefault(); const text = as
 askIn.addEventListener("blur", () => setTimeout(() => { if (views.now.talking && !asked && !askIn.value && !talk.now.said && !talk.now.reply && document.activeElement !== askIn) views.settle(); }, 350));   // he changed his mind
 $("talkClose").addEventListener("click", back);
 
-// ---------- the dashboard: a tile for each device, then the calendar and the weather ----------
-const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+// ---------- the dashboard: a tile for each device, then the calendar, the weather and the latest upgrade ----------
 function tiles(s) {
   const r = s.room, box = $("tiles"), cold = new Map((s.alerts || []).map((a) => [a.device, a.text]));
-  const list = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: cold.has(d.id) ? "Alert: colder than it should be" : devSub(d), on: devOn(d), red: cold.has(d.id),
+  const list = r.devices.map((d) => ({id: d.id, k: cap(d.name), v: devText(d), sub: cold.has(d.id) ? "Alert: colder than it should be" : devSub(d), on: devOn(d), red: cold.has(d.id),
     lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
-  if (s.calendar_on) { const e = (s.agenda || [])[0]; list.push({cal: 1, k: e ? when(e.start) || "Next up" : "Next up", v: e ? e.summary || "Busy" : "Nothing booked"}); }   // the same as in Calm and on the wall
+  if (s.calendar_on) { const e = (s.agenda || [])[0]; list.push({to: "cal", k: e ? when(e.start) || "Next up" : "Next up", v: e ? e.summary || "Busy" : "Nothing booked"}); }   // the same as in Calm and on the wall
   if (r.weather) {
     const next = (s.forecast || []).find((d) => wxDay(d.date) !== "Today");
-    list.push({wx: 1, k: "Weather", v: cap(r.weather), sub: next ? `${wxDay(next.date)}: ${wxCond(next.condition)}, ${wxTemps(next)}` : ""});
+    list.push({to: "wx", k: "Weather", v: cap(r.weather), sub: next ? `${wxDay(next.date)}: ${wxCond(next.condition)}, ${wxTemps(next)}` : ""});
   }
+  const up = upFirst(s.upgrades || [])[0];
+  if (up) list.push({to: "up", k: "Upgrades", v: up.title, sub: upLine(up).replace(/( [A-Z]\w\w) \d\d:\d\d$/, "$1")});   // the day is enough here
   const halves = list.filter((t) => !t.music);                 // an odd one out spans its row too, so there's never a gap
   if (halves.length % 2) halves[halves.length - 1].wide = true;
   box.hidden = !list.length;
-  patch(box, list.map((t) => `<button class="tile${t.on ? " on" : ""}${t.music ? " music" : t.wide ? " wide" : ""}${t.red ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
+  patch(box, list.map((t) => `<button class="tile${t.on ? " on" : ""}${t.music ? " music" : t.wide ? " wide" : ""}${t.red ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : `data-${t.to}="1"`}><small>${esc(t.k)}</small>`
     + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
     + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.music ? MUSIC_ROW + SKIP : ""}`
     + `${t.id ? `<span class="more" role="button" aria-label="${esc(t.k)} up close">${ICON.on}</span>` : ""}</button>`).join(""));
@@ -197,6 +199,7 @@ $("tiles").addEventListener("click", (e) => {
   if (d) send({t: "device", ...tapAction(d)});
   else if (t.dataset.wx) goTo("window");
   else if (t.dataset.cal) ask("what's next");
+  else if (t.dataset.up) sheets.show("inbox", "upWrap");         // all of them, and what each one did
 });
 for (const id of ["tiles", "vol"]) bindSliders($(id), {set: (which, percent) => send({t: "volume", which, percent}), nudge: (dev, action) => send({t: "device", id: dev, action})});
 
@@ -249,7 +252,8 @@ link.on("state", render)
   .on("mode", (m) => { if (asked || talk.now.mode !== "idle") talk.mode(m.mode); })
   .on("view", (m) => { asked = null; askIn.blur(); chat.close(); sheets.close(); talk.left(); views.go(m.to, "asked"); })   // moving the screen is the reply
   .on("shown", (m) => {
-    if (m.card?.kind === "queue") { near.queue = {id: last?.volume?.music, ...m.card}; drawNear(); }
+    if (m.card?.kind === "queue") near.queue = {id: last?.volume?.music, ...m.card}; else near.asked = null;   // it may have changed what's next
+    drawNear();
     if (here(m)) talk.shown(m.labels, m.card);
   })
   .on("queue", (m) => { near.queue = m; drawNear(); })

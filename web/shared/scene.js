@@ -8,8 +8,17 @@ import {accent, fromOklch, lampLight, roomLight} from "./accent.js";
 /** Fetch one of George's own files from the core, with the same check as everything else. */
 export const own = (path, device) => fetch(`${path}?device=${device}`, {headers: {"x-sterling-pin": savedPin()}});
 
+// A phone that runs out of memory restarts the whole page, and there's no error to catch. So each try at the picture is written
+// down first, and ticked off once it has lasted a while or he has gone elsewhere. After one that wasn't, the next is drawn with
+// fewer dots, and after that it's left out: everything else works without it. A new room or a new version starts again.
+const TRIED = "sterling.picture", LASTED_MS = 6000, FEWER = 1, NONE = 2;
+const tried = (about) => { try { const t = JSON.parse(localStorage.getItem(TRIED)); if (t?.about === about) return t; } catch { /* never, or private browsing */ } return {step: 0, open: false}; };
+const note = (t) => { try { localStorage.setItem(TRIED, JSON.stringify(t)); } catch { /* private browsing */ } };
+
 export function makeScene(host, {device, phone = false, pixelRatio = 1, onPlaces = () => {}, onThings = () => {}}) {
   let S = null, rev = null, building = false, again = false, missed = false;
+  let about = "", trying = null, timer = 0;                  // the try that's written down and not yet ticked off
+  const lasted = () => { clearTimeout(timer); if (trying) note({...trying, open: false}); trying = null; };
   const told = new Map();                                    // what it was last told: name -> arguments
   let ids = [], where = ["calm", {}];
   async function load(name) {
@@ -24,20 +33,26 @@ export function makeScene(host, {device, phone = false, pixelRatio = 1, onPlaces
   async function build() {
     if (building) { again = true; return; }
     building = true; missed = false;
-    const old = S, canvas = document.createElement("canvas");
+    lasted();
+    const old = S, canvas = document.createElement("canvas"), was = tried(about), step = Math.min(NONE, was.step + (was.open ? 1 : 0));
     S = null;
     canvas.className = "scene";
     host.prepend(canvas);
     let made = null;
     try {
+      trying = {about, step, open: true};
+      note(trying);
+      if (step === NONE) throw new Error("it has taken the page down twice");
       const {mountRoom} = await import("./room.js");
-      made = await mountRoom({canvas, load, phone, pixelRatio, onPlaces});
+      made = await mountRoom({canvas, load, phone, pixelRatio: step === FEWER ? 1 : pixelRatio, onPlaces});
       for (const [name, args] of told) made[name](...args);
       onThings(made.setThings(ids));
       made.go(where[0], {...where[1], now: true});
       requestAnimationFrame(() => canvas.classList.add("ready"));
+      timer = setTimeout(lasted, LASTED_MS);
     } catch (e) {
       console.warn("Can't draw the room here:", e);
+      lasted();
       canvas.remove();
       onPlaces([]); onThings([]);
     }
@@ -49,12 +64,13 @@ export function makeScene(host, {device, phone = false, pixelRatio = 1, onPlaces
   }
   const tell = (name) => (...args) => { told.set(name, args); S?.[name](...args); };
   addEventListener("resize", () => S?.resize());
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S?.lost()) build(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") lasted(); else if (S?.lost()) build(); });
+  addEventListener("pagehide", lasted);
 
   return {
     get up() { return S; },
-    /** The room as the core has it now. Built the first time, and again whenever its files change. */
-    room(r) { if (r !== rev) { rev = r; build(); } },
+    /** The room as the core has it now, and which version of Sterling this is. Built the first time, and again whenever its files change. */
+    room(r, version) { if (r !== rev) { rev = r; about = `${version} ${r}`; build(); } },
     lamp: tell("setLamp"), accent: tell("setAccent"), sun: tell("setSun"), deep: tell("setDeep"), awake: tell("setAwake"), mode: tell("setMode"),
     level(v) { S?.setLevel(v); },
     go(view, how = {}) { where = [view, how]; S?.go(view, how); },
@@ -88,7 +104,7 @@ export function makeLamp(scene) {
 }
 /** Everything else the scene follows. */
 export function follow(scene, s) {
-  scene.room(s.room_rev || "");
+  scene.room(s.room_rev || "", s.version || "");
   scene.sun(s.room.sun ?? sunNow());
   scene.deep(!!s.deep);
   scene.awake(!!(s.jabra?.on && !s.jabra.muted));
