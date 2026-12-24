@@ -1,9 +1,9 @@
 """Fast lane: instant device commands, with no AI call and no cost.
 
 Only short, unambiguous commands for a device that is actually connected ("lights off", "pause",
-"volume up"). Everything else, including questions ("what's today?"), small talk ("night"), reminders and
-anything that needs judgement, goes to Claude, which can do all of these properly. parse() only recognises
-a command; Actions carries it out.
+"volume up"), or for the screen in front of him ("show me the dashboard"). Everything else, including questions
+("what's today?"), small talk ("night"), reminders and anything that needs judgement, goes to Claude, which can do all
+of these properly. parse() only recognises a command; Actions carries it out.
 """
 from __future__ import annotations
 
@@ -57,6 +57,20 @@ _RULES: list[tuple[str, str, dict]] = [
     (r"(?:start|begin|open|new)(?: a| my| the)?(?: work)? journal(?: entry)?|(?:start|begin) journalling", "journal", {"action": "start"}),
     (r"(?:end|stop|finish|close|save)(?: the| my)?(?: work)? journal(?: entry)?|(?:end|stop) journalling", "journal", {"action": "end"}),
 ]
+# Moving the screen he's asking from; the hub checks this screen really has it. Things that are also there in the room take
+# only words for looking: "go to bed", "open the window" and "bring up the lights" aren't about the screen.
+_LOOK = r"(?:show(?: me)?|zoom in on|look at)(?: the| my| your)? "
+_OPEN = r"(?:show(?: me)?|zoom in on|look at|open|bring up|pull up|go to|take me to)(?: the| my| your)? "
+_RULES += [
+    (rf"(?:{_OPEN})?dashboard|{_OPEN}(?:everything|whole lot)", "show", {"what": "dash"}),
+    (rf"{_LOOK}(?:room|clock|bedroom)|(?:close|hide)(?: the| that| this)?(?: dashboard| screen)?|(?:go )?back to (?:the )?(?:room|clock|normal)", "show", {"what": "calm"}),
+    (rf"(?:{_LOOK}|(?:open|go to)(?: the| my)? )(?:music|sound ?bar|speaker|song)(?: controls)?", "show", {"what": "music"}),
+    (rf"{_LOOK}(?:lights?|lamp)(?: controls)?", "show", {"what": "light"}),
+    (rf"{_LOOK}bed|{_OPEN}alarms?", "show", {"what": "bed"}),
+    (rf"{_LOOK}window|{_OPEN}(?:weather|forecast)", "show", {"what": "window"}),
+    (rf"{_LOOK}(?:radiator|heating)", "show", {"what": "heating"}),
+    (rf"{_OPEN}(?:own )?(?:controls|settings)", "show", {"what": "sterling"}),
+]
 # One example phrase per kind of fixed command (a test checks each one really parses to its kind).
 EXAMPLES = {
     "lights": ["lights off", "lights to 30%", "dim the lights"],
@@ -66,6 +80,7 @@ EXAMPLES = {
     "voice_volume": ["voice volume 40"],
     "sophie": ["Sophie's here"],
     "journal": ["start my work journal", "end journal"],
+    "show": ["show me the dashboard", "show me the music"],
 }
 
 _RULES_C = [(re.compile(p), n, a) for p, n, a in _RULES]

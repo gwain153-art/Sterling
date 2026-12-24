@@ -297,7 +297,7 @@ class Proactive:
     async def deliver(self, text: str, label: str, route: list[str] | None = None, force: bool = False, kept: bool = False) -> bool:
         """Say it: on the wall (spoken, by the voice service if it's connected), on the phone, and as a phone
         notification if George is out. Logged as proactive, so Claude knows what "less of that" refers to.
-        kept: only on his phone, with a notification, as nothing in the room will tell him."""
+        kept: only on his phone, with a notification, as nothing in the room will tell him. In private mode everything is."""
         if not force and not self.allowed():
             return False
         if self.hub.night():
@@ -307,7 +307,7 @@ class Proactive:
         away = getattr(self.hub.home.room, "presence", "") == "away"
         voice = self.hub.voice_on()
         msg = {"t": "proactive", "label": label, "text": text, "route": route or ["Claude"]}
-        if kept:
+        if kept or self.hub.private_on:
             await self.hub.tell(msg, kept=True)
             await self.hub._notify(text)
             return True

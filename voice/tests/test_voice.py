@@ -1,9 +1,10 @@
 import queue
+import time
 
 import numpy as np
 import pytest
 
-from sterling_voice.audio import FRAME_BYTES, chime, parse_cards
+from sterling_voice.audio import FRAME_BYTES, chime, loudness, parse_cards
 from sterling_voice.listen import Endpointer
 from sterling_voice.main import Service
 from sterling_voice.text import for_speech, sentences, split_wake, worth_sending
@@ -95,7 +96,7 @@ class FakeMic:
 
 
 class FakeSpeaker:
-    def __init__(self): self.played = []
+    def __init__(self): self.played, self.volume = [], 1.0
     def play(self, pcm, rate): self.played.append(len(pcm))
 
 
@@ -273,6 +274,7 @@ def test_sentences_are_made_while_the_one_before_plays():
     svc, _ = make(FakeHearing())
     events = []
     class SlowSpeaker:
+        volume = 1.0
         def play(self, pcm, rate): events.append("play start"); _t.sleep(0.2); events.append("play end")
     class SlowVoice:
         def say(self, text): events.append(f"make {text}"); _t.sleep(0.05); return np.zeros(10, np.float32), 24000
@@ -294,3 +296,94 @@ def test_wake_word_over_music_still_works():
     svc.turn([SPEECH] * 66)
     assert {"t": "say", "text": "pause the music"} in sent and svc.voice.said == ["Paused."]
     assert [m["mode"] for m in sent if m["t"] == "mode"][0] == "listening"
+
+
+# ---------- what the wall moves with ----------
+def test_loudness_follows_the_sound():
+    t = np.arange(24000) / 24000
+    tone = np.sin(2 * np.pi * 200 * t).astype(np.float32)
+    v = loudness(np.concatenate([tone * 0.5, np.zeros(24000, np.float32), tone * 0.02]), 24000, 40)
+    assert len(v) == 75 and min(v[:25]) > 90 and max(v[26:50]) == 0 and 10 < v[60] < 60
+    assert loudness((tone * 16000).astype(np.int16), 24000, 40)[3] == pytest.approx(v[3], abs=2)   # either kind of sample
+    assert loudness(np.zeros(10, np.float32), 24000, 40) == [0]
+
+
+def test_the_wall_is_told_how_loud_each_sentence_is_unless_the_voice_is_off():
+    svc, _ = make(FakeHearing())
+    posted = []
+    svc.post = posted.append
+    svc.speak("Good evening. It's raining.")
+    assert [m["t"] for m in posted] == ["level", "level"] and posted[0]["ms"] == 40 and posted[0]["v"] == [0]
+    posted.clear()
+    svc.speaker.volume = 0
+    svc.speak("Good evening.")
+    assert posted == [] and len(svc.speaker.played) == 3
+
+
+def test_while_it_listens_the_wall_is_told_how_loud_he_is():
+    svc, _ = make(FakeHearing("Hey Sterling, lights off."), [SPEECH] * 9 + [QUIET] * 40, ["Off."])
+    posted = []
+    svc.post = posted.append
+    svc.turn([SPEECH] * 20)
+    heard = [m["v"] for m in posted if m["t"] == "heard"]
+    assert len(heard) >= 3 and all(0 <= v <= 100 for v in heard)
+
+
+def test_the_wall_holds_still_while_his_words_are_worked_out():
+    """That takes the whole processor: anything the wall draws meanwhile makes him wait longer (order 29)."""
+    svc, sent = make(FakeHearing("Hey Sterling, lights off."), [SPEECH] * 9 + [QUIET] * 40, ["Off."])
+    order = []
+    svc.post = lambda m: order.append(m["t"])
+    heard = svc.hearing.transcribe
+    svc.hearing.transcribe = lambda pcm: (order.append("working it out"), heard(pcm))[1]
+    svc.turn([SPEECH] * 20)
+    assert order[order.index("hush") + 1] == "working it out" and order.count("hush") == 1
+    assert "heard" not in order[order.index("hush"):]
+
+
+def test_an_answer_with_no_words_ends_the_conversation():
+    """"Show me the music": the screen moving is the whole answer. The wall is told it's over, or it would wait for a voice."""
+    svc, sent = make(FakeHearing("Hey Sterling, show me the music."), [SPEECH] * 9 + [QUIET] * 40, [""])
+    svc.turn([SPEECH] * 20)
+    assert svc.voice.said == [] and [m["mode"] for m in sent if m["t"] == "mode"] == ["listening", "idle"]
+
+
+# ---------- the talk button on the wall ----------
+class Deaf:   # a wake word that's never heard
+    def heard(self, f): return False
+    def reset(self): pass
+
+
+class Ends(FakeMic):
+    def read(self, timeout=1.0):
+        if self.q.empty():
+            raise SystemExit
+        return super().read(timeout)
+
+
+def listen(svc, frames):
+    svc.wake, svc.mic = Deaf(), Ends(frames)
+    with pytest.raises(SystemExit):
+        svc.listen_forever()
+
+
+def test_talk_button_listens_without_the_wake_word():
+    svc, sent = make(FakeHearing("Lights off."), (), ["Bedroom light off."])
+    svc.on_message({"t": "listen"})
+    listen(svc, [QUIET] * 5 + [SPEECH] * 20 + [QUIET] * 60)
+    assert {"t": "say", "text": "Lights off."} in sent and svc.voice.said == ["Bedroom light off."]
+    assert [m["mode"] for m in sent if m["t"] == "mode"] == ["listening", "speaking", "idle"]
+
+
+def test_talk_button_then_silence_goes_back_to_rest():
+    svc, sent = make(FakeHearing())
+    svc.on_message({"t": "listen"})
+    listen(svc, [QUIET] * 300)
+    assert [m["mode"] for m in sent if m["t"] == "mode"] == ["listening", "idle"] and not any(m["t"] == "say" for m in sent)
+
+
+def test_a_press_from_a_while_ago_is_forgotten():
+    svc, sent = make(FakeHearing())
+    svc.pressed = time.monotonic() - 10
+    listen(svc, [SPEECH] * 20 + [QUIET] * 40)
+    assert sent == []

@@ -15,7 +15,11 @@ What an audience may not have is never sent to it: not to its screens, and not t
 Nothing relies on asking Claude to be discreet.
 
 Whatever reads stored things takes include_private and include_quiet. screen(), offered(), asked() and ALOUD are the
-only places that say what those are."""
+only places that say what those are.
+
+Private mode is the switch on his phone, for when someone else is there. While it's on the wall shows a clock, the room and
+its controls, and nothing about him at all (see Hub.snapshot, ROOM_ONLY and private_wall), and what Sterling would have said
+there without being asked goes to his phone. Asked out loud, it still answers out loud."""
 from __future__ import annotations
 
 import re
@@ -23,6 +27,8 @@ import re
 HIS_OWN = ("phone",)                  # a new device counts as the room until it's listed here
 QUIET_TOPICS = ("health", "money")
 KEPT = "(kept to his phone)"
+ROOM_ONLY = {"chat", "journal", "approve"}   # what the wall can't be used for while private mode is on
+WORDS = {"delta", "step", "split", "busy", "convo", "reminder", "proactive", "upgrade", "journal_saved"}   # messages that are his words, or Sterling's to him
 ALOUD = {"include_private": False, "include_quiet": False}   # for the room without anyone asking: a briefing, every prompt
 
 
@@ -56,6 +62,25 @@ def asked(kind: str | None, private: bool) -> dict:
 def allowed(items: list[dict], include_private: bool = True, include_quiet: bool = True) -> list[dict]:
     """The ones this reader may have, by their marks."""
     return [x for x in items if (include_private or not x.get("private")) and (include_quiet or not x.get("quiet"))]
+
+
+def card_for(kind: str | None, card: dict) -> dict:
+    """What a screen may show beside an answer. In the room, something quiet keeps its place without its words even when
+    he asked for it there: saying it once isn't the same as leaving it up."""
+    items = [x if screen(kind)["include_quiet"] or not x.get("quiet") else {**x, "title": KEPT, "where": ""}
+             for x in allowed(card.get("items", []), include_private=screen(kind)["include_private"])]
+    items = [{k: v for k, v in x.items() if k not in ("quiet", "private")} for x in items]
+    return {**card, "items": items} if "items" in card else card
+
+
+def private_wall(msg: dict) -> dict | None:
+    """A message as the wall may have it in private mode: Sterling can answer aloud, but nothing said stays up to be read.
+    None: not at all. Words the wall itself has to speak (there's no voice service) still go, marked not to be shown."""
+    if msg["t"] in WORDS and not msg.get("ring"):   # an alarm going off: everyone can hear it, and its buttons are on the wall
+        return None
+    if msg["t"] == "msg" and "chat" in msg:   # one without a chat only says why a button didn't work
+        return {**msg, "text": msg["text"] if msg.get("speak") else "", "unseen": True}
+    return msg
 
 
 def quiet_note(path: str, words) -> bool:

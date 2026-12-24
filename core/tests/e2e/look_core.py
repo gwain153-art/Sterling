@@ -1,0 +1,95 @@
+"""Sterling with invented devices, an invented room and a scripted Claude, for run_look.py: nothing is spent and nothing
+real is touched. POST /p with [[what, ...], ...] changes things part-way through a test."""
+import asyncio
+import copy
+import datetime as dt
+import json
+import shutil
+import sys
+from pathlib import Path
+
+from fastapi import Request
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[i]) for i in (0, 1, 2)]   # here, helpers, sterling
+import invented_room  # noqa: E402
+from chat_core import Slow  # noqa: E402
+from helpers import resp, settings, text, tool  # noqa: E402
+from sterling.home import Device, FakeHome  # noqa: E402
+from sterling.main import create_app  # noqa: E402
+from sterling.memory import Memory  # noqa: E402
+
+DATA = Path("/tmp/d")
+LAMP = dict(id="light.lamp", kind="light", name="Lamp", on=True, brightness=70, colour=True, whites=True, kelvin_range=(2000, 6500), kelvin=2700)
+SPEAKER = dict(id="media_player.speaker", kind="media", name="Speaker", playing=True, track="Blue in Green - Miles Davis", search=True, ma_entry="x",
+               like_button="button.like", can_shuffle=True, can_repeat=True, repeat="off", volume=30, duration=337, art="cover")
+
+
+class Asked(Slow):
+    def pick(self, last):
+        if "tool_result" in last:
+            return resp("end_turn", text("A quiet day, sir.")), 0.05
+        if "slowly" in last:
+            return resp("end_turn", text("Hello there. " * 12)), 0.1
+        if "tomorrow" in last:
+            return resp("tool_use", tool("calendar_find", {"days": 2}, "a"), tool("weather_forecast", {}, "b")), 0
+        if "playing" in last:
+            return resp("tool_use", tool("music_queue", {}, "a")), 0
+        return super().pick(last)
+
+
+def get_app():
+    now = dt.datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+    at = lambda days, hour: (now.replace(hour=hour) + dt.timedelta(days=days)).isoformat()
+    invented_room.write(DATA / "room")
+    s = settings(pin="1234", anthropic_key="x", ha_url="http://nowhere.invalid", ha_token="x", area="bedroom", data_dir=DATA)
+    home = FakeHome(s, [Device(**LAMP), Device(**SPEAKER)])
+    home.room.weather, home.room.sun = "cloudy, 6°C", -20
+    home.pictures["cover"] = (invented_room.png((40, 80, 130, 255)), "image/png")
+    home.demo_events = [{"summary": "Dentist", "start": at(1, 16), "end": at(1, 17), "all_day": False, "location": "", "uid": "1", "recurrence_id": ""}]
+    home.demo_forecast = [{"date": (now + dt.timedelta(days=n)).date().isoformat(), "condition": "cloudy", "high": 7, "low": 2, "rain_mm": 0} for n in range(4)]
+    memory = Memory(":memory:")
+    memory.add_reminder("Order the oak", now.timestamp() + 5400)
+    app = create_app(s, home=home, memory=memory, background=False)
+    hub = app.state.hub
+    hub.brain.client = Asked()
+    hub.think_up_ideas = lambda *a: None
+
+    @app.post("/p")
+    async def poke(request: Request):
+        for what, *a in await request.json():
+            if what == "set":
+                for k, v in a[1].items():
+                    setattr(home.room.find(a[0]), k, v)
+            elif what == "gone":
+                home.room.devices = [d for d in home.room.devices if d.id != a[0]]
+            elif what == "back":
+                home.room.devices.append(Device(**{**(LAMP if a[0] == "lamp" else SPEAKER if a[0] == "speaker" else {}), **(a[1] if len(a) > 1 else {})}))
+            elif what == "hub":
+                for k, v in a[0].items():
+                    setattr(hub, k, v)
+            elif what == "deep":
+                hub.actions.set_deep(a[0])
+            elif what == "private":
+                await hub.set_private(a[0])
+            elif what == "tell":
+                await hub.to(a[0], a[1])
+            elif what == "ask":
+                memory.add_approval(a[0], a[1], {"type": "nothing"})
+            elif what == "remember":
+                memory.add_fact(a[0])
+            elif what == "alarm":
+                soon = dt.datetime.now().astimezone() + dt.timedelta(minutes=1)
+                hub.actions.set_alarm(soon.strftime("%H:%M"))
+                await hub.check_alarms(soon + dt.timedelta(seconds=5))
+            elif what == "room":                                  # its files change: gone, as they were, or with a piece moved
+                shutil.rmtree(DATA / "room", ignore_errors=True)
+                if a[0]:
+                    invented_room.write(DATA / "room")
+                if len(a) > 1:
+                    room = copy.deepcopy(invented_room.ROOM)
+                    room["items"]["soundbar"]["pos"] = a[1]
+                    (DATA / "room/room.json").write_text(json.dumps(room))
+                await hub.tick()
+        await hub.push_state()
+        return {"ok": True}
+    return app

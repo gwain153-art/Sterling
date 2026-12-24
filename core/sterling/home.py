@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import asyncio
+import hashlib
 import json
 import logging
 from dataclasses import asdict, dataclass, field
@@ -53,6 +54,7 @@ class Device:
     repeat: str = ""           # media: "off", "all" or "one" now ("" if unknown)
     volume: int | None = None  # media: percent, if the speaker reports it
     duration: float | None = None  # media: length of the current track, seconds
+    art: str = ""              # media: a name for the picture of what's playing, for home.picture() ("" if there isn't one)
     current: float | None = None   # heating, °C now
     target: float | None = None    # heating, °C set
     dims: bool = True          # light: False for one that only does on and off (HA then reports no brightness)
@@ -73,6 +75,7 @@ class Room:
     next_alarm: str = ""       # ISO time of the next alarm set on George's phone (companion app's Next alarm sensor)
     alarm_entity: str = ""
     todo_entity: str = ""      # the list his iPhone reminders sync into (Home Assistant's shopping list)
+    sun: int | None = None     # how high the sun is, in degrees (below 0: it's down), if Home Assistant says
     phone: dict = field(default_factory=dict)   # George's phone's own sensors: {"battery", "charging", "focus", "sleep"}, see phone_of
 
     def to_dict(self) -> dict:
@@ -135,9 +138,18 @@ def device_from_state(state: dict, name_override: str = "") -> Device | None:
         d.duration = a.get("media_duration") if isinstance(a.get("media_duration"), (int, float)) else None
         d.shuffle = bool(a.get("shuffle"))
         d.repeat = a.get("repeat") or ""
+        if (d.playing or state.get("state") == "paused") and (pic := a.get("entity_picture")):
+            d.art = art_name(pic)
     return d
 
 
+def art_name(picture: str) -> str:
+    """A short name for a picture. Its real address stays here: Home Assistant puts a key in it."""
+    return hashlib.sha256(picture.encode()).hexdigest()[:16]
+
+
+PICTURES = {"image/jpeg", "image/png", "image/webp"}
+PICTURE_MAX = 3_000_000
 PHONE_STALE = dt.timedelta(hours=3)   # a battery reading older than this says nothing about now
 
 
@@ -231,6 +243,7 @@ class HomeAssistant:
             timeout=8,
         )
         self.room = Room()
+        self._pictures: dict[str, str] = {}   # art name -> its address in Home Assistant, for what's playing now
 
     async def _get(self, path: str, **params):
         try:
@@ -317,6 +330,9 @@ class HomeAssistant:
         named = {d.name.lower() for d in devs if d.search}
         devs = [d for d in devs if d.kind != "media" or d.search or d.name.lower() not in named]
         room.devices = sort_devices(devs)
+        self._pictures = {d.art: states[d.id]["attributes"]["entity_picture"] for d in devs if d.art}
+        up = states.get("sun.sun", {}).get("attributes", {}).get("elevation")
+        room.sun = round(up) if isinstance(up, (int, float)) else None
 
         live = lambda e: e in states and states[e].get("state") not in GONE
         # Calendar: CALENDAR_ENTITY, else one in the area, else any calendar Home Assistant has.
@@ -340,6 +356,35 @@ class HomeAssistant:
         room.todo_entity = next((e for e in sorted(states) if e.startswith("todo.") and live(e)), "")
         self.room = room
         return room
+
+    async def picture(self, name: str) -> tuple[bytes, str] | None:
+        """The picture of what's playing, by its Device.art name: (bytes, media type). Only one that's playing now."""
+        if (path := self._pictures.get(name)) is None:
+            return None
+        if path.startswith("/"):
+            return await self._picture(self.client, path)
+        # Music services keep some on their own sites, and a radio station can say anything is its logo. So: without Home
+        # Assistant's token, and only where the site can prove who it is, which nothing on the box or the home network can.
+        if not path.startswith("https://"):
+            return None
+        async with httpx.AsyncClient(timeout=8) as c:
+            return await self._picture(c, path)
+
+    @staticmethod
+    async def _picture(client: httpx.AsyncClient, url: str) -> tuple[bytes, str] | None:
+        try:
+            async with client.stream("GET", url) as r:
+                kind, body = r.headers.get("content-type", "").split(";")[0].strip().lower(), b""
+                if r.status_code != 200 or kind not in PICTURES:
+                    return None
+                async for part in r.aiter_bytes():
+                    body += part
+                    if len(body) > PICTURE_MAX:
+                        return None
+                return body, kind
+        except httpx.HTTPError as e:
+            log.info("no picture: %s", type(e).__name__)
+            return None
 
     async def events(self, days: float = 1, start: dt.datetime | None = None) -> list[dict]:
         """Calendar events from `start` (default now) for `days` days: [{"summary", "start", "end", "all_day"}]."""
@@ -551,9 +596,13 @@ class FakeHome:
         self.notifications: list[str] = []
         self.calls: list[tuple] = []
         self.stalled: set[str] = set()   # speakers that accept play but stay silent (tests)
+        self.pictures: dict[str, tuple[bytes, str]] = {}   # art name -> picture (tests)
 
     async def refresh(self) -> Room:
         return self.room
+
+    async def picture(self, name: str) -> tuple[bytes, str] | None:
+        return self.pictures.get(name)
 
     async def events(self, days: float = 1, start: dt.datetime | None = None) -> list[dict]:
         if not self.room.calendar:

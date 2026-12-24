@@ -1,448 +1,329 @@
-// Sterling phone app: home (orb + tiles) and chat. Everything comes live from Sterling core.
-import {mountOrb} from "/s/shared/orb.js";
-import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/shared/link.js";
-import {chatLog, sendOnEnter} from "/s/shared/chatlog.js";
-import {plain} from "/s/shared/md.js";
-import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+// The phone: the same room and the same four views as the wall, upright. It opens on Calm, with the talk button under his
+// thumb. Sterling never speaks here: what he asks on his phone is answered on his phone. Which view it's in is decided in
+// shared/views.js; this file puts that on the screen. Chats: chat.js. Inbox, memory and journal: sheets.js.
+import {applyLook, LOOK} from "/s/shared/look.js";
+import {connect, esc, reloadWhenUp, savedPin, savePin} from "/s/shared/link.js";
+import {devColour, devLevel, devMeterLabel, devOn, devSub, devText, isMusic, MUSIC_ROW, patch, readMs, SKIP, skipOnce, statusText, tapAction, when, wxCond, wxDay, wxTemps} from "/s/shared/fmt.js";
+import {md, plain} from "/s/shared/md.js";
+import {bindSliders, midDrag, renderSliders, volumes} from "/s/shared/slider.js";
+import {CALM, DASH, makeViews} from "/s/shared/views.js";
+import {follow, makeLamp, makeScene} from "/s/shared/scene.js";
+import {makeSpots} from "/s/shared/spots.js";
+import {makeTalk} from "/s/shared/talk.js";
+import {linesHtml, nowLines, startClock} from "/s/shared/now.js";
+import {cardHtml} from "/s/shared/cards.js";
+import {sendOnEnter} from "/s/shared/chatlog.js";
+import {bindPanel, ICON, panelHtml, placesOf, showPanelValues, thingsOf} from "/s/shared/things.js";
+import {makeChat} from "./chat.js";
+import {makeSheets} from "./sheets.js";
 
 const $ = (id) => document.getElementById(id);
-const app = $("app"), chat = $("chat");
-const PRIV_KEY = "sterling.private";
+const stage = $("stage"), root = document.documentElement, askIn = $("askIn");
+const NAMES_MS = 3500, TOUCHED_MS = 8000, KEYBOARD = 120, LONG = 170, TOAST_MS = 2600, LOST_MS = 1500;
 
-let state = null, linkState = "connecting", mode = "idle", alertOn = false;
-let isPrivate = false;
-try { isPrivate = localStorage.getItem(PRIV_KEY) === "1"; } catch { /* ignore */ }
+applyLook();
+let last = null, linkState = "connecting", loadedVersion = null, reloading = false;
+let things = [];                                               // what's really here
+let asked = null;                                              // what he asked with the talk button, until it's answered: {chat, text, cut}
+let keyboard = false, touched = 0;
 
-// ---------- orb ----------
-const orb = mountOrb($("cv"), $("orb"), {
-  zoom: 1.16, labelsEl: $("labels"), labelPad: 44, labelBase: 0.4,
-  onAlertEnd: () => { alertOn = false; document.querySelectorAll(".tile.red").forEach((t) => t.classList.remove("red")); setState(mode); },
+const link = connect("phone", {
+  onStatus(st) {
+    linkState = st;
+    if (st === "online") { $("pair").hidden = true; sayWhere(); }
+    else if (asked) { asked.cut = true; talk.mode("idle"); }  // the answer will be in the chat when it's back
+    status();
+  },
+  onAuthFail() { $("pair").hidden = false; $("pinErr").hidden = !savedPin(); $("pin").focus(); },
 });
+const send = (m) => link.send(m);
 
-const STATE_TEXT = {idle: "Idle", thinking: "Thinking…", listening: "Listening…", speaking: "Speaking"};
-function setState(m, text, red = false) {
-  mode = m;
-  orb.setMode(m);
-  if (alertOn && !red) return;
-  $("state").textContent = text || STATE_TEXT[m] || m;
-  $("state").classList.toggle("alert", red);
-}
-
-let capTimer;
-function caption(text) {
-  if (!app.classList.contains("home")) return;
-  clearTimeout(capTimer);
-  const ms = readMs(text, 5000);
-  $("caption").textContent = text;
-  $("caption").classList.add("show");
-  roll($("caption"), false, ms);
-  capTimer = setTimeout(() => $("caption").classList.remove("show"), ms);
-}
-
-let toastTimer;
-function toast(text) {
+let toastTimer = 0;
+function toast(text, ms = TOAST_MS) {
+  if (!text) return;
   clearTimeout(toastTimer);
   $("toast").textContent = text;
   $("toast").classList.add("show");
-  toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2200);
+  toastTimer = setTimeout(() => $("toast").classList.remove("show"), Math.max(ms, readMs(text, ms)));
 }
 
-// ---------- size ----------
-// iPhone keyboards cover the page instead of shrinking it, so the app is sized to what is really visible.
-function fitView() {
+// ---------- the 3D room and what can be tapped in it ----------
+const spots = makeSpots($("spots"), {least: () => [52, 48], foot: () => 120, go: goTo});
+const scene = makeScene($("scene"), {device: "phone", phone: true, pixelRatio: Math.min(devicePixelRatio || 1, 2), onPlaces: (list) => spots.at(list), onThings: (ids) => spots.placed(ids)});
+const lamp = makeLamp(scene);
+const views = makeViews({onChange: arrange});
+const talk = makeTalk({views, scene, draw: drawTalk, thing: (labels) => things.find((t) => t.device && labels.includes(t.device.name))?.id,
+  stay: () => !!asked || keyboard || !!askIn.value || Date.now() - touched < TOUCHED_MS});
+const chat = makeChat({send, toast, onShow: (open) => { stage.inert = open; }});
+const sheets = makeSheets({send, toast});
+function sayWhere() { if (last) send({t: "here", places: placesOf(things)}); }
+let namesTimer = 0;
+function names() {                                             // a tap on the room says what in it can be tapped
+  stage.classList.add("names");
+  clearTimeout(namesTimer);
+  namesTimer = setTimeout(() => stage.classList.remove("names"), NAMES_MS);
+}
+
+// ---------- the four views ----------
+function goTo(to) { if (views.now.talking) talk.left(); views.go(to); if (views.now.view === "zoom") $("near").querySelector("h2")?.focus({preventScroll: true}); }
+function back() { askIn.blur(); if (views.now.talking) talk.left(); return views.back(); }
+const covered = () => chat.open || !!document.querySelector(".sheet-bg.open") || !$("pair").hidden || document.visibilityState !== "visible";
+
+let went = "";
+function arrange() {
+  const s = views.now, dash = s.place === DASH, up = !dash && s.place !== CALM ? s.place : null;
+  const glance = s.talking ? s.glance : null, light = glance && things.find((t) => t.id === glance)?.device?.kind === "light";
+  const cam = glance && !light ? glance : up;                  // for the lamp it stays on the whole room, so he sees it change
+  const front = s.talking ? (keyboard ? "typing" : glance ? "glance" : talk.now.cards.length ? "beside" : "talk") : dash ? "dash" : null;
+  stage.dataset.view = s.view;
+  stage.dataset.front = front || "";
+  placeWords(front);
+  const at = cam && spots.has(cam) ? `zoom:${cam}` : "calm", key = `${at} ${front}`;
+  if (key !== went) { went = key; scene.go(at, {inFront: front}); spots.show(things, s.place); stage.classList.remove("names"); }
+  nearThing(glance ? (light ? null : glance) : s.talking ? null : up);
+  $("dashB").setAttribute("aria-label", dash ? "Back to the room" : "Dashboard");
+  if (last) nav();
+}
+/** The words go under Sterling, wherever it is. */
+function placeWords(front) {
+  const [, y, tall] = LOOK.sterling.place.phone[front || "talk"];
+  stage.style.setProperty("--cy", `${Math.round((0.5 - y + tall / 2) * innerHeight) + 14}px`);
+}
+// iPhone keyboards cover the page instead of shrinking it, so everything with words is sized to what is really visible.
+function fit() {
   const v = window.visualViewport, h = Math.round(v ? v.height : innerHeight);
-  if (v && v.scale > 1.01) return;   // zoomed in: leave it alone
-  app.style.setProperty("--vh", `${h}px`);
-  app.style.setProperty("--vtop", `${Math.round(v ? v.offsetTop : 0)}px`);
-  app.classList.toggle("short", h < 600);
-  app.classList.toggle("tiny", h < 400);
-  if (app.classList.contains("chatv")) chat.scrollTop = chat.scrollHeight;
+  if (v && v.scale > 1.01) return;                             // zoomed in: leave it alone
+  const [, y, tall] = LOOK.sterling.place.phone.dash, was = keyboard;
+  keyboard = innerHeight - h > KEYBOARD;
+  for (const [k, px] of [["vh", h], ["vtop", v ? v.offsetTop : 0], ["orbY", (0.5 - y - tall / 2) * innerHeight], ["orbH", tall * innerHeight]]) root.style.setProperty(`--${k}`, `${Math.round(px)}px`);
+  root.classList.toggle("typing", keyboard);
+  root.classList.toggle("short", innerHeight < 700);
+  if (was !== keyboard) arrange(); else placeWords(stage.dataset.front);
+  if (chat.open) chat.end();
 }
-(window.visualViewport || window).addEventListener("resize", fitView);
-window.visualViewport?.addEventListener("scroll", fitView);
-fitView();
+(window.visualViewport || window).addEventListener("resize", fit);
+window.visualViewport?.addEventListener("scroll", fit);
 
-// ---------- views ----------
-function view(v) {
-  app.classList.toggle("home", v === "home");
-  app.classList.toggle("chatv", v === "chat");
-  if (v === "chat") { $("unread").classList.remove("on"); chat.scrollTop = chat.scrollHeight; }
-  else $("inp").blur();
+// ---------- a thing up close ----------
+const near = {device: "phone", phone: true, days: "once", queue: null, again: () => drawNear()};
+let nearId = null;
+function nearThing(id) {
+  if (id === nearId) return;
+  nearId = id;
+  $("near").hidden = true;
+  $("near").innerHTML = "";
+  if (!id) return;
+  drawNear();
+  $("near").hidden = false;
+  if (id === "music") send({t: "music", op: "queue"});          // what's next, looked up now
 }
-$("back").onclick = () => view("home");
-$("chatBtn").onclick = () => view("chat");
-$("ask").onclick = () => { view("chat"); setTimeout(() => $("inp").focus(), 60); };
-chat.addEventListener("touchstart", () => $("inp").blur(), {passive: true});
-
-// ---------- chat ----------
-const log = chatLog(chat, {cls: (role) => `msg ${role === "user" ? "me" : "st"}`, onBusy: (on) => $("bar").classList.toggle("busy", on)});
-const priv = () => (isPrivate ? "priv" : "");
-const addMsg = (role, text, chips = []) => log.add(role, text, {chips, extra: priv()});
-$("stop").onclick = () => link.send({t: "stop", chat: shown});
-sendOnEnter($("inp"), $("bar"));
-function send(text) {
-  text = text.trim();
-  if (!text) return;
-  link.send({t: "say", text, private: isPrivate, chat: shown});
+function drawNear() {
+  const t = things.find((x) => x.id === nearId);
+  if (!t || !last || midDrag($("near")) || $("near").contains(document.activeElement) && document.activeElement.type === "time") return;   // he's setting the time
+  patch($("near"), panelHtml(t, last, near));
+  showPanelValues($("near"), t, last);
 }
+const OPEN = {chats: () => chat.show(), approvals: () => sheets.show("inbox"), journal: () => sheets.show("journal")};
+bindPanel($("near"), {here: () => things.find((x) => x.id === nearId), state: () => last, send, back, open: (what) => OPEN[what](), x: near, preview: (d) => lamp.preview(last, d)});
 
-// ---------- chats ----------
-// Like the Claude app: start a new chat, or open, rename or delete a past one. Each keeps its own conversation;
-// all of them share Sterling's memory. Chat 0, "Hey Sterling", is where spoken chats carry on: it can't be deleted.
-const CHAT_KEY = "sterling.chat";
-let chatList = [], shown = 0, editing = null, deleting = null;
-let want = 0;   // the chat to come back to after a reconnect (which shows Hey Sterling first)
-try { want = +localStorage.getItem(CHAT_KEY) || 0; } catch { /* ignore */ }
-function wantChat(id) { want = id; try { localStorage.setItem(CHAT_KEY, String(id)); } catch { /* ignore */ } }
-function openChat(id) { wantChat(id); link.send({t: "chat", op: "open", id}); $("chats").classList.remove("open"); view("chat"); }
-function chatTitle() { return (chatList.find((c) => c.id === shown) || {}).title || "Hey Sterling"; }
-function renderChats() {
-  $("ctitle").textContent = chatTitle();
-  $("chatList").innerHTML = chatList.map((c) => {
-    const head = `<button class="open" data-c="open"><b>${esc(c.title)}</b><span>${esc(c.when ? when(c.when) : "No messages yet")}${c.default ? " · voice" : ""}</span></button>`;
-    if (editing === c.id) return `<div class="item chat" data-id="${c.id}"><input aria-label="Chat name" value="${esc(c.title)}" maxlength="80">`
-      + `<div class="acts"><button data-c="cancel">Cancel</button><button class="yes" data-c="save">Save</button></div></div>`;
-    if (deleting === c.id) return `<div class="item chat" data-id="${c.id}">${head}<span class="ask-del">Delete this chat? Its messages go; what Sterling learned stays in memory.</span>`
-      + `<div class="acts"><button data-c="cancel">Cancel</button><button class="yes" data-c="really">Delete</button></div></div>`;
-    return `<div class="item chat${c.id === shown ? " cur" : ""}" data-id="${c.id}">${head}`
-      + (c.default ? "" : `<div class="acts"><button data-c="rename">Rename</button><button data-c="delete">Delete</button></div>`) + "</div>";
-  }).join("");
-  $("chatList").querySelector("input")?.focus();
-}
-function showChats() { editing = deleting = null; renderChats(); $("chats").classList.add("open"); }
-$("chatsBtn").onclick = showChats;
-$("ctitle").onclick = showChats;
-$("closeChats").onclick = () => $("chats").classList.remove("open");
-$("newChat").onclick = () => { link.send({t: "chat", op: "new", private: isPrivate}); $("chats").classList.remove("open"); view("chat"); };
-$("chats").addEventListener("click", (e) => {
-  if (e.target.id === "chats") { $("chats").classList.remove("open"); return; }
-  const b = e.target.closest("[data-c]"), it = b && b.closest(".item.chat");
-  if (!it) return;
-  const id = +it.dataset.id, act = b.dataset.c;
-  if (act === "open") openChat(id);
-  else if (act === "rename") { editing = id; deleting = null; renderChats(); }
-  else if (act === "delete") { deleting = id; editing = null; renderChats(); }   // asks first
-  else if (act === "really") { link.send({t: "chat", op: "delete", id}); deleting = null; }
-  else if (act === "save") {
-    const title = it.querySelector("input").value.trim();
-    if (title) link.send({t: "chat", op: "rename", id, title});
-    editing = null; renderChats();
-  } else if (act === "cancel") { editing = deleting = null; renderChats(); }
-});
-$("chatList").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) e.target.closest(".item").querySelector('[data-c="save"]').click(); });
-$("bar").addEventListener("submit", (e) => { e.preventDefault(); send($("inp").value); $("inp").value = ""; });
-
-// ---------- private mode ----------
-function renderPrivate() {
-  $("wall").classList.toggle("private", isPrivate);
-  $("wall").setAttribute("aria-label", `Show chats on the wall: ${isPrivate ? "off" : "on"}`);
-  $("inp").placeholder = isPrivate ? "Ask Sterling (private)" : "Ask Sterling";
-}
-$("wall").onclick = () => {
-  isPrivate = !isPrivate;
-  try { localStorage.setItem(PRIV_KEY, isPrivate ? "1" : "0"); } catch { /* ignore */ }
-  renderPrivate();
-  toast(isPrivate ? "Private: chats stay off the wall" : "Chats show on the wall");
-};
-renderPrivate();
-
-// ---------- tiles ----------
-// One tile per discovered device, plus the calendar if one is connected. Nothing else.
-$("tiles").addEventListener("click", (e) => {
-  const t = e.target.closest(".tile");
-  if (!t || !state) return;
-  if (e.target.closest(".skip")) skipOnce(() => link.send({t: "skip"}));  // the Soundbar's skip button, not a tap on its tile
-  else if (e.target.closest(".vrow")) return;  // the music slider and its volume buttons (bindVolume)
-  else if (t.dataset.id) {
-    const d = state.room.devices.find((x) => x.id === t.dataset.id);
-    if (d) link.send({t: "device", ...tapAction(d)});
-  } else if (t.dataset.wx) $("weather").classList.add("open");
-  else if (t.dataset.cal) { view("chat"); send("what's next"); }
-});
-
-const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
-// The Soundbar's tile spans the row, with the music slider in place of its meter; the tiles wait while it's being dragged.
-function renderTiles(s) {
-  const r = s.room;
-  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d),
-    lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
-  if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
-  if (r.weather) {  // tap for the next few days
-    const next = (s.forecast || []).find((d) => wxDay(d.date) !== "Today");
-    tiles.push({wx: 1, k: "Weather", v: cap(r.weather), sub: next ? `${wxDay(next.date)}: ${wxCond(next.condition)}, ${wxTemps(next)}` : ""});
+// ---------- talking ----------
+let drawn = "", said = "";
+function drawTalk(t) {
+  const busy = t.mode === "thinking" && !t.reply ? (last?.deep ? "Thinking deeply" : "Thinking") : "";
+  $("state").textContent = asked && linkState !== "online" ? "Reconnecting to Sterling" : t.doing || busy;
+  $("said").textContent = t.said ? `"${t.said}"` : "";
+  const reply = t.reply.trim(), box = $("words"), follow = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  if (reply !== said) {
+    said = reply;
+    $("reply").innerHTML = md(reply);
+    $("reply").classList.toggle("long", reply.length > LONG || !!$("reply").querySelector("ul,ol,table,pre,.h"));
+    if (!t.writing) box.scrollTop = 0; else if (follow) box.scrollTop = box.scrollHeight;
   }
-  const halves = tiles.filter((t) => !t.music);  // an odd one out spans its row too, so there's never a gap
+  const html = t.cards.map(cardHtml).join("");
+  if (html !== drawn) { drawn = html; patch($("cards"), html); }
+  arrange();
+}
+/** The talk button: Sterling comes forward with the keyboard up, whose own microphone writes down what he says. */
+function openTalk() {
+  if (!views.now.talking) { talk.open(); }
+  askIn.focus();                                               // straight away: iPhones only allow it as part of the tap
+}
+/** Ask in whichever chat is open, and answer here. */
+function ask(text) {
+  if (asked && talk.now.mode !== "idle") return chat.say(text);   // he's adding to what it's working on: the core says how it took it
+  asked = {chat: chat.shown, text, cut: false};
+  talk.asked(text);
+  if (linkState === "online") talk.mode("thinking");
+  chat.say(text);
+}
+/** Something Sterling says without being asked. */
+function tell(text) {
+  if (covered() || keyboard || asked) { toast(plain(text)); chat.unread(!chat.open || !!chat.shown); }
+  else talk.unasked(text);
+}
+sendOnEnter(askIn, $("ask"));
+$("ask").addEventListener("submit", (e) => { e.preventDefault(); const text = askIn.value.trim(); if (!text) return askIn.focus(); askIn.value = ""; askIn.blur(); ask(text); });
+askIn.addEventListener("blur", () => setTimeout(() => { if (views.now.talking && !asked && !askIn.value && !talk.now.said && !talk.now.reply && document.activeElement !== askIn) views.settle(); }, 350));   // he changed his mind
+$("talkClose").addEventListener("click", back);
+
+// ---------- the dashboard: a tile for each device, then the calendar and the weather ----------
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+function tiles(s) {
+  const r = s.room, box = $("tiles"), cold = new Map((s.alerts || []).map((a) => [a.device, a.text]));
+  const list = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: cold.has(d.id) ? "Alert: colder than it should be" : devSub(d), on: devOn(d), red: cold.has(d.id),
+    lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
+  if (s.calendar_on) { const e = (s.agenda || [])[0]; list.push({cal: 1, k: e ? when(e.start) || "Next up" : "Next up", v: e ? e.summary || "Busy" : "Nothing booked"}); }   // the same as in Calm and on the wall
+  if (r.weather) {
+    const next = (s.forecast || []).find((d) => wxDay(d.date) !== "Today");
+    list.push({wx: 1, k: "Weather", v: cap(r.weather), sub: next ? `${wxDay(next.date)}: ${wxCond(next.condition)}, ${wxTemps(next)}` : ""});
+  }
+  const halves = list.filter((t) => !t.music);                 // an odd one out spans its row too, so there's never a gap
   if (halves.length % 2) halves[halves.length - 1].wide = true;
-  const box = $("tiles");
-  box.hidden = !tiles.length;
-  box.className = `tiles n${Math.min(tiles.length, 9)}`;
-  const red = new Set([...box.querySelectorAll(".tile.red")].map((t) => t.dataset.id));
-  patch(box, tiles.map((t) => `<button class="tile${t.on ? " on" : ""}${t.music ? " music" : t.wide ? " wide" : ""}${red.has(t.id) ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
-    + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw};color:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
-    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.music ? MUSIC_ROW + SKIP : ""}</button>`).join(""));
-  renderVolume(box, s);
+  box.hidden = !list.length;
+  patch(box, list.map((t) => `<button class="tile${t.on ? " on" : ""}${t.music ? " music" : t.wide ? " wide" : ""}${t.red ? " red" : ""}" ${t.id ? `data-id="${esc(t.id)}"` : t.wx ? 'data-wx="1"' : 'data-cal="1"'}><small>${esc(t.k)}</small>`
+    + `<strong>${t.sw ? `<span class="sw" style="background:${t.sw}"></span>` : ""}${esc(t.v)}</strong>${t.sub ? `<em>${esc(t.sub)}</em>` : ""}`
+    + `${t.lvl == null ? "" : `<span class="meter" aria-label="${esc(t.ml)} ${Math.round(t.lvl * 100)}%"><span class="fill" style="width:${Math.round(t.lvl * 100)}%"></span></span>`}${t.music ? MUSIC_ROW + SKIP : ""}`
+    + `${t.id ? `<span class="more" role="button" aria-label="${esc(t.k)} up close">${ICON.on}</span>` : ""}</button>`).join(""));
+  renderSliders(box, volumes(s));
+  $("vol").hidden = !renderSliders($("vol"), volumes(s));
 }
+$("tiles").addEventListener("click", (e) => {
+  const t = e.target.closest(".tile"), id = t?.dataset.id;
+  if (!t || !last) return;
+  if (e.target.closest(".skip")) return skipOnce(() => send({t: "skip"}));      // the speaker's skip button, not a tap on its tile
+  if (e.target.closest(".more")) return goTo(things.find((x) => x.device?.id === id)?.id);
+  if (e.target.closest(".vrow")) return;                       // the music slider and its volume buttons
+  const d = id && last.room.devices.find((x) => x.id === id);
+  if (d) send({t: "device", ...tapAction(d)});
+  else if (t.dataset.wx) goTo("window");
+  else if (t.dataset.cal) ask("what's next");
+});
+for (const id of ["tiles", "vol"]) bindSliders($(id), {set: (which, percent) => send({t: "volume", which, percent}), nudge: (dev, action) => send({t: "device", id: dev, action})});
 
-function renderSugg(s) {
+// ---------- the latest from the core ----------
+startClock();
+function status() {
+  $("conn").textContent = statusText(linkState, last).replace("…", "");
+  $("off").hidden = linkState === "online" || !last;
+  if (asked) drawTalk(talk.now);
 }
-
-// ---------- weather ----------
-// Now, then a row per day: Home Assistant's forecast, the same as the weather_forecast tool.
-function renderWeather(s) {
-  const days = s.forecast || [];
-  $("wxNow").innerHTML = `<b>${esc(s.room.weather ? cap(s.room.weather) : "No weather from Home Assistant")}</b>`;
-  $("fcWrap").hidden = !days.length;
-  patch($("fc"), days.map((d) => `<div class="item fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
-    + `<span>${esc([wxTemps(d), wxRain(d)].filter(Boolean).join(" · "))}</span></div>`).join(""));
+function nav() {                                               // what the two buttons beside Talk say
+  const n = last.approvals.length, dash = views.now.place === DASH;
+  patch($("dashB"), (dash ? ICON.room : ICON.tiles) + (n && !dash ? `<span class="badge">${n}</span>` : ""));
 }
-$("closeWeather").onclick = () => $("weather").classList.remove("open");
-$("weather").addEventListener("click", (e) => { if (e.target.id === "weather") $("weather").classList.remove("open"); });
-
-let loadedVersion = null, reloading = false;
+function calm() { patch($("lines"), linesHtml(last ? nowLines(last) : [])); }
+setInterval(calm, 30000);                                      // "in 2 hours" comes true without anything being said
 function render(s) {
-  state = s;
-  if (loadedVersion && s.version && s.version !== loadedVersion) { if (!reloading) { reloading = true; reloadWhenUp(); } return; }  // Sterling was updated
+  if (loadedVersion && s.version && s.version !== loadedVersion) { if (!reloading) { reloading = true; reloadWhenUp(); } return; }   // Sterling was updated
   loadedVersion = loadedVersion || s.version;
-  orb.setNodes(s.nodes);
-  renderTiles(s);
-  renderWeather(s);
-  renderSugg(s);
-  $("ver").textContent = s.version ? `Sterling ${s.version}` : "";
-  renderStatus();
-  renderInbox();
-  renderJournal(s);
-}
-function renderStatus() {
-  $("conn").textContent = statusText(linkState, state);
-  $("dot").classList.toggle("on", linkState === "online" && !!state && state.room.online);
+  const before = JSON.stringify(things.map((t) => [t.id, t.name]));
+  last = s;
+  things = thingsOf(s);
+  scene.things(things.map((t) => t.id));
+  follow(scene, s);
+  lamp.now(s);
+  views.setThings(things.map((t) => t.id));
+  if (JSON.stringify(things.map((t) => [t.id, t.name])) !== before) { spots.show(things, views.now.place); sayWhere(); }
+  tiles(s);
+  drawNear();
+  calm();
+  nav();
+  status();
+  $("priv").hidden = !s.private;
+  chat.private(!!s.private);
+  sheets.state(s);
 }
 
-// ---------- inbox ----------
-const STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
-  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
-function renderInbox() {
-  if (!state) return;
-  const ap = state.approvals, rem = state.reminders;
-  $("badge").hidden = !ap.length;
-  $("badge").textContent = ap.length;
-  patch($("approvals"), ap.length ? ap.map((a) => `<div class="item"><b>${esc(a.title)}</b><span class="detail">${esc(a.detail)}</span>
-    <div class="acts"><button data-a="${a.id}" data-ok="0">Reject</button><button class="yes" data-a="${a.id}" data-ok="1">Approve</button></div></div>`).join("")
-    : `<div class="none">Nothing waiting.</div>`);
-  const up = state.upgrades || [];
-  $("upWrap").hidden = !up.length;
-  patch($("upgrades"), up.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(STATUS[u.status] || u.status)}${u.when ? ` · ${esc(u.when)}` : ""}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join(""));
-  const pend = state.pending || [];  // things Sterling couldn't finish yet; it offers to pick them up again
-  $("pendWrap").hidden = !pend.length;
-  patch($("pending"), pend.map((m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`).join(""));
-  const miss = state.missed || [];  // newest first, at most 20, kept on the box only
-  $("missWrap").hidden = !miss.length;
-  patch($("missed"), miss.map((m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`).join(""));
-  renderIdeas();
-  patch($("reminders"), rem.length ? rem.map((x) => `<div class="item row"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("")
-    : `<div class="none">No reminders.</div>`);
-  const o = state.night_override;
-  const choice = o === true ? "on" : o === false ? "off" : "auto";
-  document.querySelectorAll("#night button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === choice));
-  $("awayWrap").hidden = !state.room.devices.some((d) => d.kind === "light");
-  document.querySelectorAll("#away button").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.v === "on") === !!state.away_light));
-  $("bedWrap").hidden = !("sleep" in (state.room.phone || {}));
-  document.querySelectorAll("#bed button").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.v === "on") === !!state.bed_light));
-  $("vol").hidden = !renderVolume($("vol"), state);
+let lost = 0;
+/** Back after the link went away part-way through an answer (iPhones cut it off in the background): is it in the chat? */
+function caughtUp(m) {
+  clearTimeout(lost);
+  if (!asked?.cut || (m.chat || 0) !== asked.chat) return;
+  const end = m.messages[m.messages.length - 1];
+  if (end?.role === "sterling") { asked = null; talk.answer(end.text); }
+  else lost = setTimeout(() => { if (asked?.cut) { asked = null; talk.gone(); toast("Sterling was cut off part-way. Ask it again."); } }, LOST_MS);   // unless it says it's still on it
 }
-bindVolume($("tiles"), (m) => link.send(m));  // music, in the Soundbar's tile
-bindVolume($("vol"), (m) => link.send(m));    // Sterling's own voice
-// Ideas: Sterling's own suggestions for upgrades. "Ask for this" turns one into a normal approval.
-function renderIdeas() {
-  const ideas = state.ideas || [], busy = !!state.ideas_busy;
-  $("ideaWrap").hidden = !state.ideas_on;
-  $("moreIdeas").disabled = busy;
-  $("moreIdeas").textContent = busy ? "Thinking…" : "New ideas";
-  patch($("ideas"), ideas.length ? ideas.map((i) => `<div class="item idea"><b>${esc(i.title)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ""}
-    <details><summary>Details</summary><p class="sum">${esc(i.details)}</p></details>
-    <div class="acts"><button data-idea="${i.id}" data-do="dismiss">Not now</button><button class="yes" data-idea="${i.id}" data-do="propose">Ask for this</button></div></div>`).join("")
-    : `<div class="none">${busy ? "Thinking up ideas…" : "No ideas right now."}</div>`);
-}
-$("moreIdeas").onclick = () => { link.send({t: "ideas"}); };
-
-$("inboxBtn").onclick = () => $("inbox").classList.add("open");
-
-// ---------- memory ----------
-// Every fact and rule Sterling keeps about George, each one editable and deletable.
-let memory = {facts: [], rules: []};
-function memItem(kind, x) {
-  return `<div class="item mem" data-kind="${kind}" data-id="${x.id}"><span class="t">${esc(x.text)}</span>${x.topic ? `<small>${esc(x.topic)}</small>` : ""}
-    <div class="acts"><button data-m="edit">Edit</button><button data-m="delete">Delete</button></div></div>`;
-}
-function renderMemory(m) {
-  memory = m || memory;
-  $("rules").innerHTML = memory.rules.length ? memory.rules.map((r) => memItem("rule", r)).join("") : `<div class="none">No rules yet. Say "from now on…" to Sterling, or add one here.</div>`;
-  $("facts").innerHTML = memory.facts.length ? memory.facts.map((f) => memItem("fact", f)).join("") : `<div class="none">Nothing yet. Sterling saves things you tell it about yourself.</div>`;
-}
-$("memBtn").onclick = () => $("memory").classList.add("open");
-$("closeMemory").onclick = () => $("memory").classList.remove("open");
-$("memory").addEventListener("click", (e) => {
-  if (e.target.id === "memory") { $("memory").classList.remove("open"); return; }
-  const b = e.target.closest("[data-m]");
-  const it = b && b.closest(".item.mem");
-  if (!it) return;
-  const kind = it.dataset.kind, id = +it.dataset.id;
-  if (b.dataset.m === "delete") {
-    if (confirm(`Delete this ${kind}?`)) link.send({t: "mem", op: "delete", kind, id});
-  } else if (b.dataset.m === "edit") {
-    const old = (memory[kind === "fact" ? "facts" : "rules"].find((x) => x.id === id) || {}).text || "";
-    it.innerHTML = `<textarea aria-label="Edit ${kind}">${esc(old)}</textarea><div class="acts"><button data-m="cancel">Cancel</button><button class="yes" data-m="save">Save</button></div>`;
-    it.querySelector("textarea").focus();
-  } else if (b.dataset.m === "save") {
-    const text = it.querySelector("textarea").value.trim();
-    if (text) link.send({t: "mem", op: "edit", kind, id, text});
-  } else if (b.dataset.m === "cancel") renderMemory();
-});
-for (const [form, kind] of [["addRule", "rule"], ["addFact", "fact"]]) {
-  $(form).addEventListener("submit", (e) => {
-    e.preventDefault();
-    const inp = $(form).querySelector("input"), text = inp.value.trim();
-    if (text) { link.send({t: "mem", op: "add", kind, text}); inp.value = ""; }
-  });
-}
-// ---------- work journal ----------
-// George talks (or types, or dictates with the keyboard's mic) and Sterling writes it down; "End and save" tidies it
-// into notes with a short title. Past entries newest first, searched by words and/or date; tap one for the notes and
-// what he actually said. "Start my work journal" and "end journal" work by voice and in chat too.
-let journal = {on: false, lines: []}, jMode = "";
-const JNOW = {
-  off: `<p class="hint">Say "start my work journal" to Sterling, or tap Start. Say "end journal" when you're done.</p><button class="newchat" data-j="start">Start an entry</button>`,
-  busy: `<div class="none">Writing up your notes…</div>`,
-  on: `<div class="item jlive"><b id="jSince"></b><div id="jLines"></div></div>`
-    + `<textarea class="jtext" id="jText" rows="3" placeholder="Type, or tap the mic on your keyboard to dictate" aria-label="Journal text"></textarea>`
-    + `<div class="acts"><button data-j="discard">Throw away</button><button data-j="add">Add</button><button class="yes" data-j="end">End and save</button></div>`,
-};
-function renderJournal(s) {
-  journal = s.journal || journal;
-  $("jRec").classList.toggle("on", !!journal.on);
-  const m = journal.busy ? "busy" : journal.on ? "on" : "off";
-  if (m !== jMode) { jMode = m; $("jNow").innerHTML = JNOW[m]; }   // only when it changes, so typing isn't lost
-  if (m !== "on") return;
-  $("jSince").textContent = `Recording since ${journal.since}${journal.jabra ? " · the Jabra is listening" : ""}`;
-  $("jLines").innerHTML = journal.lines.length ? journal.lines.map((l) => `<p>${esc(l)}</p>`).join("") : `<span>Nothing yet.</span>`;
-}
-function listJournal() { link.send({t: "journal", op: "list", q: $("jQ").value.trim(), day: $("jDay").value}); }
-function renderJournalList(m) {
-  $("jList").innerHTML = m.entries.length ? m.entries.map((e) => `<button class="item jitem" data-je="${e.id}"><b>${esc(e.title)}</b><span>${esc(e.when)}</span>${e.preview ? `<em>${esc(e.preview)}</em>` : ""}</button>`).join("")
-    : `<div class="none">${m.q || m.day ? "No entries match that." : "No entries yet."}</div>`;
-}
-function renderEntry(e) {
-  $("jeT").textContent = e.title;
-  $("jeBody").innerHTML = `<p class="jwhen">${esc(e.when)}</p><div class="jnotes">${esc(e.notes)}</div>`
-    + `<details class="jtrans"><summary>Original transcript</summary><p>${esc(e.transcript)}</p></details>`;
-  $("jEntry").classList.add("open");
-}
-$("journalBtn").onclick = () => { $("journal").classList.add("open"); listJournal(); };
-$("closeJournal").onclick = () => $("journal").classList.remove("open");
-$("closeEntry").onclick = () => $("jEntry").classList.remove("open");
-$("jEntry").addEventListener("click", (e) => { if (e.target.id === "jEntry") $("jEntry").classList.remove("open"); });
-$("jFind").addEventListener("submit", (e) => { e.preventDefault(); $("jQ").blur(); listJournal(); });
-$("jDay").addEventListener("change", listJournal);
-$("journal").addEventListener("click", (e) => {
-  if (e.target.id === "journal") { $("journal").classList.remove("open"); return; }
-  const it = e.target.closest("[data-je]");
-  if (it) { link.send({t: "journal", op: "open", id: +it.dataset.je}); return; }
-  const b = e.target.closest("[data-j]");
-  if (!b) return;
-  const act = b.dataset.j, text = $("jText")?.value.trim();
-  if (act === "discard" && !confirm("Throw this entry away? Nothing will be saved.")) return;
-  if ((act === "add" || act === "end") && text) { link.send({t: "journal", op: "add", text}); $("jText").value = ""; }
-  if (act !== "add") link.send({t: "journal", op: act});
-});
-
-$("closeInbox").onclick = () => $("inbox").classList.remove("open");
-$("inbox").addEventListener("click", (e) => {
-  if (e.target.id === "inbox") { $("inbox").classList.remove("open"); return; }
-  const a = e.target.closest("[data-a]");
-  if (a) { link.send({t: "approve", id: +a.dataset.a, ok: a.dataset.ok === "1"}); toast(a.dataset.ok === "1" ? "Approved" : "Rejected"); return; }
-  const i = e.target.closest("[data-idea]");
-  if (i) { link.send({t: "idea", id: +i.dataset.idea, action: i.dataset.do}); return; }
-  const r = e.target.closest("[data-r]");
-  if (r) { link.send({t: "done", id: +r.dataset.r}); return; }
-  const n = e.target.closest("#night button");
-  if (n) { link.send({t: "night", on: n.dataset.v === "auto" ? null : n.dataset.v === "on"}); return; }
-  const w = e.target.closest("#away button");
-  if (w) { link.send({t: "away_light", on: w.dataset.v === "on"}); return; }
-  const bed = e.target.closest("#bed button");
-  if (bed) link.send({t: "bed_light", on: bed.dataset.v === "on"});
-});
-
-// ---------- pairing ----------
-$("pairForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  savePin($("pin").value.trim());
-  $("pinErr").hidden = true;
-  link.retry();
-});
-
-// ---------- link ----------
-const link = connect("phone", {
-  onStatus: (st) => {
-    linkState = st;
-    if (st === "online") $("pair").hidden = true;
-    renderStatus();
-  },
-  onAuthFail: () => {
-    $("pair").hidden = false;
-    $("pinErr").hidden = !savedPin();
-    $("pin").focus();
-  },
-});
+const here = (m) => !!asked && (m.chat || 0) === asked.chat;     // part of what he asked with the talk button
 
 link.on("state", render)
-  .on("history", (m) => {   // one chat's messages: Hey Sterling on connecting, or the chat just opened
-    shown = m.chat || 0;
-    if (shown) wantChat(shown);   // a new chat is the one to come back to
-    log.clear();
-    if (!m.messages.length) chat.innerHTML = `<div class="empty-chat" data-empty>${shown ? "New chat. Sterling still knows you." : "Say hello to Sterling."}</div>`;
-    m.messages.forEach((x) => log.add(x.role, x.text, {extra: x.private ? "priv" : ""}));
-    log.end();
-    renderChats();
+  .on("mode", (m) => { if (asked || talk.now.mode !== "idle") talk.mode(m.mode); })
+  .on("view", (m) => { asked = null; askIn.blur(); chat.close(); sheets.close(); talk.left(); views.go(m.to, "asked"); })   // moving the screen is the reply
+  .on("shown", (m) => {
+    if (m.card?.kind === "queue") { near.queue = {id: last?.volume?.music, ...m.card}; drawNear(); }
+    if (here(m)) talk.shown(m.labels, m.card);
   })
-  .on("chats", (m) => {
-    chatList = m.chats || [];
-    if (!chatList.some((c) => c.id === want)) wantChat(0);   // deleted
-    if (want !== shown) link.send({t: "chat", op: "open", id: want});
-    renderChats();
+  .on("queue", (m) => { near.queue = m; drawNear(); })
+  .on("history", (m) => { chat.history(m); caughtUp(m); })
+  .on("chats", (m) => chat.chats(m))
+  .on("delta", (m) => { if (chat.mine(m)) chat.log.delta(m.text, chat.extra()); if (here(m)) talk.delta(m.text); })
+  .on("step", (m) => { if (chat.mine(m)) chat.log.step(m.text); if (here(m)) talk.doing(m.text); })
+  .on("split", (m) => { if (chat.mine(m)) chat.log.split(chat.extra()); if (here(m)) talk.split(); })
+  .on("busy", (m) => {
+    if (chat.mine(m)) chat.log.busy(m.on, m.steps || [], m.text || "", chat.extra());
+    if (m.on && asked?.cut && here(m)) { asked.cut = false; clearTimeout(lost); talk.mode("thinking"); talk.split(); if (m.text) talk.delta(m.text); }   // still on it: all it has written so far
   })
-  .on("delta", (m) => { if ((m.chat || 0) === shown) log.delta(m.text, priv()); })
-  .on("step", (m) => { if ((m.chat || 0) === shown) log.step(m.text); })
-  .on("split", (m) => { if ((m.chat || 0) === shown) log.split(priv()); })
-  .on("busy", (m) => { if ((m.chat || 0) === shown) log.busy(m.on, m.steps || [], m.text || "", priv()); })
   .on("msg", (m) => {
-    if ((m.chat || 0) !== shown) { if (m.role === "sterling") caption(plain(m.text)); return; }   // George switched chats while it answered
-    log.msg(m, priv());
-    if (m.role === "sterling") {
-      caption(plain(m.text));
-      if (app.classList.contains("home")) $("unread").classList.add("on");
-    }
+    if (!("chat" in m)) return toast(m.text, 5000);            // a button that couldn't do it
+    if (chat.mine(m)) chat.log.msg(m, chat.extra());
+    if (m.role === "user") { if (m.added && here(m)) talk.added(m.text); return; }
+    if (!m.text) return;                                       // the screen moving was the reply
+    if (here(m)) {
+      if (m.aside) return toast(plain(m.text));                // a command given while it's busy answering: the answer carries on
+      asked = null;
+      talk.answer(m.tail || m.text);
+      if (!views.now.talking || covered()) chat.unread(!chat.open);
+    } else if (!chat.open || !chat.mine(m)) tell(m.text);      // he'd left that chat while it answered
   })
-  .on("mode", (m) => { setState(m.mode); })
-  .on("route", (m) => orb.lightRoute(m.labels))
-  .on("alert", (m) => {
-    alertOn = true;
-    orb.alert(m.label);
-    if (m.device) document.querySelector(`.tile[data-id="${CSS.escape(m.device)}"]`)?.classList.add("red");
-    setState(mode, `Alert: ${m.text}`, true);
-    caption(m.text);
+  .on("alert", (m) => { if (covered() || views.now.view !== "calm") toast(m.text, 6000); })   // Calm has its own line for it
+  .on("reminder", (m) => {
+    if (m.ring && !keyboard) { chat.close(); sheets.close(); talk.left(); views.go(CALM, "asked"); }      // its buttons are there
+    else tell(m.ring ? m.text : `Reminder: ${m.text}`);
   })
-  .on("upgrade", (m) => {
-    if (!shown) addMsg("sterling", m.text, ["Claude Code"]);   // announcements belong to Hey Sterling
-    caption(m.text); toast(m.text);
-    if (app.classList.contains("home")) $("unread").classList.add("on");
-  })
+  .on("upgrade", (m) => { if (!chat.shown) chat.log.add("sterling", m.text, {chips: ["Claude Code"], extra: chat.extra()}); tell(m.text); })   // announcements belong to Hey Sterling
+  .on("proactive", (m) => { if (!chat.shown) chat.log.add("sterling", m.text, {chips: ["Unprompted"], extra: chat.extra()}); tell(m.text); })
   .on("toast", (m) => toast(m.text))
-  .on("memory", renderMemory)
-  .on("journal_list", renderJournalList)
-  .on("journal_entry", (m) => renderEntry(m.entry))
-  .on("journal_saved", () => { if ($("journal").classList.contains("open")) listJournal(); })
-  .on("proactive", (m) => {
-    if (!shown) addMsg("sterling", m.text, ["Unprompted"]);
-    caption(m.text);
-    if (app.classList.contains("home")) $("unread").classList.add("on");
-  })
-  .on("reminder", (m) => { orb.lightRoute(["Reminders", "Phone"]); caption(`Reminder: ${m.text}`); toast(`Reminder: ${m.text}`); });
+  .on("memory", (m) => sheets.memory(m))
+  .on("journal_list", (m) => sheets.entries(m))
+  .on("journal_entry", (m) => sheets.entry(m.entry))
+  .on("journal_saved", () => sheets.saved());
+
+// ---------- buttons ----------
+$("talkB").innerHTML = ICON.mic;
+$("chatBtn").innerHTML = `${ICON.chats}<span class="unread"></span>`;
+$("chatBtn").setAttribute("aria-label", "Chats");
+$("dashB").innerHTML = ICON.tiles;
+$("talkB").addEventListener("click", openTalk);
+$("orb").addEventListener("click", openTalk);
+$("dashB").addEventListener("click", () => goTo(views.now.place === DASH ? CALM : DASH));
+$("chatBtn").addEventListener("click", () => chat.show());
+$("inboxBtn").addEventListener("click", () => sheets.show("inbox"));
+$("memBtn").addEventListener("click", () => sheets.show("memory"));
+$("journalBtn").addEventListener("click", () => sheets.show("journal"));
+$("lines").addEventListener("click", (e) => {
+  const a = e.target.closest("[data-alarm]"), o = e.target.closest("[data-open]");
+  if (a) send({t: "alarm", op: a.dataset.alarm});
+  else if (o) (OPEN[o.dataset.open] || (() => goTo(o.dataset.open)))();
+});
+let dismissing = false;                                        // a tap that only puts the keyboard away
+addEventListener("pointerdown", () => { touched = Date.now(); dismissing = keyboard; }, true);
+$("words").addEventListener("scroll", () => { if (views.now.talking && !talk.now.writing) touched = Date.now(); }, {passive: true});
+$("scene").addEventListener("click", () => {
+  if (dismissing) return askIn.blur();
+  if (views.now.view === "calm") names(); else back();
+});
+addEventListener("keydown", (e) => {                           // on a computer
+  if (e.key !== "Escape") return;
+  const open = [...document.querySelectorAll(".sheet-bg.open")].pop();
+  if (open) open.classList.remove("open"); else if (chat.open) chat.close(); else back();
+});
+$("pairForm").addEventListener("submit", (e) => { e.preventDefault(); savePin($("pin").value.trim()); $("pinErr").hidden = true; link.retry(); });
+
+// Back after a while: start from Calm again, unless he left something open.
+let away = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") { away = Date.now(); return; }
+  if (away && Date.now() - away > LOOK.calmAfter * 1000 && !covered() && !views.now.talking) views.go(CALM, "idle");
+});
+fit();
+arrange();
+if (location.hash === "#debug") window.sterling = {views, talk, scene, chat, sheets, toast, render, get last() { return last; }, get asked() { return asked; }};

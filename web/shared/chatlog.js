@@ -39,6 +39,7 @@ export function chatLog(box, {cls, links = true, showChips = true, onBusy = () =
     clear(html) { live = null; box.innerHTML = html || ""; onBusy(false); },
     end() { box.scrollTop = box.scrollHeight; },
     add(role, text, {chips = [], extra = ""} = {}) {
+      if (!text) return null;                                // "show me the music": the screen moving was the answer
       return follow(() => put(role, (role === "user" ? esc(text) : md(text, {links})) + chipsHtml(chips), `${role === "user" ? "" : "md "}${extra}`, live ? live.el : null), role === "user");
     },
     busy(on, steps, text, extra) {

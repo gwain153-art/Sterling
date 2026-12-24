@@ -18,17 +18,18 @@ class Slow:
         self.beta = NS(messages=self)
         self.messages = self
 
-    def stream(self, **kw):
-        turn = [m for m in kw["messages"] if m["role"] == "user"]
-        last = str(turn[-1]["content"])
+    def pick(self, last):
+        """What it answers, and the seconds between words."""
         if "long story" in last:
-            r, pause = resp("end_turn", text("word " * 400)), 0.05
-        elif "trials" in last and "tool_result" not in last:
-            r, pause = resp("tool_use", text("Checking your reminders."), tool("list_reminders", {})), 0.1
-        elif "tool_result" in last or "George added" in last:
-            r, pause = resp("end_turn", text(("And noted. " if "George added" in last else "") + ANSWER)), 0.08
-        else:
-            r, pause = resp("end_turn", text("Hello there.")), 0.02
+            return resp("end_turn", text("word " * 400)), 0.05
+        if "trials" in last and "tool_result" not in last:
+            return resp("tool_use", text("Checking your reminders."), tool("list_reminders", {})), 0.1
+        if "tool_result" in last or "George added" in last:
+            return resp("end_turn", text(("And noted. " if "George added" in last else "") + ANSWER)), 0.08
+        return resp("end_turn", text("Hello there.")), 0.02
+
+    def stream(self, **kw):
+        r, pause = self.pick(str([m for m in kw["messages"] if m["role"] == "user"][-1]["content"]))
 
         class S:
             async def __aenter__(self): return self

@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 
 from . import fastlane
-from .actions import HA, Actions, Result, fmt_due, fmt_time, names
-from .audience import in_room, screen
+from .actions import HA, Actions, Result, fail, fmt_due, fmt_time, names
+from .audience import ROOM_ONLY, card_for, in_room, private_wall, screen
 from .brain import Brain, Turn, strip_records, tools_for
 from .ideas import Ideas
 from .journal import Journal
@@ -59,11 +59,25 @@ class Client:
     kind: str  # "wall", "phone" or "voice"
     id: int = field(default_factory=lambda: next(_ids))
     chat: int = DEFAULT_CHAT   # the chat open on this screen
+    places: dict[str, str] = field(default_factory=dict)   # what this screen can show up close: id -> name, as it told us
 
 
 def _hm(s: str) -> dt.time:
     h, m = s.split(":")
     return dt.time(int(h), int(m))
+
+
+def _whole(v, lo: int, hi: int, other: int = 0) -> int:
+    """A number from a screen or the voice service, kept between lo and hi."""
+    return max(lo, min(hi, round(v))) if isinstance(v, (int, float)) and v == v else max(lo, other)
+
+
+def room_rev(folder) -> str:
+    """A short name for how the files of his room are now: "" if there aren't any."""
+    try:
+        return "-".join(f"{f.stat().st_mtime_ns // 1000000 % 10**9:x}{f.stat().st_size % 4096:x}" for f in sorted(folder.iterdir()) if f.suffix in (".json", ".glb", ".png"))
+    except OSError:
+        return ""
 
 
 def is_night(now: dt.datetime, start: str, end: str) -> bool:
@@ -102,6 +116,7 @@ class Hub:
         self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
         self.actions.gmail = Gmail(settings.data_dir)
         self.actions.screen = self._screen
+        self.actions.places, self.actions.go = self.places, self.go
         self.actions.on_music_late = lambda text, asker: self._background(self._music_late(text, asker))
         self._watching: asyncio.Task | None = None   # watch_music running in the background
         self.actions.on_calendar = lambda: self._background(self.refresh_feeds())
@@ -142,11 +157,16 @@ class Hub:
         self._mail_status = ""
         self.proactive = Proactive(self)
         self._tasks: set = set()
+        self.voice_mode = "idle"      # what the voice service says it's doing: listening, speaking or idle
+        self.private_on = memory.get("private_mode", "") == "1"   # the switch on his phone: nothing about him on the wall
+        self.room_rev = room_rev(settings.data_dir / "room")      # changes when the files of his room do
         self._skip_busy = False       # a skip button press is being sent
         self._skip_until = 0.0        # monotonic time until which skip presses are ignored
 
     # ---------- sending ----------
     async def _send(self, c: Client, msg: dict) -> None:
+        if self.private_on and c.kind == "wall" and (msg := private_wall(msg)) is None:
+            return
         try:
             await c.ws.send_json(msg)
         except Exception:
@@ -168,8 +188,8 @@ class Hub:
             await self._send(c, msg)
 
     async def tell(self, msg: dict, kept: bool) -> None:
-        """Everyone, or if it's kept to his phone, only George's own devices: nothing in the room."""
-        for c in [c for c in self.clients if not (kept and in_room(c.kind))]:
+        """Everyone, or if it's kept to his phone (or private mode is on), only George's own devices: nothing in the room."""
+        for c in [c for c in self.clients if not ((kept or self.private_on) and in_room(c.kind))]:
             await self._send(c, msg)
 
     def night(self) -> bool:
@@ -185,18 +205,21 @@ class Hub:
             if d["kind"] == "media":
                 d["last_sent"] = labels.get(d["id"], "")
             elif d["kind"] == "light":
+                d["cycling"] = bool(self.actions.cycle and d["id"] in self.actions.cycle["ids"])
                 d["note"] = away["text"] if away and d["id"] in away["ids"] and not d["on"] else ""
         return room
 
     def snapshot(self, kind: str = "") -> dict:
-        """What this kind of client may know. The room (and anyone unnamed) gets no more of an email than who sent it."""
+        """What this kind of client may know. The room (and anyone unnamed) gets no more of an email than who sent it, and
+        in private mode nothing about George at all: the clock, the weather, the devices and Sterling itself."""
         may, his, room = screen(kind), not in_room(kind), self.room_state()
         agenda = self.mem.events_for(self.agenda, **may)
         mail = self.mail if self.actions.gmail and self.actions.gmail.connected else DEMO_MAIL if self.s.demo else []
         coming = {"summary": room.get("next_event", "")}
         if self.mem.events_for([coming], **may) != [coming]:
             room["next_event"] = room["next_event_when"] = ""
-        return {
+        a = self.actions
+        state = {
             "t": "state",
             "room": room,
             "reminders": [{"id": r["id"], "text": r["text"], "due": r["due"], "when": fmt_due(r["due"]) if r["due"] else ""}
@@ -230,7 +253,22 @@ class Hub:
             # The two sliders: the music (the Soundbar's own volume, in room) and Sterling's speaking voice.
             "volume": {"music": music.id if (music := self.actions.music_speaker()) else None,
                        "voice": self.actions.voice_volume()},
+            # None: there's nothing here that could wake him, so there are no alarms to set.
+            "alarms": a.alarm_list() if room["devices"] and (self.home.room.of("light") or a.music_speaker()) else None,
+            "ringing": a.alarm_ringing() is not None,
+            "alerts": [{"device": d.id, "text": f"{d.name} is down to {d.current:g}°"} for d in self.home.room.of("heating")
+                       if d.id in self._alerted and d.current is not None],   # for as long as it's true
+            "private": self.private_on,
+            "room_rev": self.room_rev,
         }
+        if self.private_on and not his:
+            room["next_event"] = room["next_event_when"] = room["next_alarm"] = room["presence"] = ""
+            room["phone"] = {}
+            for d in room["devices"]:
+                d["note"] = ""             # why a light is off: he went out, or to bed
+            state |= {"reminders": [], "approvals": [], "missed": [], "pending": [], "upgrades": [], "agenda": [], "calendar_on": False,
+                      "mail": {"status": "not set up", "items": []}, "alarms": None, "journal": {"on": False, "lines": []}}
+        return state
 
     def nodes(self) -> dict:
         """What the orb draws: only things that are really there."""
@@ -267,6 +305,8 @@ class Hub:
     # ---------- connections ----------
     async def join(self, c: Client) -> None:
         self.clients.append(c)
+        if c.kind == "voice":
+            self.voice_mode = "idle"
         if c.kind == "phone" and self.s.ideas_auto and self.ideas.stale():
             self.think_up_ideas()
         if c.kind == "voice":
@@ -285,14 +325,16 @@ class Hub:
 
     # ---------- chats (the Chats tab on the phone and the wall) ----------
     def chats_state(self, c: Client) -> dict:
-        """Every chat with its title and when it was last used. Private chats stay on his phone."""
+        """Every chat with its title and when it was last used. Private chats stay on his phone, and in private mode they all do."""
+        if self.private_on and in_room(c.kind):
+            return {"t": "chats", "chats": []}
         return {"t": "chats", "chats": [{"id": x["id"], "title": x["title"], "default": x["default"],
                                          "when": dt.datetime.fromtimestamp(x["updated"]).astimezone().isoformat() if x["updated"] else ""}
                                         for x in self.mem.chats(include_private=not in_room(c.kind))]}
 
     def history(self, c: Client, chat: int) -> dict:
         """One chat's messages, to show when it's opened (the wall never sees private ones)."""
-        msgs = self.mem.recent(40, include_private=not in_room(c.kind), chat=chat)
+        msgs = [] if self.private_on and in_room(c.kind) else self.mem.recent(40, include_private=not in_room(c.kind), chat=chat)
         return {"t": "history", "chat": chat,
                 "messages": [{"role": m["role"], "text": m["text"], "private": bool(m["private"])} for m in msgs]}
 
@@ -374,7 +416,9 @@ class Hub:
         if c in self.clients:
             self.clients.remove(c)
             if c.kind == "voice":
-                self._background(self.push_state())  # the orb loses its Voice node
+                self.voice_mode = "idle"   # it may have gone part-way through a sentence
+                self._background(self.to("wall", {"t": "mode", "mode": "idle", "voice": True}))
+                self._background(self.push_state())
 
     def _background(self, coro) -> None:
         try:
@@ -389,6 +433,9 @@ class Hub:
     async def handle(self, c: Client, msg: dict) -> None:
         kind = msg.get("t")
         self.actions.asker = (c.kind, False, False)   # until a message says more: this isn't still the last one's asker
+        if self.private_on and kind in ROOM_ONLY and in_room(c.kind):
+            await self._send(c, {"t": "toast", "text": "Private mode is on. That's on your phone."})
+            return
         if kind == "say":
             try:
                 chat = int(msg.get("chat") or DEFAULT_CHAT)
@@ -420,7 +467,30 @@ class Hub:
         elif kind == "mode" and c.kind == "voice":  # listening, speaking, or idle again
             m = msg.get("mode")
             if m in ("listening", "speaking", "idle"):
-                await self.to("wall", {"t": "mode", "mode": m})
+                self.voice_mode = m
+                await self.to("wall", {"t": "mode", "mode": m, "voice": True})
+        elif kind == "level" and c.kind == "voice":  # how loud the sentence starting now is, moment by moment
+            v = msg.get("v")
+            if isinstance(v, list):
+                await self.to("wall", {"t": "level", "ms": _whole(msg.get("ms"), 10, 200, 40), "v": [_whole(x, 0, 100) for x in v[:3000]]})
+        elif kind == "hush" and c.kind == "voice":  # he's finished, and his words are being worked out: that needs the whole processor
+            await self.to("wall", {"t": "hush"})
+        elif kind == "heard" and c.kind == "voice":  # how loud George is, while it listens
+            await self.to("wall", {"t": "heard", "v": _whole(msg.get("v"), 0, 100)})
+        elif kind == "listen" and c.kind == "wall":  # the talk button: listen without the wake word
+            if self.actions.jabra_muted() or not await self._to_voice({"t": "listen"}):
+                await self._send(c, {"t": "deaf"})   # the screen opens its typing box instead
+        elif kind == "here" and c.kind in ("wall", "phone"):  # what this screen can show up close, for "show me the music"
+            p = msg.get("places")
+            c.places = {str(k)[:80]: str(v)[:60] for k, v in list(p.items())[:20]} if isinstance(p, dict) else {}
+        elif kind == "private" and c.kind == "phone":  # the switch on his phone
+            await self.set_private(msg.get("on") is True)
+        elif kind == "light" and c.kind in ("wall", "phone"):  # a light's own controls: brightness, colour, white
+            await self.light(c, msg)
+        elif kind == "music" and c.kind in ("wall", "phone"):  # shuffle, repeat, save this song, what's next
+            await self.music(c, msg)
+        elif kind == "alarm" and c.kind in ("wall", "phone"):
+            await self.alarm(c, msg)
         elif kind == "jabra" and c.kind in ("wall", "phone"):  # the mic button (muted, it can't hear "unmute")
             muted = bool(msg.get("muted"))
             await self.press(c, fastlane.Intent("jabra", {"muted": muted}))
@@ -500,10 +570,103 @@ class Hub:
         elif which == "music" and (d := self.actions.music_speaker()) is not None:
             await self.press(c, F("set_volume", {"percent": percent}), target=d.id)
 
-    async def press(self, c: Client, intent: fastlane.Intent, target: str | None = None) -> None:
+    async def light(self, c: Client, msg: dict) -> None:
+        """A light's own controls, let go of. Acts on exactly that light, and only with what it can do."""
+        d = self.home.room.find(str(msg.get("id", "")), "light")
+        if d is None:
+            await self._send(c, {"t": "msg", "role": "sterling", "text": "That light isn't connected any more.", "chips": []})
+            await self.push_state()
+            return
+        args = {"on": msg.get("on") is not False}
+        if isinstance(msg.get("brightness"), (int, float)) and d.dims:
+            args["brightness"] = _whole(msg["brightness"], 1, 100)
+        rgb = msg.get("rgb")
+        if d.colour and isinstance(rgb, list) and len(rgb) == 3:
+            args["rgb"] = [_whole(x, 0, 255) for x in rgb]
+        elif d.whites and isinstance(msg.get("kelvin"), (int, float)):
+            args["kelvin"] = _whole(msg["kelvin"], *(d.kelvin_range or (2000, 6500)))
+        await self.press(c, fastlane.Intent("lights", args), target=d.id)
+
+    async def music(self, c: Client, msg: dict) -> None:
+        """The music speaker's other buttons."""
+        op, F = msg.get("op"), fastlane.Intent
+        if (d := self.actions.music_speaker()) is None:
+            return
+        if op == "queue":   # what's next, looked up when the soundbar is up close
+            r = await self.actions.music_queue(d.id) if d.search else fail("")
+            await self._send(c, {"t": "queue", "id": d.id, **(r.card if r.ok and r.card else {"now": "", "next": ""})})
+        elif op == "shuffle":
+            await self.press(c, F("shuffle_repeat", {"shuffle": msg.get("on") is True}), target=d.id)
+        elif op == "repeat" and msg.get("to") in ("off", "all", "one"):
+            await self.press(c, F("shuffle_repeat", {"repeat": msg["to"]}), target=d.id)
+        elif op == "like":
+            await self.press(c, F("like", {}), target=d.id, say=True)
+
+    async def alarm(self, c: Client, msg: dict) -> None:
+        """The alarms beside the bed: set one, cancel one, and stop or snooze the one going off."""
+        op, a = msg.get("op"), self.actions
+        if op == "set":
+            days = msg.get("days")
+            r = a.set_alarm(str(msg.get("time", "")), days=[str(x) for x in days[:7]] if isinstance(days, list) else None)
+        elif op == "cancel":
+            r = a.drop_alarm(_whole(msg.get("id"), 0, 10**9))
+        elif op in ("stop", "snooze"):
+            async with self.act_lock:
+                r = await a.stop_alarm(snooze=op == "snooze")
+        else:
+            return
+        await self._send(c, {"t": "toast", "text": r.reply})
+        await self.push_state()
+
+    async def set_private(self, on: bool) -> None:
+        """Private mode, switched on his phone: at once, the wall has nothing about him on it."""
+        if on == self.private_on:
+            return
+        self.private_on = on
+        self.mem.set("private_mode", "1" if on else "")
+        if on:
+            for w in [w for w in self.clients if in_room(w.kind) and w.kind != "voice"]:
+                w.chat = DEFAULT_CHAT
+                await self._send(w, self.history(w, DEFAULT_CHAT))   # whatever chat was open there goes too
+        await self.push_state()
+        await self.push_chats()
+
+    # ---------- moving a screen, because he asked ----------
+    def _screens(self, kind: str) -> list[Client]:
+        """The screens in front of him: his phone if he's on it, otherwise the wall."""
+        return [x for x in self.clients if x.kind == ("phone" if kind == "phone" else "wall") and x.places]
+
+    def places(self) -> dict[str, str]:
+        """Where the screen he's asking from can go: id -> name. Only what's really there; empty if it can't move."""
+        out: dict[str, str] = {}
+        for x in self._screens(self.actions.asker[0]):
+            out |= x.places
+        return out
+
+    async def go(self, where: str) -> Result:
+        """Show him something: the dashboard, the room, or one thing in it. The screen moving is the answer, so it's silent."""
+        places = self.places()
+        if where not in places:
+            return fail(f"That isn't on the screen. What is: {', '.join(places.values())}." if places else "There's no screen here to move.")
+        for x in self._screens(self.actions.asker[0]):
+            await self._send(x, {"t": "view", "to": where})
+        return Result("", ["Claude"], actions=[{"r": f"Showed him this on the screen: {places[where]}.", "ok": True, "silent": True}])
+
+    def shown(self, c: Client, chat: int, typed: bool, room: list[Client]):
+        """Sends what a step of an answer really brought back to the screen it's for: which device or service it was, and
+        the facts it gave, so what he asked about can appear beside Sterling. Nothing that failed, and nothing made up."""
+        async def tell(r: Result) -> None:
+            if not r.ok:
+                return
+            for x in self._viewers(c, chat) + room:
+                hide = self.private_on and in_room(x.kind) and r.card and r.card["kind"] not in ("weather", "queue")
+                await self._send(x, {"t": "shown", "chat": chat, "typed": typed, "labels": r.route, "card": card_for(x.kind, r.card) if r.card and not hide else None})
+        return tell
+
+    async def press(self, c: Client, intent: fastlane.Intent, target: str | None = None, say: bool = False) -> None:
         """A button, tile or slider on a screen: do it and show the result. It isn't a message: nothing goes in
         the chat or Sterling's conversation memory, nothing is said, and no phrase is shown. Only a failure gets
-        a line on that screen, so George knows it didn't work."""
+        a line on that screen, so George knows it didn't work (or, with say, one whose result shows nowhere else)."""
         async with self.act_lock:
             self.actions.asker = (c.kind, False, False)
             result = await self.run(intent, target)
@@ -512,7 +675,10 @@ class Hub:
                 await self._send(c, {"t": "msg", "role": "sterling", "text": result.reply, "chips": [], "speak": False})
             elif intent.name == "music":
                 await self.to("wall", {"t": "music", "text": music_caption(intent.args["action"], result.route[1:])})
-            await self._send(c, {"t": "mode", "mode": "idle"})
+            elif say:
+                await self._send(c, {"t": "toast", "text": result.reply})
+            if self.voice_mode == "idle" and not self.turns:   # it mustn't cut short what Sterling is saying
+                await self._send(c, {"t": "mode", "mode": "idle"})
             if "Memory" in result.route:
                 await self.push_memory()
             await self.push_state()
@@ -527,6 +693,8 @@ class Hub:
             intent = fastlane.Intent("alarm", {"action": "stop"})   # "stop" while the alarm goes off
         elif intent and intent.name == "alarm" and not ringing:
             intent = None   # Claude answers (he may mean cancel one)
+        elif intent and intent.name == "show":
+            return intent if intent.args["what"] in self.places() else None   # nothing like that on this screen: Claude answers
         if intent and not self.actions.connected(intent.name):
             if not private:  # remembered in the phone inbox as something George wanted
                 self.mem.add_missed(text)
@@ -555,6 +723,7 @@ class Hub:
                 if self.journal.add(text):
                     await self.push_state()
                 return
+        self.actions.asker = (c.kind, private, False)   # which screen "show me" would move
         intent = intent or self._intent(text, private)
         t = self.turns.get(chat)
         if intent is None and t is not None and t.open and t.kind == c.kind != "voice" and t.private == private:
@@ -585,17 +754,19 @@ class Hub:
 
     async def _answer(self, c: Client, text: str, private: bool, intent, target, chat: int, typed: bool, turn: Turn | None) -> Result:
         self.actions.asker = (c.kind, private, c.kind in ("wall", "voice") and not typed)
-        mirror = c.kind == "phone" and not private
+        mirror = c.kind == "phone" and not private and not self.private_on
         walls = [w for w in self.clients if w.kind == "wall"]
         voices = [v for v in self.clients if v.kind == "voice"]
         # Spoken to the room: the walls show it as their own question and the voice service answers aloud.
         room = walls if c.kind == "voice" else []
         self.mem.log(c.kind, "user", text, private, chat=chat)
+        t = self.turns.get(chat)   # a command typed while that screen is showing another answer: the answer keeps its place
+        aside = {"aside": True} if turn is None and t is not None and c.kind != "voice" and in_room(t.kind) == in_room(c.kind) else {}
         for x in self._viewers(c, chat) + room:
-            await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat, "typed": typed})
+            await self._send(x, {"t": "msg", "role": "user", "text": text, "chat": chat, "typed": typed, **aside})
         if mirror:
             await self.to("wall", {"t": "convo", "from": "phone", "q": text})
-        audience = [c] + (walls if mirror else room)
+        audience, shown = [c] + (walls if mirror else room), self.shown(c, chat, typed, room)
         if turn is not None:
             for x in audience:
                 await self._send(x, {"t": "mode", "mode": "thinking"})
@@ -604,13 +775,13 @@ class Hub:
 
             async def on_step(label: str) -> None:
                 turn.steps.append(label)
-                for x in self._viewers(c, chat):
+                for x in self._viewers(c, chat) + room:
                     await self._send(x, {"t": "step", "chat": chat, "text": label})
 
             async def on_added() -> None:   # the rest of the reply goes under what he added
                 for x in self._viewers(c, chat):
                     await self._send(x, {"t": "split", "chat": chat})
-            turn.on_added = on_added
+            turn.on_added, turn.on_result = on_added, shown
             # Anyone (or a TV) can talk to the room, so spoken requests never propose upgrades.
             turn.task = asyncio.create_task(self.brain.respond(
                 text, from_george=c.kind != "voice", device="chat" if typed else c.kind, chat=chat, turn=turn, on_step=on_step,
@@ -626,8 +797,9 @@ class Hub:
                 result = Result(f"{sofar}\n\n(Stopped.)" if sofar else "Stopped.", ["Claude"], changed=bool(turn.acts), actions=turn.acts)
         else:
             result = await self.run(intent, target)
+            await shown(result)
             if result.kind == "chat":  # a command Sterling carried out (or tried to): Claude sees it later
-                result.kind, result.actions = "fast", [{"r": result.reply, "ok": result.ok}]
+                result.kind, result.actions = "fast", result.actions or [{"r": result.reply, "ok": result.ok}]
         chips = (["Fast lane"] if intent else []) + [r for r in result.route if r != "Claude" or not intent]
 
         for x in audience:
@@ -638,7 +810,7 @@ class Hub:
                 what = f"{a.get('tool') or (intent.name if intent else 'A tool')} failed in a private chat" if private else a["r"]
                 self.mem.add_failure("failed", what, "" if private else text)
         # Who speaks the answer: the voice service if it is connected, otherwise the wall's browser. Typed chats are only read.
-        out = {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "chat": chat, "typed": typed, "quick": turn is None}
+        out = {"t": "msg", "role": "sterling", "text": result.reply, "chips": chips, "chat": chat, "typed": typed, "quick": turn is None, **aside}
         if turn is not None and turn.cut is not None:   # he added something part-way: only what's been said since goes below it
             out["tail"] = strip_records(turn.text[turn.cut:]) or result.reply
         for x in self._viewers(c, chat):
@@ -653,8 +825,9 @@ class Hub:
         if intent and intent.name == "music" and result.ok and not private:
             await self.to("wall", {"t": "music", "text": music_caption(intent.args["action"], result.route[1:])})
         if not any(t is not turn for t in self.turns.values()):   # another chat may still be thinking
-            for x in audience:
-                await self._send(x, {"t": "mode", "mode": "idle"})
+            for x in audience:   # the voice service may be part-way through saying it: then the wall is told when it's done
+                if self.voice_mode == "idle" or not in_room(x.kind):
+                    await self._send(x, {"t": "mode", "mode": "idle"})
         return result
 
     def _streamer(self, c: Client, q: str, room: list[Client], mirror: bool, chat: int, typed: bool, turn: Turn):
@@ -673,7 +846,13 @@ class Hub:
     async def run(self, intent: fastlane.Intent, target: str | None = None) -> Result:
         a, n = intent.args, intent.name
         if n == "lights":
-            return await self.actions.lights(a["on"], a.get("brightness"), target=target)
+            return await self.actions.lights(a["on"], a.get("brightness"), target=target, rgb=a.get("rgb"), kelvin=a.get("kelvin"))
+        if n == "show":
+            return await self.go(a["what"])
+        if n == "shuffle_repeat":
+            return await self.actions.shuffle_repeat(a.get("shuffle"), a.get("repeat"), target=target)
+        if n == "like":
+            return await self.actions.like_song(target=target)
         if n == "heating":
             return await self.actions.heating(a.get("temp"), a.get("delta"), target=target)
         if n == "music":
@@ -825,6 +1004,10 @@ class Hub:
         if self.check_screen():
             changed = True
 
+        if (rev := room_rev(self.s.data_dir / "room")) != self.room_rev:   # his room was changed: the screens load it again
+            self.room_rev = rev
+            changed = True
+
         if await self.check_away():
             changed = True
 
@@ -923,7 +1106,7 @@ class Hub:
         r = await self.actions.ring_alarm(due[0])
         if not r.ok:
             log.warning("alarm: nothing came on")
-        await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze."})
+        await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze.", "ring": True})
         self._background(self.actions.ramp_alarm())
         return True
 

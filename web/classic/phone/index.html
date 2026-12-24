@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sterling">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>Sterling</title>
+<link rel="manifest" href="/s/phone/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/s/phone/apple-touch-icon.png">
+<link rel="icon" href="/s/phone/icon.png">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Inter+Tight:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/s/classic/phone/phone.css">
+<script type="importmap">{"imports":{"three":"/s/vendor/three/three.module.min.js","three/addons/":"/s/vendor/three/addons/"}}</script>
+</head>
+<body>
+<div class="app home" id="app">
+  <header class="top">
+    <button class="icon back" id="back" aria-label="Back to home"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="brand"><b>Sterling</b><span class="status"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span></div>
+    <button class="icon" id="chatsBtn" aria-label="Chats"><svg viewBox="0 0 24 24"><path d="M4 5h11v8H8l-4 3z"/><path d="M9 16h7l4 3v-9h-2"/></svg></button>
+    <button class="icon" id="journalBtn" aria-label="Work journal"><svg viewBox="0 0 24 24"><path d="M6 3h11a1 1 0 011 1v16a1 1 0 01-1 1H6z"/><path d="M6 3v18M9 8h6M9 12h6M9 16h4"/></svg><span class="rec" id="jRec"></span></button>
+    <button class="icon" id="memBtn" aria-label="Memory"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 00-5.6-1.5A3 3 0 004 8a3 3 0 00.5 5.5A3.5 3.5 0 008 19a3 3 0 004 1z"/><path d="M12 5a3 3 0 015.6-1.5A3 3 0 0120 8a3 3 0 01-.5 5.5A3.5 3.5 0 0116 19a3 3 0 01-4 1z"/><path d="M12 5v15"/></svg></button>
+    <button class="icon" id="inboxBtn" aria-label="Inbox"><svg viewBox="0 0 24 24"><path d="M4 13l2.5-8h11L20 13v6H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg><span class="badge" id="badge" hidden></span></button>
+  </header>
+
+  <section class="orb" id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div><div class="state" id="state">Idle</div></section>
+  <div class="caption" id="caption"></div>
+
+  <div class="tiles" id="tiles" hidden></div>
+  <div class="vol" id="vol" hidden>
+    <div class="vrow" data-which="voice" hidden><span>Voice</span><div class="slider" role="slider" tabindex="0" aria-label="Sterling's voice volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></div><b></b></div>
+  </div>
+
+  <button class="ctitle" id="ctitle" aria-label="Chats">Hey Sterling</button>
+  <main class="chat" id="chat" aria-live="polite"></main>
+
+  <form class="bar" id="bar" autocomplete="off">
+    <button type="button" class="icon wall" id="wall" aria-label="Show chats on the wall: on"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+    <button type="button" class="ask" id="ask" aria-label="Ask Sterling"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
+    <textarea class="inp" id="inp" rows="1" placeholder="Ask Sterling" enterkeyhint="send" aria-label="Message"></textarea>
+    <button type="button" class="icon stop" id="stop" aria-label="Stop"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10"/></svg></button>
+    <button type="submit" class="icon send" id="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+    <button type="button" class="icon" id="chatBtn" aria-label="Open chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="unread" id="unread"></span></button>
+  </form>
+</div>
+
+<div class="sheet-bg" id="inbox"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="inT">
+  <h2 id="inT">Inbox</h2>
+  <h3>Waiting for you</h3><div id="approvals"></div>
+  <h3>Reminders</h3><div id="reminders"></div>
+  <div id="ideaWrap" hidden><h3 class="hrow">Ideas from Sterling <button class="more" id="moreIdeas">New ideas</button></h3><div id="ideas"></div></div>
+  <div id="upWrap" hidden><h3>Upgrades</h3><div id="upgrades"></div></div>
+  <div id="pendWrap" hidden><h3>Unfinished</h3><div id="pending"></div></div>
+  <div id="missWrap" hidden><h3>Requests I couldn't do</h3><div id="missed"></div></div>
+  <h3>Wall screen</h3>
+  <div class="seg" id="night" role="group" aria-label="Night mode"><button data-v="auto">Auto</button><button data-v="on">Night</button><button data-v="off">Day</button></div>
+  <div id="awayWrap" hidden><h3>Lights off when I'm out</h3>
+  <div class="seg" id="away" role="group" aria-label="Lights off when I'm out"><button data-v="on">On</button><button data-v="off">Off</button></div>
+  <div id="bedWrap" hidden><h3>Lights off at bedtime</h3>
+  <div class="seg" id="bed" role="group" aria-label="Lights off when my Sleep Focus comes on at night"><button data-v="on">On</button><button data-v="off">Off</button></div></div></div>
+  <button class="close" id="closeInbox">Close</button>
+  <p class="ver" id="ver"></p>
+</div></div>
+
+<div class="sheet-bg" id="weather"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="wxT">
+  <h2 id="wxT">Weather</h2>
+  <h3>Now</h3><div class="item" id="wxNow"></div>
+  <div id="fcWrap" hidden><h3>Next few days</h3><div id="fc"></div></div>
+  <button class="close" id="closeWeather">Close</button>
+</div></div>
+
+<div class="sheet-bg" id="chats"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="chT">
+  <h2 id="chT">Chats</h2>
+  <p class="hint">Each chat keeps its own conversation. They all share Sterling's memory, so it knows you in every one. "Hey Sterling" is where spoken chats carry on.</p>
+  <button class="newchat" id="newChat">+ New chat</button>
+  <div id="chatList"></div>
+  <button class="close" id="closeChats">Close</button>
+</div></div>
+
+<div class="sheet-bg" id="memory"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="memT">
+  <h2 id="memT">Memory</h2>
+  <p class="hint">What Sterling knows about you. Your rules and the facts about who you are go with every message; the rest, plus your past chats and your brain vault, is matched to what you ask. Your rules override its defaults. Tap Edit or Delete to change anything.</p>
+  <h3>Your rules</h3><div id="rules"></div>
+  <form class="addmem" id="addRule" autocomplete="off"><input placeholder="Add a rule, e.g. Don't mention the weather unless I ask" aria-label="New rule"><button>Add</button></form>
+  <h3>Facts about you</h3><div id="facts"></div>
+  <form class="addmem" id="addFact" autocomplete="off"><input placeholder="Add a fact, e.g. I start work at 9" aria-label="New fact"><button>Add</button></form>
+  <button class="close" id="closeMemory">Close</button>
+</div></div>
+
+<div class="sheet-bg" id="journal"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="jT">
+  <h2 id="jT">Work journal</h2>
+  <div id="jNow"></div>
+  <h3>Past entries</h3>
+  <form class="jfind" id="jFind" autocomplete="off"><input type="search" id="jQ" placeholder="Search words" aria-label="Search words"><input type="date" id="jDay" aria-label="Date"><button>Search</button></form>
+  <div id="jList"></div>
+  <button class="close" id="closeJournal">Close</button>
+</div></div>
+
+<div class="sheet-bg" id="jEntry"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="jeT">
+  <h2 id="jeT">Journal entry</h2>
+  <div id="jeBody"></div>
+  <button class="close" id="closeEntry">Back</button>
+</div></div>
+
+<div class="pair" id="pair" hidden><form class="pairbox" id="pairForm">
+  <h2>Pair this phone</h2>
+  <p>Enter the PIN from Sterling's settings file (STERLING_PIN).</p>
+  <input id="pin" inputmode="numeric" autocomplete="one-time-code" placeholder="PIN" aria-label="PIN">
+  <p class="err" id="pinErr" hidden>That PIN didn't work.</p>
+  <button class="go">Pair</button>
+</form></div>
+
+<div class="toast" id="toast" role="status"></div>
+<script type="module" src="/s/classic/phone/phone.js"></script>
+</body>
+</html>

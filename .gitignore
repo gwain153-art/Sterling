@@ -1,5 +1,13 @@
 .env
 data/
+# George's room stays in data/room. These catch a copy left anywhere else (core/tests/test_look.py does too).
+room.json
+*.glb
+*.gltf
+*.usdz
+*.blend
+light_lamp.png
+light_rest.png
 homeassistant/
 __pycache__/
 *.pyc

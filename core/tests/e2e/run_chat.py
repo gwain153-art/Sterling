@@ -68,6 +68,8 @@ with sync_playwright() as p:
     phone.screenshot(path=str(SHOTS / "chat-phone-list.png"))
     wall = b.new_context(viewport={"width": 1600, "height": 900}).new_page()
     wall.goto(BASE + "/wall"); wall.wait_for_timeout(800)
+    if os.environ.get("LOOK", "new") != "classic":
+        wall.keyboard.press("ArrowUp")                                               # the button is on its dashboard
     wall.click("#chatsB"); wall.click("#cNew"); wall.wait_for_timeout(400)
     talk(wall, "#cIn", "#cLog", ".me", ".st", "#cStop", "wall")
     b.close()

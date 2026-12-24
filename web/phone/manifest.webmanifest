@@ -4,8 +4,8 @@
   "start_url": "/phone",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#121416",
+  "theme_color": "#121416",
   "icons": [
     {"src": "/s/phone/icon-512.png", "sizes": "512x512", "type": "image/png"},
     {"src": "/s/phone/icon.png", "sizes": "1024x1024", "type": "image/png"}

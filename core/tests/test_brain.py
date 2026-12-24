@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 from sterling.home import FakeHome, Device, Room, HomeError
 from sterling.memory import Memory
 from sterling.actions import Actions
-from sterling.brain import Brain, tools_for, PERSONA
+from sterling.brain import Brain, tools_for, persona, PERSONA
 from helpers import settings, Block, FakeClaude, resp
 
 
@@ -514,4 +514,6 @@ async def test_spoken_replies_think_less_and_deep_think_thinks_more():
 def test_sterling_knows_what_it_looks_like():
     # On 21 Dec it told George everything was "Mono" black and white and saved that as a rule for every upgrade,
     # when the screens had been the ice-blue HUD for a week.
-    assert "ice blue (#6FE3FF) on black" in PERSONA and "Mono" in PERSONA and "are history" in PERSONA
+    old, new = persona("classic"), persona("new")
+    assert "ice blue (#6FE3FF) on black" in old and "Mono" in old and "are history" in old
+    assert "3D" in new and "Private mode" in new and "are history, not how you look now" in new and "%LOOK%" not in old + new

@@ -24,6 +24,16 @@ FRAME_SAMPLES = RATE * FRAME_MS // 1000
 FRAME_BYTES = FRAME_SAMPLES * 2
 
 
+def loudness(pcm: np.ndarray, rate: int, ms: int) -> list[int]:
+    """How loud each ms of a sound is, 0 to 100, for the wall to move with. Ears hear ratios, so it goes by decibels:
+    a whisper near 0, a raised voice near 100."""
+    x = pcm.astype(np.float32) / 32768 if pcm.dtype == np.int16 else pcm.astype(np.float32)
+    n = max(1, rate * ms // 1000)
+    x = np.pad(x, (0, -len(x) % n)).reshape(-1, n)
+    db = 10 * np.log10(np.mean(x * x, axis=1) + 1e-9)
+    return [int(v) for v in np.clip((db + 46) / 32 * 100, 0, 100).round()]
+
+
 def parse_cards(text: str) -> list[tuple[int, str]]:
     """/proc/asound/cards -> [(index, description)]."""
     out = []

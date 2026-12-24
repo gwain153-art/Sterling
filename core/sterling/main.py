@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import hmac
 import html
@@ -11,7 +12,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import load_settings
@@ -22,15 +23,18 @@ from .memory import Memory
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per HA request every 10 s is just noise
 LOCAL = {"127.0.0.1", "::1", "localhost"}
+ROOM_FILES = {"room.json": "application/json", "room.glb": "model/gltf-binary", "light_lamp.png": "image/png", "light_rest.png": "image/png"}
+PRIVATE = {"Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"}   # for his own files
 PROXY_HEADERS = ("x-forwarded-for", "forwarded", "cf-connecting-ip", "x-real-ip", "tailscale-user-login")
 
 
 def page(title: str, text: str) -> str:
-    """A plain page in the wall's colours, for the Gmail sign-in steps."""
-    return (f"<!DOCTYPE html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>{html.escape(title)}</title>"
-            "<body style='background:#000;color:#EAF8FD;font:18px system-ui;display:grid;place-items:center;min-height:90vh'>"
-            f"<div style='max-width:560px;border:1px solid rgba(111,227,255,.4);padding:28px 32px'><h1 style='color:#6FE3FF;"
-            f"font:500 18px monospace;letter-spacing:.2em;text-transform:uppercase'>{html.escape(title)}</h1><p>{text}</p></div>")
+    """A plain page in the screens' colours, for the Gmail sign-in steps."""
+    return (f"<!DOCTYPE html><html lang=en-GB><meta charset=utf-8><meta name=viewport content='width=device-width'><title>{html.escape(title)}</title>"
+            "<link rel=stylesheet href=/s/shared/theme.css>"
+            "<body style='background:#121416;color:#ECEAE4;font:18px/1.5 var(--type,system-ui);display:grid;place-items:center;min-height:90vh;margin:0'>"
+            f"<main style='max-width:520px;background:#1C1F22;border-radius:16px;padding:28px 32px;margin:16px'><h1 style='font-size:24px;font-weight:500;margin:0 0 8px'>"
+            f"{html.escape(title)}</h1><p style='margin:0;color:#9A9FA3'>{text}</p></main>")
 
 
 def code_version(web_dir: Path) -> str:
@@ -69,7 +73,7 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
         resp.headers["Cache-Control"] = "no-cache"
         return resp
 
-    def allowed(socket: WebSocket, device: str, token: str) -> bool:
+    def allowed(socket: WebSocket | Request, device: str, token: str) -> bool:
         """Phones always need the PIN. Only the wall screen and the voice service on the box itself get in
         without it, and never through a proxy or tunnel (those add forwarding headers)."""
         if not s.pin or hmac.compare_digest(token or "", s.pin):
@@ -84,13 +88,46 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
     def root():
         return RedirectResponse("/phone")
 
+    screens = s.web_dir / "classic" if s.look == "classic" else s.web_dir   # LOOK=classic: the screens before the 3D room
+
     @app.get("/wall")
     def wall():
-        return FileResponse(s.web_dir / "wall" / "index.html")
+        return FileResponse(screens / "wall" / "index.html")
 
     @app.get("/phone")
     def phone():
-        return FileResponse(s.web_dir / "phone" / "index.html")
+        return FileResponse(screens / "phone" / "index.html")
+
+    packed: dict[str, tuple[str, bytes]] = {}
+
+    @app.get("/room/{name}")
+    def room_file(request: Request, name: str, device: str = "phone"):
+        """George's room for the 3D view (data/room, made by room/build.py). It's private, so it takes the same check as the
+        WebSocket: the PIN (in a header, so it's never in a log) or the wall screen on the box itself. No file: no room."""
+        if not allowed(request, device, request.headers.get("x-sterling-pin", "")):
+            return Response(status_code=401)
+        path = s.data_dir / "room" / name
+        if name not in ROOM_FILES or not path.is_file():
+            return Response(status_code=404)
+        st = path.stat()
+        tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        headers = {"ETag": tag, "Vary": "Accept-Encoding", **PRIVATE}
+        if request.headers.get("if-none-match") == tag:   # the screen still has it from last time
+            return Response(status_code=304, headers=headers)
+        if name.endswith(".png") or "gzip" not in request.headers.get("accept-encoding", ""):
+            return FileResponse(path, media_type=ROOM_FILES[name], headers=headers)
+        if packed.get(name, ("",))[0] != tag:   # the shapes are half the size packed, which his phone notices
+            packed[name] = (tag, gzip.compress(path.read_bytes(), 6))
+        return Response(packed[name][1], media_type=ROOM_FILES[name], headers={**headers, "Content-Encoding": "gzip"})
+
+    @app.get("/art/{name}")
+    async def art(request: Request, name: str, device: str = "phone"):
+        """The picture of what's playing now, fetched from Home Assistant: its address there has a key in it, so the screens
+        only ever know the name. The same check again."""
+        if not allowed(request, device, request.headers.get("x-sterling-pin", "")):
+            return Response(status_code=401)
+        got = await home.picture(name)
+        return Response(got[0], media_type=got[1], headers=PRIVATE) if got else Response(status_code=404)
 
     def local_request(request: Request) -> bool:
         host = request.client.host if request.client else None

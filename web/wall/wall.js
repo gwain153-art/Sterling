@@ -1,489 +1,325 @@
-// Sterling wall dashboard: shows the room, mirrors phone chats silently, speaks only for its own questions.
-// Input: device tiles are clickable, typing opens a box that asks Sterling as the wall,
-// the pointer hides when idle, and at night any input brightens the screen for a minute.
-import {mountOrb} from "/s/shared/orb.js";
-import {connect, esc, reloadWhenUp} from "/s/shared/link.js";
-import {chatLog, sendOnEnter} from "/s/shared/chatlog.js";
+// The wall: his own room in 3D, calm until he needs it. It shows the room, mirrors phone chats silently, and speaks only
+// for its own questions. Which view it's in is decided in one place (shared/views.js), whether by a tap, a key or his
+// voice; this file puts that on the screen. Dashboard: dash.js. Approvals, chats and journal: sheets.js.
+import {applyLook, LOOK} from "/s/shared/look.js";
+import {connect, reloadWhenUp} from "/s/shared/link.js";
+import {patch, readMs, roll} from "/s/shared/fmt.js";
 import {plain} from "/s/shared/md.js";
-import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {midDrag} from "/s/shared/slider.js";
+import {CALM, DASH, makeViews} from "/s/shared/views.js";
+import {follow, makeLamp, makeScene} from "/s/shared/scene.js";
+import {makeSpots} from "/s/shared/spots.js";
+import {makeTalk} from "/s/shared/talk.js";
+import {linesHtml, nowLines, startClock} from "/s/shared/now.js";
+import {cardHtml} from "/s/shared/cards.js";
+import {bindPanel, ICON, panelHtml, placesOf, showPanelValues, thingsOf} from "/s/shared/things.js";
+import {bindDash, hidePhone, phoneCard, placePhone, renderDash} from "./dash.js";
+import {makeSheets} from "./sheets.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
-const POINTER_IDLE_MS = 3000, ASK_IDLE_MS = 20000, WAKE_MS = 60000, MUSIC_CAPTION_MS = 5000;
+const POINTER_IDLE_MS = 3000, ASK_IDLE_MS = 20000, WAKE_MS = 60000, WAKE_GRACE_MS = 700, NOTE_MS = 6000, ALERT_MS = 30000;
 
-// Fit the 1600x900 stage to the monitor.
+applyLook();
+let last = null, loadedVersion = null, reloading = false;      // the latest from the core
+let things = [];                                               // what's really here
+let k = 1;                                                     // how much the 1600x900 page is scaled to fit the window
+
+const link = connect("wall", {onStatus(st) { $("conn").hidden = st === "online"; if (st === "online") sayWhere(); }});
+const send = (m) => link.send(m);
+
+// ---------- the 3D room and what can be tapped in it ----------
+const spots = makeSpots($("spots"), {least: () => [60 * k, 56 * k], inside: ["window", "bed"], go: goTo});
+const scene = makeScene($("scene"), {device: "wall", onPlaces: (list) => spots.at(list), onThings: (ids) => spots.placed(ids)});
+const lamp = makeLamp(scene);
+const views = makeViews({onChange: arrange});
+const talk = makeTalk({views, scene, draw: drawTalk, thing: (labels) => things.find((t) => t.device && labels.includes(t.device.name))?.id});
+const sheets = makeSheets({send, onChange: () => stir()});
+
+/** Tell the core what this screen can show, so "show me the music" can move it. */
+function sayWhere() { if (last) send({t: "here", places: placesOf(things)}); }
+
+// ---------- the four views ----------
+/** By a tap or a key. */
+function goTo(to) { if (views.now.talking) talk.left(); views.go(to); if (views.now.view === "zoom") $("near").querySelector("h2")?.focus({preventScroll: true}); }
+function back() { if (views.now.talking) talk.left(); return views.back(); }
+
+let went = "";
+function arrange() {
+  const s = views.now, dash = s.place === DASH, up = !dash && s.place !== CALM ? s.place : null;
+  const glance = s.talking && !dash ? s.glance : null, lamp = glance && things.find((t) => t.id === glance)?.device?.kind === "light";
+  const cam = glance && !lamp ? glance : up;                    // for the lamp it stays on the whole room, so he sees it change
+  const front = s.talking ? (dash ? "dash" : glance ? "glance" : talk.now.cards.length ? "beside" : "talk") : dash ? "dash" : null;
+  stage.dataset.view = s.talking ? (dash ? "dash" : "talk") : s.view;
+  stage.dataset.cam = cam ? "near" : "far";
+  stage.dataset.front = front || "";
+  stage.classList.toggle("talking", s.talking);
+  stage.classList.toggle("glancing", !!glance);
+  placeWords(front);
+  const at = cam && spots.has(cam) ? `zoom:${cam}` : "calm", key = `${at} ${front}`;
+  if (key !== went) { went = key; scene.go(at, {inFront: front}); spots.show(things, s.place); }
+  nearThing(glance ? (lamp ? null : glance) : s.talking ? null : up);
+  placePhone(dash);
+  tick(); stir();
+}
+/** The words go under Sterling, wherever it is. */
+function placeWords(front) {
+  const [x, y, tall] = LOOK.sterling.place.wall[front || "talk"], c = stage.style, wide = {talk: 860, beside: 700, glance: 660, dash: 700};
+  c.setProperty("--cx", `${800 + (x * innerWidth) / k}px`);
+  c.setProperty("--cy", `${450 + ((tall / 2 - y) * innerHeight) / k + 24}px`);
+  c.setProperty("--cw", `${wide[front || "talk"]}px`);
+}
 function fit() {
-  const s = Math.min(innerWidth / 1600, innerHeight / 900);
-  stage.style.transform = `translate(-50%,-50%) scale(${s})`;
-}
-addEventListener("resize", fit);
-fit();
-
-// Clock.
-function tick() {
-  const d = new Date();
-  $("time").textContent = d.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
-  $("sec").textContent = String(d.getSeconds()).padStart(2, "0");
-  $("date").textContent = d.toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"});
-}
-tick();
-setInterval(tick, 1000);
-
-// Orb + labels for whichever nodes are lit.
-let mode = "idle", alertOn = false, deep = false;
-const orb = mountOrb($("cv"), $("orb"), {
-  zoom: 1.1, maxPixelRatio: 1, labelsEl: $("labels"), labelBase: 0.45,
-  onAlertEnd: () => { alertOn = false; document.querySelectorAll("#devs .red").forEach((t) => t.classList.remove("red")); setState(mode); },
-});
-
-const STATE_TEXT = {idle: "Idle", thinking: "Thinking…", listening: "Listening…", speaking: "Speaking"};
-function setState(m, text, red = false) {
-  mode = m;
-  orb.setMode(m);
-  if (alertOn && !red) return;
-  $("stateT").textContent = text || (deep && m === "thinking" ? "Thinking deeply…" : deep && m === "idle" ? "Deep Think" : STATE_TEXT[m]) || m;
-  $("state").classList.toggle("alert", red);
+  k = Math.min(innerWidth / 1600, innerHeight / 900);
+  $("fit").style.transform = `translate(-50%,-50%) scale(${k})`;
+  stage.style.setProperty("--s", k);
+  arrange();
 }
 
-// Deep Think: Sterling answers with Claude Opus, and the whole HUD fades to black, grey and white (and back).
-function setDeep(on) {
-  if (on === deep) return;
-  deep = on;
-  document.documentElement.classList.toggle("deep", on);
-  $("deep").setAttribute("aria-pressed", String(on));
-  $("deep").textContent = on ? "DEEP THINK ON" : "DEEP THINK";
-  orb.setDeep(on);
-  setState(mode);
+// ---------- a thing up close ----------
+const near = {device: "wall", phone: false, days: "once", queue: null, again: () => drawNear()};
+let nearId = null;
+function nearThing(id) {
+  if (id === nearId) return;
+  const from = $("near").contains(document.activeElement) && nearId;
+  nearId = id;
+  $("near").hidden = true;
+  $("near").innerHTML = "";
+  if (!id) return from && [...$("spots").children].find((b) => b.dataset.id === from)?.focus({preventScroll: true});   // the keyboard goes back to where it was
+  drawNear();
+  $("near").hidden = false;
+  if (id === "music") send({t: "music", op: "queue"});          // what's next, looked up now
 }
-
-const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
-  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
-const BUSY = new Set(["queued", "running", "testing", "deploying", "waiting"]), BAD = new Set(["failed", "rolled_back", "blocked"]);
-
-// Approvals: the same requests as the phone's Inbox, approved or rejected right here on the wall.
-let approvals = [];
-function renderApprovals() {
-  $("apprList").innerHTML = approvals.length ? approvals.map((a) => `<div class="aitem"><b>${esc(a.title)}</b>${a.detail ? `<p>${esc(a.detail)}</p>` : ""}`
-    + `<div class="aacts"><button class="yes" data-a="${a.id}" data-ok="1">Approve</button><button data-a="${a.id}" data-ok="0">Reject</button></div></div>`).join("")
-    : `<div class="none">Nothing waiting.</div>`;
+function drawNear() {
+  const t = things.find((x) => x.id === nearId);
+  if (!t || !last || midDrag($("near"))) return;
+  patch($("near"), panelHtml(t, last, near));
+  showPanelValues($("near"), t, last);
 }
-const sheetOpen = () => !$("apprSheet").hidden;
-function openApprovals() { renderApprovals(); $("apprSheet").hidden = false; }
-function closeApprovals() { $("apprSheet").hidden = true; }
+bindPanel($("near"), {here: () => things.find((x) => x.id === nearId), state: () => last, send, back, open: (what) => sheets.show(what), x: near, preview: (d) => lamp.preview(last, d)});
 
-// Chats: the same as the phone's Chats tab. Start a new chat, or open, rename or delete a past one (asked first).
-// Each keeps its own conversation and all share Sterling's memory. The quick box (just start typing) and
-// "Hey Sterling" stay in the default chat. Private phone chats never come here.
-let chatList = [], shown = 0, editing = null, deleting = null;
-const chatsOpen = () => !$("chatSheet").hidden;
-const log = chatLog($("cLog"), {cls: (role) => `cmsg ${role === "user" ? "me" : "st"}`, links: false, showChips: false, onBusy: (on) => $("cForm").classList.toggle("busy", on)});
-$("cStop").addEventListener("click", () => { link.send({t: "stop", chat: shown}); $("cIn").focus(); });
-sendOnEnter($("cIn"), $("cForm"));
-function renderChats() {
-  $("cHead").textContent = (chatList.find((c) => c.id === shown) || {}).title || "Hey Sterling";
-  $("cList").innerHTML = chatList.map((c) => {
-    const head = `<button class="copen" data-c="open"><b>${esc(c.title)}</b><small>${esc(c.when ? when(c.when) : "No messages yet")}${c.default ? " · voice" : ""}</small></button>`;
-    if (editing === c.id) return `<div class="citem" data-id="${c.id}"><input aria-label="Chat name" value="${esc(c.title)}" maxlength="80">`
-      + `<div class="cacts"><button data-c="cancel">Cancel</button><button class="yes" data-c="save">Save</button></div></div>`;
-    if (deleting === c.id) return `<div class="citem" data-id="${c.id}">${head}<p>Delete this chat? What Sterling learned stays in memory.</p>`
-      + `<div class="cacts"><button data-c="cancel">Cancel</button><button class="yes" data-c="really">Delete</button></div></div>`;
-    return `<div class="citem${c.id === shown ? " cur" : ""}" data-id="${c.id}">${head}`
-      + (c.default ? "" : `<div class="cacts"><button data-c="rename">Rename</button><button data-c="delete">Delete</button></div>`) + "</div>";
-  }).join("");
-  $("cList").querySelector("input")?.focus();
+// ---------- talking ----------
+const DOING = {listening: "Listening", hush: "Thinking", thinking: "Thinking"};
+let drawn = "", rolled = "";
+function drawTalk(t) {
+  const words = t.mode === "thinking" && t.reply ? "" : DOING[t.mode] || "";
+  $("stateT").textContent = t.doing || (last?.deep && words === "Thinking" ? "Thinking deeply" : words);
+  $("state").hidden = !$("stateT").textContent;
+  $("said").textContent = t.said ? `"${t.said}"` : "";
+  const reply = plain(t.reply).trim();
+  if (`${t.writing}${reply}` !== rolled) { rolled = `${t.writing}${reply}`; $("reply").textContent = reply; roll($("reply"), t.writing, readMs(reply)); }
+  const html = t.cards.map(cardHtml).join("");
+  if (html !== drawn) { drawn = html; patch($("cards"), html); }
+  arrange();
 }
-function openChats() { editing = deleting = null; $("chatSheet").hidden = false; link.send({t: "chat", op: "open", id: shown}); renderChats(); $("cIn").focus(); }
-function closeChats() { $("chatSheet").hidden = true; $("cIn").blur(); }
-
-// Work journal: George talks to the Jabra (or types), Sterling writes it down, and "End and save" tidies it into
-// notes with a short title. "Start my work journal" and "end journal" work by voice too; the sheet opens by itself
-// when an entry starts. Past entries newest first, searched by words and/or date; pick one for its notes and transcript.
-let journal = {on: false, lines: []}, jMode = "", jShown = null, jDrawn = "";
-const jOpen = () => !$("jSheet").hidden;
-const JBAR = {
-  off: `<button class="yes" data-j="start">Start an entry</button>`,
-  busy: "",
-  on: `<textarea id="jText" rows="1" aria-label="Journal text" placeholder="Talk to the Jabra, or type here" spellcheck="false"></textarea>`
-    + `<button data-j="discard">Throw away</button><button data-j="add">Add</button><button class="yes" data-j="end">End and save</button>`,
-};
-function renderJournal() {
-  const m = journal.busy ? "busy" : journal.on ? "on" : "off";
-  $("journB").classList.toggle("rec", !!journal.on);
-  $("journB").textContent = journal.on ? "JOURNAL · REC" : "JOURNAL";
-  if (m !== jMode) {
-    if (m === "on" && jMode !== "" && !jOpen()) openJournal();   // just started, e.g. by voice
-    jMode = m; $("jBar").innerHTML = JBAR[m];
-    if (m !== "off") jShown = null;
-  }
-  const key = `${m}|${jShown ? jShown.id : ""}|${(journal.lines || []).length}|${journal.jabra}`;
-  if (key === jDrawn) return;   // nothing new: keep his place in a long entry
-  jDrawn = key;
-  if (m === "busy") { $("jHead").textContent = "Writing up your notes…"; $("jPane").innerHTML = ""; return; }
-  if (m === "on") {
-    $("jHead").textContent = `Recording since ${journal.since}`;
-    $("jPane").innerHTML = `<div class="jhint">${journal.jabra ? "The Jabra is listening: just talk. Say \"end journal\" when you're done." : "Type below, then Add. Press End and save when you're done."}</div>`
-      + journal.lines.map((l) => `<p class="jline">${esc(l)}</p>`).join("");
-    $("jPane").scrollTop = $("jPane").scrollHeight;
-    return;
-  }
-  if (jShown) {
-    $("jHead").textContent = jShown.title;
-    $("jPane").innerHTML = `<div class="jwhen">${esc(jShown.when)}</div><div class="jnotes">${esc(jShown.notes)}</div>`
-      + `<div class="jtrans"><div class="k">Original transcript</div><p>${esc(jShown.transcript)}</p></div>`;
-    $("jPane").scrollTop = 0;
-    return;
-  }
-  $("jHead").textContent = "Journal";
-  $("jPane").innerHTML = `<div class="none">Say "start my work journal", or press Start. Pick a past entry to read it.</div>`;
+/** A line that needs no conversation: what a button did, or why it couldn't. */
+let noteTimer = 0;
+function note(text, ms = NOTE_MS, alert = false) {
+  if (!text) return;
+  clearTimeout(noteTimer);
+  $("note").textContent = text;
+  $("note").classList.toggle("warn", alert);
+  $("note").classList.add("show");
+  noteTimer = setTimeout(() => $("note").classList.remove("show"), Math.max(ms, readMs(text, ms)));
 }
-function listJournal() { link.send({t: "journal", op: "list", q: $("jQ").value.trim(), day: $("jDay").value}); }
-function renderJournalList(m) {
-  $("jList").innerHTML = m.entries.length ? m.entries.map((e) => `<div class="citem${jShown && jShown.id === e.id ? " cur" : ""}"><button class="copen" data-je="${e.id}"><b>${esc(e.title)}</b><small>${esc(e.when)}</small></button></div>`).join("")
-    : `<div class="none">${m.q || m.day ? "No entries match that." : "No entries yet."}</div>`;
-}
-function openJournal() { closeChats(); closeApprovals(); $("jSheet").hidden = false; listJournal(); renderJournal(); }
-function closeJournal() { $("jSheet").hidden = true; document.activeElement?.blur(); }
-
-let capTimer;
-function caption(said, reply, ms, live = false) {
-  clearTimeout(capTimer);
-  ms = ms || readMs(reply);
-  $("said").textContent = said ? `"${said}"` : "";
-  $("reply").textContent = reply || "";
-  roll($("reply"), live, ms);
-  $("said").classList.toggle("show", !!said);
-  $("reply").classList.toggle("show", !!reply);
-  capTimer = setTimeout(() => { $("said").classList.remove("show"); $("reply").classList.remove("show"); }, ms);
-}
-
-if (location.hash === "#debug") window.sterling = {deep: (on) => setDeep(on), phone: (q, a) => phoneCard(q, a), setState: (m, t, r) => setState(m, t, r), caption: (a, b) => caption(a, b), orb: () => orb};
-
-let phoneTimer;
-function phoneCard(q, a) {
-  clearTimeout(phoneTimer);
-  $("pq").textContent = q;
-  $("pa").textContent = a || "…";
-  $("phone").classList.add("show");
-  fitPhone();
-  const writing = !a || a.endsWith(" …"), ms = Math.max(9000, readMs(a || ""));
-  roll($("pa"), writing, ms);
-  if (a) phoneTimer = setTimeout(() => { $("phone").classList.remove("show"); fitPhone(); }, ms);
-}
-// The left column is a fixed height: while the phone card needs the room, reminders and then the calendar step aside.
-function fitPhone() {
-  const col = document.querySelector(".left");
-  col.classList.remove("tight", "tighter");
-  if (!$("phone").classList.contains("show")) return;
-  const full = () => col.scrollHeight > col.clientHeight + 1;
-  if (full()) col.classList.add("tight");
-  if (full()) col.classList.add("tighter");
-}
-
+/** Without the voice service, the browser says it. */
+let aloud = false;
 function speak(text) {
-  const synth = window.speechSynthesis;
-  if (!synth || !synth.getVoices().length) return false;
+  const synth = window.speechSynthesis, done = () => { aloud = false; if (talk.now.mode === "speaking") talk.mode("idle"); };
+  talk.mode("speaking");
+  if (!synth || !synth.getVoices().length) { setTimeout(done, 2500); return; }
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "en-GB";
-  u.volume = (last?.volume?.voice ?? 100) / 100;  // Sterling's voice volume, without the voice service too
-  u.onend = () => mode === "speaking" && setState("idle");
+  u.volume = (last?.volume?.voice ?? 100) / 100;
+  u.onend = done;
+  aloud = true;
   synth.cancel();
   synth.speak(u);
-  return true;
 }
 
-// ---------- calendar and mail panels ----------
-function evWhen(e) {
-  const w = when(e.start);  // "Today 19:00", "Tomorrow", "Tue 15 Dec 09:30"
-  return e.all_day ? `${w} · all day` : w;
-}
-function renderAgenda(on, items) {
-  $("w-cal").hidden = !on;
-  patch($("agenda"), items.length
-    ? items.map((e, i) => `<div class="ev${i ? "" : " first"}"><small>${esc(evWhen(e))}</small><b>${esc(e.summary || "Busy")}</b></div>`).join("")
-    : `<div class="none">Nothing in the next 3 days</div>`);
-}
-function mailWhen(iso) {
-  if (!iso) return "";
-  const t = new Date(iso), today = new Date();
-  return t.toDateString() === today.toDateString()
-    ? t.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})
-    : t.toLocaleDateString("en-GB", {day: "numeric", month: "short"});
-}
-function renderMail(m) {
-  $("w-mail").hidden = m.status === "not set up" && !m.items.length;
-  $("w-mail").classList.toggle("full", m.status !== "needs connecting" && m.items.length > 0);
-  patch($("mail"), m.status === "needs connecting" ? `<div class="warn">Google sign-in has lapsed.<br>Reconnect on this screen: <b>localhost:8000/gmail/connect</b></div>`
-    : m.items.length ? m.items.map((x) => `<div class="ml${x.unread ? " unread" : ""}"><b><span class="who">${esc(x.from)}</span><i>${esc(mailWhen(x.when))}</i></b><span class="subj">${esc(x.subject)}</span></div>`).join("")
-    : `<div class="none">Inbox clear</div>`);
-}
-
-// Weather: what it's like now, then a row per day (Home Assistant's forecast, the same as the weather_forecast tool).
-function renderWeather(now, days) {
-  $("w-wx").hidden = !now && !days.length;
-  $("wxNow").hidden = !now;
-  $("wxNow").textContent = now.charAt(0).toUpperCase() + now.slice(1);  // "Cloudy, 8°C", already tidied by Sterling
-  patch($("fc"), days.map((d) => `<div class="fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`
-    + `<em>${esc(wxRain(d))}</em><i>${esc(wxTemps(d))}</i></div>`).join(""));
-}
-
-// ---------- live data ----------
-// The right column holds one tile per discovered device. Nothing that isn't connected is shown.
-// The Soundbar's tile has the music slider in place of its meter; the tiles wait while it's being dragged.
-let last = null, loadedVersion = null, reloading = false, liveReply = "";
-function renderDevices(s) {
-  const r = s.room, box = $("devs");
-  const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
-  box.className = `devs n${Math.min(r.devices.length, 9)}`;
-  patch(box, r.devices.map((d) => {
-    const music = isMusic(s, d), sub = devSub(d), lvl = music ? null : devLevel(d), sw = devColour(d);
-    const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
-    return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div>`
-      + `<div class="row1"><div class="v">${esc(devText(d))}</div>${music ? SKIP : ""}${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`
-      + `${sub ? `<div class="sub">${esc(sub)}</div>` : ""}${music ? MUSIC_ROW : meter}</button>`;
-  }).join(""));
-}
-
+// ---------- the latest from the core ----------
+const tick = startClock(() => stage.dataset.view === "dash");
 function render(s) {
-  if (loadedVersion && s.version && s.version !== loadedVersion) { if (!reloading) { reloading = true; reloadWhenUp(); } return; }  // Sterling was updated
+  if (loadedVersion && s.version && s.version !== loadedVersion) { if (!reloading) { reloading = true; reloadWhenUp(); } return; }   // Sterling was updated
   loadedVersion = loadedVersion || s.version;
+  const before = JSON.stringify(things.map((t) => [t.id, t.name]));
   last = s;
-  const r = s.room;
-  orb.setNodes(s.nodes);
-  renderDevices(s);
-  renderVolume($("devs"), s);  // the music slider, in the Soundbar's tile
-  $("w-vol").hidden = !renderVolume($("w-vol"), s);  // Sterling's voice
-  renderAgenda(s.calendar_on ?? r.calendar, s.agenda || []);
-  renderMail(s.mail || {status: "not set up", items: []});
-  $("w-rem").hidden = !s.reminders.length;  // no empty panel
-  patch($("rems"), s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join(""));
-  // Upgrades: only while one is going, or finished in the last 12 hours; at most two.
-  const recent = Date.now() / 1000 - 12 * 3600;
-  const ups = (s.upgrades || []).filter((u) => BUSY.has(u.status) || (u.updated || 0) > recent).slice(0, 2);
-  $("w-up").hidden = !ups.length;
-  patch($("ups"), ups.map((u) => {
-    const cls = BUSY.has(u.status) ? "busy" : BAD.has(u.status) ? "bad" : u.status === "done" ? "done" : "";
-    return `<div class="up ${cls}"><b>${esc(u.title)}</b><small><i>${esc(UP_STATUS[u.status] || u.status)}</i>${u.when ? ` · ${esc(u.when)}` : ""}</small></div>`;
-  }).join(""));
-  approvals = s.approvals;
-  renderApprovals();
+  things = thingsOf(s);
+  scene.things(things.map((t) => t.id));
+  follow(scene, s);
+  light();
+  views.setThings(things.map((t) => t.id));
+  if (JSON.stringify(things.map((t) => [t.id, t.name])) !== before) { spots.show(things, views.now.place); sayWhere(); }
+  renderDash(s);
+  drawNear();
+  calm();
+  sheets.state(s);
   $("appr").hidden = !s.approvals.length;
   $("apprN").textContent = s.approvals.length;
-  setDeep(!!s.deep);
-  fitPhone();
-  const jabra = s.jabra || {};
-  $("mic").hidden = !jabra.on;
-  $("mic").classList.toggle("muted", !!jabra.muted);
-  $("mic").textContent = jabra.muted ? "JABRA MUTED" : "JABRA MIC ON";
-  stage.classList.toggle("night", !!s.night);
-  stage.classList.toggle("away", !!s.screen_away);  // dark while George is out
-  renderWeather(r.weather || "", s.forecast || []);
-  $("where").textContent = (s.area || "Home").toUpperCase();
-  const badge = s.demo ? "Demo mode" : !r.online ? "Home Assistant offline" : "";
+  $("chatsB").hidden = $("journB").hidden = !!s.private;       // they're about him, so not while someone's here
+  $("deep").setAttribute("aria-pressed", String(!!s.deep));
+  const mic = s.jabra || {}, hears = mic.on && !mic.muted;
+  $("mic").hidden = !mic.on;
+  $("mic").classList.toggle("muted", !!mic.muted);
+  $("mic").textContent = mic.muted ? "Microphone off" : "Microphone on";
+  patch($("talkB"), hears ? `${ICON.mic}Talk` : "Type");
+  $("priv").hidden = !s.private;
+  const badge = s.demo ? "Demo mode" : !s.room.online ? "Home Assistant offline" : "";
   $("badge").hidden = !badge;
   $("badge").textContent = badge;
-  $("ver").textContent = s.version || "";
-  journal = s.journal || journal;
-  renderJournal();
+  if (s.private) hidePhone();
+  stage.classList.toggle("night", !!s.night);
+  stage.classList.toggle("away", !!s.screen_away);             // dark while George is out
 }
-
-const link = connect("wall", {
-  onStatus: (st) => {
-    $("conn").hidden = st === "online";
-    $("link").classList.toggle("off", st !== "online");
-    $("link").textContent = st === "online" ? "LINK" : "OFFLINE";
-  },
-});
+function light() { if (last && talk.now.mode !== "hush") lamp.now(last); }   // hush: his words are being worked out, so nothing else for a moment
+function calm() { patch($("lines"), linesHtml(last ? nowLines(last) : [])); }
+setInterval(calm, 30000);                                      // "in 2 hours" comes true without anything being said
 
 link.on("state", render)
   .on("reload", () => location.reload())
-  .on("mode", (m) => setState(m.mode))
-  .on("route", (m) => orb.lightRoute(m.labels))
-  .on("convo", (m) => phoneCard(m.q, plain(m.a)))
-  .on("delta", (m) => {  // the answer to the wall's own (or a spoken) question, as it's written
-    if ((m.chat || 0) === shown) log.delta(m.text);
-    if (m.typed) return;   // a typed chat is read in its window
-    liveReply += m.text;
-    caption($("said").textContent.replace(/^"|"$/g, ""), liveReply.trimStart(), 30000, true);
+  .on("mode", (m) => {
+    if (m.mode === "idle" && aloud && !m.voice) return;        // the browser is still saying it
+    const was = talk.now.mode;
+    talk.mode(m.mode, !!m.voice);
+    if (was === "hush") light();
   })
-  .on("step", (m) => { if ((m.chat || 0) === shown) log.step(m.text); })
-  .on("split", (m) => { if ((m.chat || 0) === shown) log.split(); })
-  .on("busy", (m) => { if ((m.chat || 0) === shown) log.busy(m.on, m.steps || [], m.text || ""); })
-  .on("chats", (m) => {
-    chatList = m.chats || [];
-    if (!chatList.some((c) => c.id === shown)) { shown = 0; if (chatsOpen()) link.send({t: "chat", op: "open", id: 0}); }   // deleted
-    renderChats();
+  .on("hush", () => talk.hush())
+  .on("heard", (m) => talk.heard(m.v))
+  .on("level", (m) => talk.level(m.ms, m.v))
+  .on("deaf", openAsk)                                         // no microphone: he can type instead
+  .on("view", (m) => { sheets.close(); talk.left(); views.go(m.to, "asked"); })
+  .on("shown", (m) => {
+    if (m.typed) return;
+    if (m.card?.kind === "queue") { near.queue = {id: last?.volume?.music, ...m.card}; drawNear(); }
+    talk.shown(m.labels, m.card);
   })
-  .on("history", (m) => {  // the chat just opened
-    shown = m.chat || 0;
-    log.clear(m.messages.length ? "" : `<div class="none" data-empty>${shown ? "New chat. Sterling still knows you." : "Nothing yet"}</div>`);
-    m.messages.forEach((x) => log.add(x.role, x.text));
-    log.end();
-    renderChats();
-  })
-  .on("proactive", (m) => {  // something Sterling says unprompted: a briefing or a heads-up
+  .on("queue", (m) => { near.queue = m; drawNear(); })
+  .on("convo", (m) => phoneCard(m.q, m.a))
+  .on("delta", (m) => { if (sheets.mine(m)) sheets.log.delta(m.text); if (!m.typed) talk.delta(m.text); })
+  .on("step", (m) => { if (sheets.mine(m)) sheets.log.step(m.text); if (views.now.talking) talk.doing(m.text); })
+  .on("split", (m) => { if (sheets.mine(m)) sheets.log.split(); if (views.now.talking) talk.split(); })
+  .on("busy", (m) => { if (sheets.mine(m)) sheets.log.busy(m.on, m.steps || [], m.text || ""); })
+  .on("chats", (m) => sheets.chats(m))
+  .on("history", (m) => sheets.history(m))
+  .on("proactive", (m) => {                                    // something Sterling says unprompted: a briefing or a heads-up
     wakeForNews();
-    orb.lightRoute(m.route || ["Claude"]);
-    caption("", m.text, readMs(m.text, 20000));
-    if (m.speak) { setState("speaking"); if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500); }
+    talk.unasked(m.text);
+    if (m.speak) speak(m.text);
   })
-  .on("msg", (m) => {  // only arrives when the wall itself asked
-    if ((m.chat || 0) === shown) log.msg(m);   // into the open chat as well (Hey Sterling gets the spoken ones)
-    if (m.typed) { if (m.role === "sterling" && !chatsOpen()) caption("", plain(m.text)); return; }   // he closed the window while it answered
-    if (m.role === "user") { liveReply = ""; caption(m.text, ""); return; }
-    liveReply = "";
-    caption($("said").textContent.replace(/^"|"$/g, ""), m.text);
-    if (m.speak) {
-      setState("speaking");
-      if (!speak(m.text)) setTimeout(() => mode === "speaking" && setState("idle"), 2500);
-    }
+  .on("msg", (m) => {                                          // only for what was asked here
+    if (!("chat" in m)) return note(m.text);                   // a button that couldn't do it
+    if (sheets.mine(m) && !m.unseen) sheets.log.msg(m);        // into the open chat as well (Hey Sterling gets the spoken ones)
+    if (m.typed) { if (m.role === "sterling" && sheets.open !== "chats" && m.text) talk.unasked(m.text); return; }   // he closed the window while it answered
+    if (m.aside) { if (m.role === "sterling") note(m.text); return; }      // a command typed while it's busy answering: the answer carries on
+    if (m.role === "user") return m.added && views.now.talking ? talk.added(m.text) : talk.asked(m.unseen ? "" : m.text);
+    talk.answer(m.unseen ? "" : m.tail || m.text);
+    if (m.speak && m.text) speak(m.text);
   })
-  .on("alert", (m) => {
-    alertOn = true;
-    orb.alert(m.label);
-    if (m.device) document.querySelector(`#devs [data-id="${CSS.escape(m.device)}"]`)?.classList.add("red");
-    setState(mode, `Alert: ${m.text}`, true);
-    caption("", m.text);
-  })
-  .on("journal_list", renderJournalList)
-  .on("journal_entry", (m) => { jShown = m.entry; renderJournal(); listJournal(); })
-  .on("journal_saved", (m) => { if (jOpen()) link.send({t: "journal", op: "open", id: m.id}); })   // show the notes it just wrote
-  .on("toast", (m) => { if (jOpen()) caption("", m.text, 5000); })
-  .on("upgrade", (m) => { orb.lightRoute(["Claude Code"]); caption("", m.text); })
-  .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); })
-  .on("music", (m) => { wakeForNews(); caption("", m.text, MUSIC_CAPTION_MS); });  // only sent when the action worked
+  .on("alert", (m) => { wakeForNews(); if (stage.dataset.view !== "calm") note(m.text, ALERT_MS, true); })   // Calm has its own line for it
+  .on("reminder", (m) => { wakeForNews(); if (m.ring) { sheets.close(); views.go(CALM, "asked"); } else talk.unasked(`Reminder: ${m.text}`); })
+  .on("journal_list", (m) => sheets.entries(m))
+  .on("journal_entry", (m) => sheets.entry(m))
+  .on("journal_saved", (m) => sheets.saved(m))
+  .on("toast", (m) => note(m.text))
+  .on("upgrade", (m) => note(m.text))
+  .on("music", (m) => { wakeForNews(); if (!views.now.talking) note(m.text); });   // only sent when the action worked
 
-// ---------- input ----------
-// Tiles: the same as a tap on the phone.
-$("devs").addEventListener("click", (e) => {
-  const t = e.target.closest(".tile");
-  if (t && e.target.closest(".skip")) return skipOnce(() => link.send({t: "skip"}));  // the Soundbar's skip button, not a tap on its tile
-  if (e.target.closest(".vrow")) return;  // the music slider and its volume buttons (bindVolume)
-  const d = t && last?.room.devices.find((x) => x.id === t.dataset.id);
-  if (d) link.send({t: "device", ...tapAction(d)});
+// ---------- buttons ----------
+bindDash({state: () => last, send, close: (id) => goTo(things.find((t) => t.device?.id === id)?.id)});
+$("lines").addEventListener("click", (e) => {
+  const a = e.target.closest("[data-alarm]"), o = e.target.closest("[data-open]");
+  if (a) send({t: "alarm", op: a.dataset.alarm});
+  else if (o) ["approvals", "journal"].includes(o.dataset.open) ? sheets.show(o.dataset.open) : goTo(o.dataset.open);
 });
-$("deep").addEventListener("click", () => link.send({t: "deep", on: !deep}));
-$("mic").addEventListener("click", () => link.send({t: "jabra", muted: !last?.jabra?.muted}));  // the Jabra's mic, on or muted
-bindVolume($("devs"), (m) => link.send(m));   // music, in the Soundbar's tile
-bindVolume($("w-vol"), (m) => link.send(m));  // Sterling's own voice
-$("chatsB").addEventListener("click", openChats);
-$("cClose").addEventListener("click", closeChats);
-$("cNew").addEventListener("click", () => link.send({t: "chat", op: "new"}));
-$("cForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const text = $("cIn").value.trim();
-  if (text) link.send({t: "say", text, chat: shown, typed: true});
-  $("cIn").value = "";
+$("talkB").addEventListener("click", listen);
+$("orb").addEventListener("click", listen);
+$("dashB").addEventListener("click", () => goTo(DASH));
+$("calmB").addEventListener("click", () => goTo(CALM));
+$("deep").addEventListener("click", () => send({t: "deep", on: !last?.deep}));
+$("mic").addEventListener("click", () => send({t: "jabra", muted: !last?.jabra?.muted}));   // the Jabra's mic, on or muted
+$("chatsB").addEventListener("click", () => sheets.show("chats"));
+$("journB").addEventListener("click", () => sheets.show("journal"));
+$("appr").addEventListener("click", () => sheets.show("approvals"));
+$("scene").addEventListener("click", () => {                   // the room itself: one tap shows everything, another goes back
+  closeAsk();
+  if (views.now.view === "calm") goTo(DASH); else back();
 });
-$("cList").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-c]"), it = b && b.closest(".citem");
-  if (!it) return;
-  const id = Number(it.dataset.id), act = b.dataset.c;
-  if (act === "open") { link.send({t: "chat", op: "open", id}); $("cIn").focus(); }
-  else if (act === "rename") { editing = id; deleting = null; renderChats(); }
-  else if (act === "delete") { deleting = id; editing = null; renderChats(); }   // asks first
-  else if (act === "really") { link.send({t: "chat", op: "delete", id}); deleting = null; }
-  else if (act === "save") {
-    const title = it.querySelector("input").value.trim();
-    if (title) link.send({t: "chat", op: "rename", id, title});
-    editing = null; renderChats();
-  } else if (act === "cancel") { editing = deleting = null; renderChats(); }
-});
-$("cList").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) e.target.closest(".citem").querySelector('[data-c="save"]').click(); });
-$("journB").addEventListener("click", openJournal);
-$("jClose").addEventListener("click", closeJournal);
-$("jFind").addEventListener("submit", (e) => { e.preventDefault(); listJournal(); });
-$("jDay").addEventListener("change", listJournal);
-$("jList").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-je]");
-  if (b) link.send({t: "journal", op: "open", id: Number(b.dataset.je)});
-});
-$("jBar").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-j]");
-  if (!b) return;
-  const act = b.dataset.j, text = $("jText")?.value.trim();
-  if (act === "discard" && !b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Sure? Throw away"; return; }   // asks first
-  if ((act === "add" || act === "end") && text) { link.send({t: "journal", op: "add", text}); $("jText").value = ""; }
-  if (act !== "add") link.send({t: "journal", op: act});
-});
-$("appr").addEventListener("click", openApprovals);
-$("apprClose").addEventListener("click", closeApprovals);
-$("apprSheet").addEventListener("click", (e) => {
-  if (e.target === $("apprSheet")) return closeApprovals();
-  const b = e.target.closest("button[data-a]");
-  if (!b) return;
-  b.closest(".aacts").querySelectorAll("button").forEach((x) => { x.disabled = true; });
-  link.send({t: "approve", id: Number(b.dataset.a), ok: b.dataset.ok === "1"});
-  if (approvals.length <= 1) setTimeout(closeApprovals, 400);  // that was the last one
-});
+$("dashB").innerHTML = `${ICON.grid}Dashboard`;
+/** The talk button: the same as saying its name. With no microphone, the core says so and the typing box opens. */
+function listen() { if (last?.jabra?.on && !last.jabra.muted) send({t: "listen"}); else openAsk(); }
 
-// Pointer: hidden until the mouse moves, hidden again after a few idle seconds.
-let pointerTimer;
-function showPointer() {
+// ---------- pointer, night and idle ----------
+let pointerTimer = 0;
+function showPointer() {                                       // hidden until the mouse moves, and again after a few idle seconds
   document.body.classList.add("pointer");
   clearTimeout(pointerTimer);
   pointerTimer = setTimeout(() => document.body.classList.remove("pointer"), POINTER_IDLE_MS);
 }
-
-// George is here: tell Sterling (at most once a minute), so it can give the morning briefing.
 let lastActive = 0;
-function active() {
+function active() {                                            // George is here: tell Sterling (at most once a minute), so it can give the morning briefing
   if (Date.now() - lastActive < 60000) return;
   lastActive = Date.now();
-  link.send({t: "active"});
+  send({t: "active"});
 }
-
-// Night, or while George is out: any input brightens the screen for a minute, then it dims again.
-let wakeTimer;
-function wake() {
+let wakeTimer = 0, wokeAt = 0;
+const dark = () => !stage.classList.contains("awake") && (stage.classList.contains("night") || stage.classList.contains("away"));
+function wake() {                                              // night, or while George is out: any input brightens it for a minute
+  if (dark()) wokeAt = Date.now();
   stage.classList.add("awake");
   clearTimeout(wakeTimer);
   wakeTimer = setTimeout(() => stage.classList.remove("awake"), WAKE_MS);
 }
-// A message of Sterling's brightens it too, but not for an empty room.
-function wakeForNews() { if (!last?.screen_away) wake(); }
+function wakeForNews() { if (!last?.screen_away) wake(); }     // a message of Sterling's brightens it too, but not for an empty room
+let idleTimer = 0;
+function stir() { clearTimeout(idleTimer); idleTimer = setTimeout(rest, LOOK.calmAfter * 1000); }
+function rest() {                                              // nobody's been near it for a while: back to Calm
+  if (sheets.recording || sheets.writing || views.now.talking || $("cIn").value || !ask.hidden) return stir();
+  sheets.close();
+  if (views.now.place !== CALM) views.go(CALM, "idle");
+}
 
-// Typing: any printable key opens the box. Enter asks Sterling as the wall. Esc or idle closes it.
+// ---------- typing: any letter opens the box. Enter asks Sterling as the wall. Esc or idle closes it. ----------
 const ask = $("ask"), askIn = $("askIn");
-let askTimer;
+let askTimer = 0;
 function askIdle() { clearTimeout(askTimer); askTimer = setTimeout(closeAsk, ASK_IDLE_MS); }
-function openAsk() { ask.hidden = false; askIn.focus(); askIdle(); }
+function openAsk() { sheets.close(); ask.hidden = false; askIn.focus(); askIdle(); }
 function closeAsk() { ask.hidden = true; askIn.value = ""; askIn.blur(); clearTimeout(askTimer); }
 ask.addEventListener("submit", (e) => {
   e.preventDefault();
   const text = askIn.value.trim();
-  if (text) link.send({t: "say", text});
+  if (text) send({t: "say", text});
   closeAsk();
 });
 askIn.addEventListener("input", askIdle);
 
 addEventListener("keydown", (e) => {
-  wake(); active();
-  if (sheetOpen()) { if (e.key === "Escape") closeApprovals(); return; }
-  if (jOpen()) {   // typing goes to the journal, not the quick box
-    if (e.key === "Escape") closeJournal();
-    else if (e.key === "Enter" && !e.shiftKey && e.target.id === "jText") { e.preventDefault(); $("jBar").querySelector('[data-j="add"]').click(); }
-    return;
-  }
-  if (chatsOpen()) {   // typing goes to the open chat, not the quick box
-    if (e.key === "Escape") { if (editing !== null || deleting !== null) { editing = deleting = null; renderChats(); } else closeChats(); return; }
-    if (!e.target.matches?.("input,textarea") && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) $("cIn").focus();
-    return;
-  }
-  if (e.key === "Escape") { closeAsk(); return; }
-  if (!ask.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key.length === 1 && e.key !== " ") {
-    e.preventDefault();
-    openAsk();
-    askIn.value = e.key;
-  }
+  const was = dark();
+  wake(); active(); stir();
+  if (was && ["Enter", " ", "Escape", "ArrowUp", "ArrowDown"].includes(e.key)) { e.preventDefault(); return; }   // that only woke it
+  if (sheets.key(e)) return;
+  if (e.key === "Escape") { if (!ask.hidden) closeAsk(); else back(); return; }
+  if (!ask.hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.matches?.("input,textarea")) return;
+  if (e.key === "ArrowUp") { e.preventDefault(); goTo(DASH); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); back(); }
+  else if (e.key.length === 1 && e.key !== " ") { e.preventDefault(); openAsk(); askIn.value = e.key; }
 });
-addEventListener("mousemove", () => { showPointer(); wake(); active(); });
-// pointerdown, not mousedown: the sliders cancel the mouse events, which left a press on one at night unwoken
-addEventListener("pointerdown", () => { showPointer(); wake(); active(); });
-addEventListener("wheel", wake, {passive: true});
-addEventListener("touchstart", wake, {passive: true});
+// The tap that wakes a dark screen does nothing else. (pointerdown, not mousedown: the sliders cancel the mouse events.)
+let woke = false;
+addEventListener("pointerdown", (e) => {
+  woke = dark() || Date.now() - wokeAt < WAKE_GRACE_MS;
+  showPointer(); wake(); active(); stir();
+  if (woke) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+addEventListener("click", (e) => { if (woke && e.detail) { woke = false; e.preventDefault(); e.stopPropagation(); } }, true);   // detail 0: a key pressed it
+addEventListener("mousemove", () => { showPointer(); wake(); active(); stir(); });
+addEventListener("wheel", () => { wake(); stir(); }, {passive: true});
+
+addEventListener("resize", fit);
+fit();
 
 // Keep the screen awake where the browser allows it.
 async function wakeLock() { try { await navigator.wakeLock?.request("screen"); } catch { /* not allowed */ } }
 wakeLock();
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && wakeLock());
+
+if (location.hash === "#debug") window.sterling = {views, talk, scene, sheets, note, phoneCard, render, get last() { return last; }};

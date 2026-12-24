@@ -71,6 +71,7 @@ class Result:
     ok: bool = True  # False when nothing was done
     kind: str = "chat"  # how the reply is logged: chat, fast, error (see memory.py)
     actions: list = field(default_factory=list)  # what tools actually did: [{"r": result text, "ok": bool}]
+    card: dict | None = None  # the same facts for a screen to show beside the answer: {"kind", "items"...}, see hub.shown
 
 
 def fmt_time(ts: float) -> str:
@@ -319,6 +320,8 @@ class Actions:
         self.browser = Browser(self.host, getattr(settings, "browser_cdp", ""))
         self.screen = None            # async (night=, reload=) -> None: the hub's side of screen_control
         self.to_voice = None
+        self.places = lambda: {}      # what the screen he's asking from can show, and
+        self.go = None                # async (which) -> Result: move it there; both set by the hub
         self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
         self.gmail = None                  # George's Google account: Gmail and Calendar (gmail.Gmail), set by the hub
         self.on_calendar = lambda: None    # the hub refreshes the wall's calendar panel after an edit
@@ -919,7 +922,7 @@ class Actions:
             return err
         cur, nxt = (q or {}).get("current_item") or {}, (q or {}).get("next_item") or {}
         if not cur:
-            return Result(f"Nothing is queued on {d.name}.", [HA, d.name])
+            return Result(f"Nothing is queued on {d.name}.", [HA, d.name], card={"kind": "queue", "now": "", "next": ""})
         pos, dur = q.get("elapsed_time"), cur.get("duration")
         # Music Assistant's elapsed time can lag behind a track change; only trust it when it fits the track.
         at = f" ({_mmss(pos)} of {_mmss(dur)})" if isinstance(pos, (int, float)) and dur and 0 <= pos <= dur else ""
@@ -927,7 +930,7 @@ class Actions:
         if nxt:
             parts.append(f"Next: {_item(nxt.get('media_item') or nxt)}.")
         parts.append(f"{q.get('items', 0)} in the queue; shuffle {'on' if q.get('shuffle_enabled') else 'off'}, repeat {q.get('repeat_mode', 'off')}.")
-        return Result(" ".join(parts), [HA, d.name])
+        return Result(" ".join(parts), [HA, d.name], card={"kind": "queue", "now": _item(cur.get("media_item") or cur), "next": _item(nxt.get("media_item") or nxt) if nxt else ""})
 
     async def like_song(self, target: str | None = None) -> Result:
         """Save the song that's playing to George's favourites (Music Assistant's "favorite current song")."""
@@ -1218,7 +1221,22 @@ class Actions:
         if not alarms:
             return Result("No alarms set.", ["Alarm"])
         return Result("\n".join(f"{i}. {self._alarm_when(a)}{' (snoozed)' if a.get('snooze') else ''}, "
-                                f"playing {a.get('music') or self.alarm_music()}" for i, a in enumerate(alarms, 1)), ["Alarm"])
+                                f"playing {a.get('music') or self.alarm_music()}" for i, a in enumerate(alarms, 1)), ["Alarm"],
+                      card={"kind": "alarms", "items": [{"title": self._alarm_when(a), "when": ""} for a in alarms]})
+
+    def alarm_list(self, now: dt.datetime | None = None) -> list[dict]:
+        """The alarms for a screen, soonest first: when each next goes off, and which days."""
+        now = now or dt.datetime.now().astimezone()
+        return [{"id": a["id"], "next": t.isoformat(), "time": f"{t:%H:%M}", "days": self._days_words(a["days"]) if "days" in a else "",
+                 "snooze": bool(a.get("snooze"))} for t, a in sorted(((self._next_ring(a, now), a) for a in self.alarms()), key=lambda x: x[0])]
+
+    def drop_alarm(self, aid: int) -> Result:
+        """The button beside an alarm: cancel exactly that one."""
+        a = next((x for x in self.alarms() if x["id"] == aid), None)
+        if a is None:
+            return fail("That alarm isn't there any more.")
+        self._save_alarms([x for x in self.alarms() if x["id"] != aid])
+        return Result(f"Cancelled the alarm for {self._alarm_when(a)}.", ["Alarm"], changed=True)
 
     def cancel_alarm(self, which: str, now: dt.datetime | None = None) -> Result:
         """Cancel one alarm by its number in list_alarms or its time (HH:MM), or "all"."""
@@ -1336,7 +1354,9 @@ class Actions:
         if not rems:
             return Result(f"None to list here.{left}" if left else "No reminders saved.", ["Reminders"])
         return Result("\n".join(f"{i}. {r['text']} ({fmt_due(r['due']) if r['due'] else 'no time set'})"
-                                for i, r in enumerate(rems, 1)) + left, ["Reminders"])
+                                for i, r in enumerate(rems, 1)) + left, ["Reminders"],
+                      card={"kind": "reminders", "items": [{"title": r["text"], "when": fmt_due(r["due"]) if r["due"] else "",
+                                                            "quiet": bool(r.get("quiet")), "private": bool(r.get("private"))} for r in rems]})
 
     async def iphone_reminders(self, quiet: bool = False) -> Result:
         """His iPhone's reminders, as its Home Assistant app last synced them. Read-only."""
@@ -1353,7 +1373,8 @@ class Actions:
                            "summary", "description", quiet=quiet)
         return Result("Open on his iPhone, as last synced (a date may only be in the words, and \"tomorrow\" was true when he wrote it):\n"
                       + "\n".join(f"- {i['summary']}" + (f" (due {i['due']})" if i.get("due") else "")
-                                  + (f": {i['description'][:200]}" if i.get("description") else "") for i in items[:100]), route)
+                                  + (f": {i['description'][:200]}" if i.get("description") else "") for i in items[:100]), route,
+                      card={"kind": "reminders", "items": [{"title": i["summary"], "when": "", "day": i.get("due") or "", "quiet": bool(i.get("quiet"))} for i in items]})
 
     def cancel_reminder(self, which: str) -> Result:
         """Cancel one reminder by its number in list_reminders or by its text."""
@@ -1400,7 +1421,15 @@ class Actions:
         left = self._left(events, shown)
         if not shown:
             return Result(f"Nothing{' to list here' if left else ''} in the calendar from {begin:%a %d %b} for {days} day{'s' if days > 1 else ''}.{left}", CAL)
-        return Result("\n".join(fmt_cal(e) for e in shown) + left, CAL)
+        return Result("\n".join(fmt_cal(e) for e in shown) + left, CAL, card=self._cal_card(shown))
+
+    def _cal_card(self, evs: list[dict]) -> dict:
+        """Exactly the events this answer was given, for the screen, marked with what the room may see of each."""
+        def item(e: dict) -> dict:
+            seen = self.mem.events_for([e], **audience.ALOUD)
+            return {"title": e["summary"], "day": e["start"], "all_day": bool(e.get("all_day")), "where": e.get("location") or "",
+                    "private": not seen, "quiet": bool(seen and seen[0].get("kept"))}
+        return {"kind": "calendar", "items": [item(e) for e in evs]}
 
     def _events(self, evs: list[dict], quiet: bool = False) -> list[dict]:
         return self.mem.events_for(evs, **(self.asked if quiet else self.offered))
@@ -1429,7 +1458,7 @@ class Actions:
         lines = [f"Now: {self.room.weather}."] + [
             f"{d['date']}: {d['condition']}, high {d['high']}, low {d['low']}" + (f", rain {d['rain_mm']} mm" if d.get("rain_mm") else "")
             for d in days]
-        return Result("\n".join(lines), ["Weather"])
+        return Result("\n".join(lines), ["Weather"], card={"kind": "weather", "now": self.room.weather, "days": days})
 
     def request_change(self, title: str, details: str) -> Result:
         """One upgrade = one approval. Nothing runs until George taps Approve on that item."""
@@ -1607,7 +1636,7 @@ class Actions:
             return Result("No events found." + left, [HA])
         lines = [f"- [{e.get('uid', '')}{'::' + e['recurrence_id'] if e.get('recurrence_id') else ''}] {fmt_cal(e)}"
                  + (" (repeating)" if e.get("recurrence_id") else "") for e in evs]
-        return Result("His calendar (event ids in brackets, for deleting):\n" + "\n".join(lines) + left, [HA])
+        return Result("His calendar (event ids in brackets, for deleting):\n" + "\n".join(lines) + left, [HA], card=self._cal_card(evs))
 
     async def _calendar(self, name: str | None) -> dict:
         """One of his Google calendars by name (or id): {"id", "name", "writable"}. His main one when no name."""
@@ -1700,7 +1729,7 @@ class Actions:
                 return Result("No events found." + note, ["Google Calendar"])
             lines = [f"- [{e['id']}] {fmt_cal(e)}" + (f" @ {e['location']}" if e['location'] else "") + (" (repeating)" if e['repeating'] else "")
                      + (f" in \"{e['calendar_name']}\"" if e['calendar_name'] else "") for e in evs]
-            return Result("His calendar (event ids in brackets, for changes):\n" + "\n".join(lines) + note, ["Google Calendar"])
+            return Result("His calendar (event ids in brackets, for changes):\n" + "\n".join(lines) + note, ["Google Calendar"], card=self._cal_card(evs))
         return await self._gmail(work, show)
 
     async def cal_add(self, title: str, start: str, end: str | None = None, all_day: bool = False,
