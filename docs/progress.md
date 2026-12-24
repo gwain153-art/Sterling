@@ -32,7 +32,7 @@ One row per work order. States: not started, building, waiting for approval, liv
 | 26 | Guitar rig | not started | | |
 | 27 | Prove it | not started | | |
 | 28 | A proper https address (only if something needs it) | not started | | |
-| 29 | The new look | in progress on branch `new-look`, not live | | Speed test on the real screen: 60 frames a second gliding, none drawn at rest. Words from speech: 1.55 s with the page closed or at rest, 2.4 s while the whole view was redrawn for talking, so now only Sterling is drawn then and nothing at all while words are worked out. The wall and phone pages are still to be rewritten. |
+| 29 | The new look | waiting for approval | branch `new-look` | On the real wall at 1920x1080: 60 frames a second gliding and talking, none drawn at rest or on the dashboard. Speech into words: 1.89 s with the old look showing, 1.40 s with this one (1.39 s with no page at all). Making a sentence of Sterling's voice: 1.64 s before, 1.31 s now while it moves (1.08 s when it doesn't). The page at rest: 36% of a core before, under 1% now. Core tests 536 to 600, all passing. Every prompt is about 250 tokens longer |
 
 ## Notes for the next session
 
@@ -67,3 +67,22 @@ One row per work order. States: not started, building, waiting for approval, liv
 - Deployed with `deploy/update.sh` in 20 s, with Sterling out for 16 s of it. The voice service reads the same `.env`, so a changed setting restarts it too. The other containers weren't touched.
 - Checked live: the one-off marking did what it did on a copy; the wall lists senders without subjects; three questions typed silently on the wall gave the right answers (nothing quiet when it wasn't asked for, and the right note when it was); five minutes of logs.
 - Not checked yet: the reminder test with his phone, and a spoken question. Both need him in the room.
+
+### 29 The new look
+
+- **Where to change things.** Every colour, size, camera angle, light and glide time is in `web/shared/look.js`. The four views are one small state machine in `web/shared/views.js`; taps, keys, spoken commands and the brain's `show` tool all go through it. A conversation on the screen is `talk.js`, and what each thing offers up close is `things.js`.
+- **The room** is built by `room/` (guide in `room/README.md`) from `data/room/room.json`, which stays on the box. `./deploy/room.sh look` makes a quick picture and `./deploy/room.sh` builds it. Moving something only needs its `pos` changed: the screens follow within a minute.
+- **Anything drawn while he's talking makes him wait.** Turning speech into words takes every core. The first version redrew the whole view while Sterling moved, and words took half as long again (2.4 s against 1.55 s). Three rules came out of that: nothing is drawn unless something changed; when only Sterling moves, only the square round it is drawn, over a still picture of the room; and from the moment he stops speaking until his words are known (`hush`, from the voice service) nothing is drawn at all. Test any new effect with speech running, not only for frame rate.
+- **Choices made where the order left it open:**
+  - The light is worked out beforehand in Blender as two textures, as the order suggested. Live shadows were tried with the same shapes: 29 to 33 frames a second against 57 in the same hidden browser, with no bounced light, so anything facing away from the lamp went flat.
+  - It needs WebGL 2. A screen without it gets no picture, and everything else works.
+  - Private mode is one switch, on his phone. While it's on, the wall has the clock, the room, its controls and nothing about him; what Sterling says unasked goes to his phone only; asked out loud, it still answers out loud. `private_wall()` and `ROOM_ONLY` in `audience.py` decide, and `test_private.py` sweeps for leaks. The phone's own "show chats on the wall" button is separate and still there.
+  - In the room, something he keeps quiet has its place on a card without its words, even when he asked for it aloud: saying it once isn't the same as leaving it up.
+  - The bedtime lights switch can only be changed on the phone, as before. The wall says whether it's on.
+  - A command typed while an answer is still coming doesn't replace the answer (`aside` on both its messages).
+  - Things that are also there in the room only move the screen for words about looking: "show me the bed" does, "go to bed" goes to Claude.
+  - Cover pictures come through the core, which never passes on Home Assistant's address for them (it has a key in it). Ones kept elsewhere are only fetched over https, with no redirects, so a radio station's logo can't point Sterling at something on the home network.
+- **For orders 07, 11 and 14:** a new device shows on the dashboard by itself, and an entry under `things` in `room.json` gives it a place in the room. For a new kind of card beside an answer, put the facts in `Result.card` and its layout in `web/shared/cards.js`; `card_for()` in `audience.py` takes out what the room may not see.
+- **The old look** is in `web/classic/`, whole, and `LOOK=classic` in `.env` serves it. `run.sh` and `run_chat.sh` test both. When he's happy: delete `web/classic/`, `LOOK`, the "classic" half of `LOOKS_LIKE` in `brain.py`, and the few lines in those tests that open the dashboard first.
+- **The repo guard** (`test_look.py`) fails if a 3D model, a room file, or a `room.json` with sizes in it is ever committed. The test image includes `room/`, `docs/` and `.gitignore` so it can look at them.
+- **Not tested here:** a real iPhone (its keyboard, dictation, and dropping the 3D in the background are only imitated), and a night of running. Both are for after it's live.
