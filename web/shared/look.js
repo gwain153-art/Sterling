@@ -10,14 +10,14 @@ export const LOOK = {
 
   light: {
     exposure: 1.0,                    // the whole room, brighter or darker
-    lamp: 3.1,                        // how strong the lamp is at full brightness
+    lamp: 2.4,                        // how strong the lamp is at full brightness
     lampCurve: 0.62,                  // below 1, a dimmed lamp still shows the room, as it would once your eyes adjust
     screen: 0.16,                     // the glow of the wall screen
     night: {colour: [0.30, 0.44, 0.86], level: 0.05},     // through the window after dark
-    day: {colour: [0.80, 0.90, 1.0], level: 1.15},        // and at midday
-    dim: {talk: 0.26, dash: 0.0, zoom: 0.92, glance: 0.62},   // the room behind the other views; glance: turning to a thing he asked about
+    day: {colour: [0.80, 0.90, 1.0], level: 2.6},        // and at midday
+    dim: {talk: 0.13, dash: 0.0, zoom: 0.74, glance: 0.42},   // the room behind the other views; glance: turning to a thing he asked about
     shade: {wall: [0.72, 0.52, 0.35], phone: [0.75, 0.60, 0.2]},   // darker where the clock is: how much, from how far across (up, on the phone), and at the edges
-    reflect: 1.0, contrast: 1.12, colour: 1.12,
+    reflect: 1.0, contrast: 1.2, colour: 1.08,
   },
 
   camera: {
@@ -44,6 +44,7 @@ export const LOOK = {
   },
 
   motion: {glide: 1.25, forward: 0.7, settle: 0.9, lamp: 0.6},   // seconds
+  calmAfter: 300,                     // seconds with nobody touching it before a screen goes back to Calm
 };
 
 /** Hand the colours to the style sheets. */

@@ -86,14 +86,18 @@ def creases(t, kind, skin):
     t.links.new(last.outputs[0], skin.inputs["Normal"])
 
 
-def mesh(name: str, k: dict, mat, uv=None):
-    """Arrays into a Blender object."""
+def mesh(name: str, k: dict, mat, uv=None, cloth=None):
+    """Arrays into a Blender object. cloth: a second material, for the triangles that are cloth or fleece."""
     me = bpy.data.meshes.new(name)
     nv, nf = len(k["P"]), len(k["F"])
     me.vertices.add(nv); me.vertices.foreach_set("co", k["P"].astype(np.float32).ravel())
     me.loops.add(nf * 3); me.loops.foreach_set("vertex_index", k["F"].astype(np.int32).ravel())
     me.polygons.add(nf); me.polygons.foreach_set("loop_start", np.arange(0, nf * 3, 3, dtype=np.int32))
     me.polygons.foreach_set("use_smooth", np.ones(nf, bool))
+    me.materials.append(mat)
+    if cloth:                                                                 # before validate, which can drop a triangle
+        me.materials.append(cloth)
+        me.polygons.foreach_set("material_index", np.isin(np.round(k["S"][k["F"][:, 0], 2] * 8), (1, 2)).astype(np.int32))
     for a, v in (("col", k["C"]), ("fin", k["S"])):
         q = np.ones((nv, 4), np.float32)
         q[:, :min(v.shape[1], 4)] = v[:, :4]
@@ -105,7 +109,6 @@ def mesh(name: str, k: dict, mat, uv=None):
     if len(me.polygons) == nf:
         me.normals_split_custom_set_from_vertices(k["N"].astype(np.float32))
     ob = bpy.data.objects.new(name, me)
-    ob.data.materials.append(mat)
     bpy.context.scene.collection.objects.link(ob)
     return ob
 

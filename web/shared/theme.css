@@ -51,6 +51,7 @@ svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke
 .vrow.white .slider::before{background:linear-gradient(90deg,#ffa54a,#ffd9a8 35%,#fff 68%,#cfe0ff)}
 .vrow.hue .fill,.vrow.white .fill{display:none}
 .vrow.hue .knob,.vrow.white .knob{width:28px;height:28px;margin:-14px 0 0 -14px;border:4px solid var(--back)}
+.slider.unset .knob{opacity:0}
 .nudge{flex:none;width:44px;height:48px;display:grid;place-items:center;font-size:26px;color:var(--text);cursor:pointer;border-radius:12px;background:var(--raised)}
 
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}:root{transition:none!important}}

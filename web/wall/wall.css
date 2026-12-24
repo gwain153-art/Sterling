@@ -1,305 +1,249 @@
-/* Sterling wall dashboard: a holographic HUD. Black, ice blue, white for what matters, red only for alerts.
-   Laid out on a fixed 1600x900 stage that is scaled to whatever monitor it runs on. */
-/* The accent colour is three registered numbers, so switching to Deep Think fades every line of the HUD at once. */
-@property --ir{syntax:"<number>";inherits:true;initial-value:111}
-@property --ig{syntax:"<number>";inherits:true;initial-value:227}
-@property --ib{syntax:"<number>";inherits:true;initial-value:255}
-@property --haze{syntax:"<number>";inherits:true;initial-value:.1}
-@property --mute{syntax:"<color>";inherits:true;initial-value:#6E8F9A}
-@property --ink{syntax:"<color>";inherits:true;initial-value:#EAF8FD}
-:root{color-scheme:dark;--ink:#EAF8FD;--ice:rgb(var(--ir),var(--ig),var(--ib));--ice2:rgba(var(--ir),var(--ig),var(--ib),.55);--dim:rgba(var(--ir),var(--ig),var(--ib),.18);--mute:#6E8F9A;--red:#FF3B30;
-  --mono:"JetBrains Mono",ui-monospace,monospace;--disp:"Rajdhani","Inter Tight",system-ui,sans-serif}
-:root{transition:--ir 1.6s ease-in-out,--ig 1.6s ease-in-out,--ib 1.6s ease-in-out,--haze 1.6s ease-in-out,--mute 1.6s ease-in-out,--ink 1.6s ease-in-out}
-/* Deep Think (Claude Opus): black, greys and white, darker and slower; red stays for alerts */
-:root.deep{--ir:205;--ig:205;--ib:205;--haze:0;--mute:#777;--ink:#f4f4f4}
-[hidden]{display:none!important}
-*{box-sizing:border-box;min-width:0}
-html,body{margin:0;height:100%;background:#000;color:var(--ink);font-family:var(--disp);overflow:hidden;cursor:none}
-@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-
-#fit{position:absolute;inset:0}
-#stage{width:1600px;height:900px;position:absolute;left:50%;top:50%;transform-origin:center;transition:filter 1.2s;
-  background:radial-gradient(ellipse 60% 70% at 50% 44%,rgba(40,120,150,var(--haze)),transparent 70%)}
-#stage::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:5;   /* faint scanlines */
-  background:repeating-linear-gradient(0deg,rgba(var(--ir),var(--ig),var(--ib),.025) 0 1px,transparent 1px 4px)}
+/* The wall. The 3D scene fills the window; words and controls are laid out on a 1600x900 page that's scaled to fit it.
+   Colours, type, buttons and sliders are in shared/theme.css. */
+html,body{overflow:hidden;cursor:none}
+body.pointer{cursor:default}
+body.pointer button,body.pointer [role=button]{cursor:pointer}
+body:not(.pointer) *{cursor:none!important}
+#stage{position:fixed;inset:0;overflow:hidden;background:var(--back);transition:filter 1.2s}
 #stage.night{filter:brightness(.32)}
-#stage.away{filter:grayscale(1) brightness(.1)}  /* George is out: nearly black, in black and white */
-#stage.night.awake,#stage.away.awake{filter:none}  /* any input at night or while he's out: full brightness for a minute */
-body.pointer,body.pointer *{cursor:default}
-body.pointer .tile{cursor:pointer}
+#stage.away{filter:grayscale(1) brightness(.1)}                      /* George is out: nearly black, in black and white */
+#stage.night.awake,#stage.away.awake{filter:none}                    /* any input at night or while he's out: full brightness for a minute */
+#scene,#spots{position:absolute;inset:0}
+.scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+#scene>.scene:not(.ready):not([aria-hidden]){opacity:0}
+#scene>.scene{transition:opacity .9s}
+#fit{position:absolute;left:50%;top:50%;width:1600px;height:900px;pointer-events:none;font-size:18px;line-height:1.35}
+#fit button,#fit input,#fit textarea,#fit .slider,.panel,.tile,#near,#cards,.sheet,.ask{pointer-events:auto}
+h2{font-size:17px;line-height:1.2;color:var(--quiet)}
 
-/* ---------- frame ---------- */
-/* Zoomed out: small type, tight spacing and narrow margins so more fits; sliders and buttons keep their full size. */
-.corner{position:absolute;width:34px;height:34px;border:0 solid var(--ice2);z-index:4}
-.corner.tl{left:14px;top:14px;border-left-width:2px;border-top-width:2px}
-.corner.tr{right:14px;top:14px;border-right-width:2px;border-top-width:2px}
-.corner.bl{left:14px;bottom:14px;border-left-width:2px;border-bottom-width:2px}
-.corner.br{right:14px;bottom:14px;border-right-width:2px;border-bottom-width:2px}
-.bar{position:absolute;left:60px;right:60px;top:20px;height:28px;display:flex;align-items:center;justify-content:space-between;
-  font:500 12px/1 var(--mono);letter-spacing:.2em;color:var(--mute);z-index:4}
-.bar::after{content:"";position:absolute;left:0;right:0;bottom:-8px;height:1px;background:linear-gradient(90deg,transparent,var(--dim) 15%,var(--dim) 85%,transparent)}
-.sys{display:flex;gap:14px;align-items:center}
-.logo{color:var(--ice);text-shadow:0 0 12px rgba(var(--ir),var(--ig),var(--ib),.6)}
-.sep{opacity:.5}
-.link::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ice);box-shadow:0 0 8px var(--ice);margin-right:8px;vertical-align:1px;animation:beat 2.4s infinite}
-.link.off{color:var(--red)}.link.off::before{background:var(--red);box-shadow:0 0 8px var(--red)}
-@keyframes beat{0%,100%{opacity:1}50%{opacity:.35}}
-.ver{opacity:.45;letter-spacing:.1em}
-.pill{font:inherit;color:var(--ink);background:rgba(var(--ir),var(--ig),var(--ib),.08);border:1px solid var(--ice2);padding:6px 10px;letter-spacing:.14em;cursor:pointer;animation:beat 2s infinite}
-.pill b{color:var(--ice);font-weight:500}
-.pill.mic{animation:none;color:var(--mute)}.pill.mic.muted{color:var(--red);border-color:var(--red)}
-.pill.deepb{animation:none;color:var(--mute);transition:background 1.6s,color 1.6s,border-color 1.6s,box-shadow 1.6s}
-.deep .pill.deepb{background:#fff;color:#000;border-color:#fff;box-shadow:0 0 22px rgba(255,255,255,.35)}
-.deep .blip,.deep .link::before{animation-duration:4.8s}
-/* the edges of the screen close in */
-#stage::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:2;opacity:0;transition:opacity 1.6s ease-in-out;
-  background:radial-gradient(ellipse 62% 70% at 50% 46%,transparent 45%,rgba(0,0,0,.6))}
-.deep #stage::before{opacity:1}
-.badge{position:absolute;left:50%;transform:translateX(-50%);color:var(--ice);border:1px solid var(--dim);padding:6px 12px;text-transform:uppercase}
+/* ---------- the four views ---------- */
+.layer{position:absolute;inset:0;opacity:0;visibility:hidden;transition:opacity .35s,visibility 0s .35s}
+[data-view=calm] #calm,[data-view=dash] #dash{opacity:1;visibility:visible;transition:opacity .45s .1s}
+/* talking from Calm: the clock dims with the room, and goes when its place is needed or the room has turned to something */
+[data-view=talk][data-cam=far]:not([data-front=beside]) #calm{opacity:.3;visibility:visible}
+[data-view=talk] #calm *{pointer-events:none}
+#lines{transition:opacity .3s}
+[data-view=talk] #lines{opacity:0}
 
-/* ---------- panels: thin outline, bracketed corners ---------- */
-.panel{position:relative;padding:11px 14px 12px;background:linear-gradient(180deg,rgba(var(--ir),var(--ig),var(--ib),.045),rgba(var(--ir),var(--ig),var(--ib),.01));border:1px solid rgba(var(--ir),var(--ig),var(--ib),.12)}
-.panel::before,.panel::after{content:"";position:absolute;width:11px;height:11px;border:0 solid var(--ice)}
-.panel::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
-.panel::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
-.k{font:500 11px/1 var(--mono);letter-spacing:.22em;text-transform:uppercase;color:var(--ice);opacity:.85;margin-bottom:8px;display:flex;align-items:center;gap:8px}
-.k::after{content:"";flex:1;height:1px;background:var(--dim)}
-.v{font-size:26px;font-weight:500;line-height:1.1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sub{font:400 12px/1.3 var(--mono);color:var(--mute);margin-top:4px;letter-spacing:.04em}
+/* Calm: a clock on the bare wall, and at most two lines */
+#bigTime{position:absolute;left:70px;top:250px;font-size:132px;line-height:1;letter-spacing:-.035em;font-weight:300;font-variant-numeric:tabular-nums;color:var(--accent)}
+#bigDate{position:absolute;left:78px;top:396px;font-size:25px;color:var(--text)}
+#under{position:absolute;left:78px;top:500px;width:360px;display:flex;flex-direction:column;gap:26px}
+#lines{display:flex;flex-direction:column;gap:26px}
+.now{display:block;width:100%;padding:0;border:0;background:none;text-align:left;color:var(--text)}
+.now b{display:block;font-size:23px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.now small{display:block;font-size:19px;color:var(--quiet);margin-top:3px}
+.now.warn b{color:var(--alert)}
+.now .btn{margin:12px 10px 0 0;min-height:56px}
 
-.col{z-index:3;position:absolute;top:70px;bottom:46px;width:360px;display:flex;flex-direction:column;gap:12px}
+/* the things in the room: real buttons where they are, named when the pointer's about */
+.spot{position:absolute;padding:0;border:0;background:none;border-radius:14px;cursor:pointer}
+.spot span{position:absolute;left:50%;top:100%;transform:translate(-50%,8px) scale(var(--s,1));transform-origin:50% 0;padding:8px 14px;border-radius:12px;background:#121416cc;color:var(--text);font-size:18px;line-height:1.2;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none}
+.spot[data-side=in] span{top:50%;transform:translate(-50%,-50%) scale(var(--s,1));transform-origin:50% 50%}
+.spot[data-side=right] span{left:100%;top:50%;transform:translate(10px,-50%) scale(var(--s,1));transform-origin:0 50%}
+.spot[data-side=top] span{top:0;transform:translate(-50%,calc(-100% - 8px)) scale(var(--s,1));transform-origin:50% 100%}
+#stage:not([data-view=calm]):not([data-view=zoom]) #spots{visibility:hidden}
+[data-view=calm] .spot{outline-offset:6px}
+body.pointer .spot span,.spot:focus-visible span{opacity:1}
+.spot:hover span,.spot:focus-visible span{color:var(--accent)}
+[data-view=zoom] .spot.here{display:none}
+
+#keys{position:absolute;right:44px;bottom:36px;display:flex;gap:12px;opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s}
+body.pointer #keys,#keys:focus-within{opacity:1;visibility:visible;transition:opacity .25s}
+[data-view=talk] #keys,[data-view=dash] #keys{display:none}
+#keys .btn{background:#1C1F22e0}
+#signs{position:absolute;left:78px;bottom:34px;display:flex;gap:22px;font-size:17px;color:var(--quiet)}
+[data-view=dash] #signs{left:44px;bottom:12px;font-size:15px}
+#note{position:absolute;left:50%;bottom:40px;max-width:760px;transform:translateX(-50%);padding:14px 22px;border-radius:14px;background:#1C1F22ee;font-size:20px;opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s}
+#note.show{opacity:1;visibility:visible;transition:opacity .15s}
+
+/* ---------- talking: what's being said, under Sterling (--cx, --cy: where it is) ---------- */
+.caps{position:absolute;left:var(--cx,800px);top:var(--cy,580px);width:var(--cw,840px);transform:translateX(-50%);text-align:center;opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s}
+.talking .caps{opacity:1;visibility:visible;transition:left .6s cubic-bezier(.3,.1,.2,1),top .6s cubic-bezier(.3,.1,.2,1)}   /* it heard him: that shows at once */
+.state{font-size:21px;color:var(--accent);min-height:28px}
+.state:empty{display:none}
+.said{font-size:21px;color:var(--quiet);margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.said:empty{display:none}
+/* a longer reply scrolls through (see roll in fmt.js), fading at the edges */
+.reply{font-size:30px;line-height:1.3;margin-top:12px;max-height:calc(4 * 1.3em);overflow:hidden}
+.glancing .reply{font-size:25px;max-height:calc(3 * 1.3em);margin-top:6px}
+.glancing .caps{width:max-content;max-width:var(--cw);padding:14px 28px 18px;border-radius:22px;background:#1C1F22eb}
+[data-view=dash] .reply{font-size:24px;max-height:calc(4 * 1.3em)}
+.reply.over{-webkit-mask-image:linear-gradient(transparent,#000 14%,#000 86%,transparent);mask-image:linear-gradient(transparent,#000 14%,#000 86%,transparent)}
+
+/* what he asked about, beside it; and a thing's controls */
+#cards,#near{position:absolute;right:68px;top:50%;transform:translateY(-50%);width:500px;max-height:780px;transition:opacity .3s}
+#cards{display:flex;flex-direction:column;gap:14px;opacity:0;visibility:hidden}
+.talking #cards{opacity:1;visibility:visible}
+.glancing #cards,[data-view=dash] #cards{display:none}
+.card,#near{background:var(--panel);border-radius:22px}
+.card{padding:22px 28px 24px;animation:come .4s cubic-bezier(.2,.7,.2,1)}
+@keyframes come{from{opacity:0;transform:translateX(26px)}}
+.card ul,.days{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:12px}
+.card li{display:grid;grid-template-columns:166px 1fr;column-gap:16px;align-items:baseline;font-size:20px}
+.card li small{color:var(--accent);font-variant-numeric:tabular-nums}
+.card li small:empty{display:none}.card li small:empty+b{grid-column:1/-1}
+.card li em{grid-column:2;font-style:normal;color:var(--quiet);font-size:18px}
+.card .days li,.days li{grid-template-columns:100px 1fr auto 100px;column-gap:14px}
+.card .days em{grid-column:auto}
+.card .lead{font-size:26px;margin-top:8px}
+.card .left{margin-top:12px;color:var(--quiet)}
+
+#near{padding:26px 32px 32px;font-size:19px;overflow-y:auto;scrollbar-width:none;animation:come .5s .25s cubic-bezier(.2,.7,.2,1) backwards}
+#near header{display:flex;align-items:center;justify-content:space-between;margin:-6px -12px 14px 0}
+#near h2{font-size:24px;color:var(--text);outline:none}
+#near h3{font-size:17px;color:var(--quiet);font-weight:var(--light)}
+#near .shut{background:none;color:var(--quiet)}
+.playing{display:flex;align-items:center;gap:20px}
+.playing .art{flex:none;width:116px;height:116px;border-radius:12px;object-fit:cover}
+.playing b{font-size:25px;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.playing span{display:block;color:var(--quiet);font-size:20px;margin-top:4px}
+#near .keys{display:flex;align-items:center;gap:14px;margin-top:22px}
+#near .keys sub{font-size:13px;margin-left:-8px}
+#near .set{margin-top:20px}
+#near .quiet{color:var(--quiet);margin-top:14px}
+#near .switch{border-top:1px solid #2B3034;min-height:68px}
+#near header+.switch{border-top:0}
+#near .lead{font-size:58px;line-height:1.1}#near .lead small{font-size:20px;color:var(--quiet)}
+#near [data-key=now]+.days{margin-top:18px}
+#near .step{display:flex;align-items:center;gap:22px;margin-top:20px}#near .step b{font-size:34px;min-width:3.2em;text-align:center}
+#near .step .btn,.nudge{font-size:28px;font-weight:var(--light)}
+#near .open{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}#near .open .btn{flex:1}#near .open .go{flex-basis:100%}
+button.nudge{border:0}
+.days li{display:grid;align-items:baseline}
+.days small{color:var(--quiet)}.days em,.days i{font-style:normal;color:var(--quiet);text-align:right;font-variant-numeric:tabular-nums}
+.alarm{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:16px;min-height:66px;border-bottom:1px solid #2B3034}
+.alarm b{font-size:32px;font-weight:var(--light);font-variant-numeric:tabular-nums}.alarm span{color:var(--quiet)}.alarm .btn{background:none;color:var(--quiet)}
+.new{display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px;margin:22px 0 14px}.new .seg,.new .btn{grid-column:1/-1}
+.when{display:flex;align-items:center;gap:8px}
+.new input{width:104px;height:52px;padding:0;border:0;border-radius:14px;background:none;font-size:32px;text-align:center;font-variant-numeric:tabular-nums}
+.seg{display:flex;border-radius:14px;background:var(--raised);overflow:hidden}
+.seg button{flex:1;min-height:52px;border:0;background:none;color:var(--quiet);font-size:17px}
+.seg button[aria-pressed=true]{background:#3A4045;color:var(--text)}
+
+/* ---------- the dashboard: Sterling in the middle, a column either side ---------- */
+.bar{position:absolute;left:44px;right:44px;top:20px;height:44px;display:flex;align-items:center;justify-content:space-between}
+.sys{display:flex;gap:10px;align-items:center;font-size:18px}
+.sys>span{color:var(--quiet)}
+#orb{position:absolute;left:638px;top:225px;width:324px;height:324px;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
+.pill{min-height:44px;padding:0 18px;border:0;border-radius:12px;background:var(--panel);font-size:17px;color:var(--text)}
+.pill[aria-pressed=true],.pill.rec,#appr{background:var(--accent);color:#17191B}
+.pill.muted{color:var(--quiet)}
+#ver{position:absolute;right:48px;bottom:12px;font-size:13px;color:#6C7276}
+.col{position:absolute;top:84px;bottom:40px;width:360px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
 .col>*{flex:none}
-.left{left:44px;overflow:hidden}
-.right{right:44px;overflow:hidden}
-.devs{display:flex;flex-direction:column;gap:10px}
-.devs .tile{padding:9px 14px 10px}.devs .tile .v{font-size:24px}.devs .tile .k{margin-bottom:5px}
-/* mail takes whatever room is left in the right column */
-#w-mail{flex:1 1 auto;min-height:0;overflow:hidden}
-/* calendar: day, time, what; the first (soonest) one in white */
-.agenda{display:flex;flex-direction:column;gap:7px}
-.ev{display:flex;align-items:baseline;gap:10px;min-width:0}
-.ev small{flex:none;width:116px;font:400 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ice);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ev b{flex:1;font-size:17px;font-weight:500;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mute)}
-.ev.first b{color:var(--ink)}
-.agenda .none,.mail .none{font:400 12px var(--mono);color:#3f5961;letter-spacing:.16em}
-/* mail: sender and subject only, unread marked */
-.mail{display:flex;flex-direction:column;gap:8px}
-.ml{padding-left:10px;border-left:2px solid var(--dim)}
-.ml.unread{border-left-color:var(--ice)}
-.ml b{display:flex;justify-content:space-between;gap:10px;font:400 11px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
-.ml.unread b{color:var(--ice)}
-.ml b i{font-style:normal;opacity:.8;white-space:nowrap}
-.ml .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ml .subj{display:block;font-size:17px;font-weight:500;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
-.ml:not(.unread) .subj{color:var(--mute)}
-/* weather: now, then one row per day (day, conditions, rain, high / low); the first day in white */
-.wxnow{font-size:22px;font-weight:500;line-height:1.1;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fc{display:flex;flex-direction:column;gap:5px}
-.fd{display:flex;align-items:baseline;gap:10px;font:400 12px var(--mono);letter-spacing:.06em;color:var(--mute)}
-.fd small{flex:none;width:78px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ice)}
-.fd b{flex:1;font:500 16px var(--disp);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fd em{font-style:normal;white-space:nowrap}
-.fd i{flex:none;min-width:72px;font-style:normal;text-align:right;white-space:nowrap}
-.fd:first-child b,.fd:first-child i{color:var(--ink)}
+.left{left:44px}.right{right:44px}
+.panel{padding:15px 20px 17px;background:var(--panel);border-radius:18px}
+.panel h2{font-size:16px;margin-bottom:9px}
+.none{color:var(--quiet)}
+.clock{padding:0 4px 8px}
+.time{font-size:92px;line-height:.95;font-weight:300;letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:var(--accent)}
+.sec{font-size:22px;letter-spacing:0;color:var(--quiet);margin-left:8px}
+.date{font-size:20px;margin-top:6px}
+.agenda,.rems,.mail,.ups{display:flex;flex-direction:column;gap:9px}
+.ev{display:flex;align-items:baseline;gap:14px}
+.ev small{flex:none;width:122px;color:var(--quiet);font-size:16px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ev b{flex:1;font-size:18px;font-weight:var(--light);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev.first b{font-weight:var(--firm)}.ev.first small{color:var(--accent)}
+.rem{font-size:18px;line-height:1.3}.rem small{display:block;color:var(--quiet);font-size:16px}
+/* mail: sender and subject only, unread in the brighter colour */
+#w-mail.full{flex:1 1 auto;min-height:0;overflow:hidden}
+.ml b{display:flex;justify-content:space-between;gap:10px;font-weight:var(--light);font-size:16px;color:var(--quiet)}
+.ml b i{font-style:normal;white-space:nowrap}
+.ml .who,.ml .subj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ml .subj{display:block;font-size:18px;color:var(--quiet)}
+.ml.unread .subj{color:var(--text);font-weight:var(--firm)}.ml.unread .who{color:var(--accent)}
+.mail .warn{color:var(--text)}
+.wxnow{font-size:22px;margin-bottom:9px}
+.fc{display:flex;flex-direction:column;gap:6px}
+.fd{display:flex;align-items:baseline;gap:8px;font-size:16px;font-variant-numeric:tabular-nums}
+.fd small{flex:none;width:76px;color:var(--quiet)}.fd b{flex:1;font-weight:var(--light);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fd em,.fd i{font-style:normal;color:var(--quiet);white-space:nowrap}.fd i{min-width:64px;text-align:right}
+.up b{display:block;font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.up small{color:var(--quiet);font-size:16px}.up small i{font-style:normal}.up.busy small i{color:var(--accent)}.up.bad small i{color:var(--alert)}
 
-.clock{padding:0 4px 2px}
-.time{font-size:88px;font-weight:300;line-height:.9;letter-spacing:.01em;font-variant-numeric:tabular-nums;text-shadow:0 0 24px rgba(var(--ir),var(--ig),var(--ib),.25)}
-.sec{font:400 18px var(--mono);color:var(--ice);margin-left:8px;vertical-align:top;position:relative;top:10px;opacity:.8}
-.date{font:500 13px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;color:var(--mute);margin-top:10px}
-.rems{display:flex;flex-direction:column;gap:7px}
-/* approvals, opened from the header pill: one card per request, approve or reject on the spot */
-.sheet{position:absolute;inset:0;z-index:20;background:rgba(0,6,9,.78);backdrop-filter:blur(4px);display:grid;place-items:center}
-.sheet>.panel{width:760px;max-height:720px;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent;padding:26px 30px;background:linear-gradient(180deg,#071519,#030809)}
-.alist{display:flex;flex-direction:column;gap:16px}
-.aitem{border-left:2px solid var(--ice);padding:4px 0 4px 16px}
-.aitem b{display:block;font-size:24px;font-weight:500;line-height:1.15}
-.aitem p{font:400 15px/1.45 var(--mono);color:var(--mute);margin:8px 0 0;white-space:pre-wrap;max-height:220px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent}
-.aacts{display:flex;gap:12px;margin-top:14px}
-.aacts button,.shut{font:500 14px var(--mono);letter-spacing:.2em;text-transform:uppercase;height:52px;padding:0 26px;cursor:pointer;color:var(--ice);background:rgba(var(--ir),var(--ig),var(--ib),.05);border:1px solid var(--ice2)}
-.aacts .yes{background:var(--ice);color:#00141a;border-color:var(--ice)}
-.aacts button:disabled{opacity:.4}
-.shut{width:100%;margin-top:22px}
-.alist .none{font:400 14px var(--mono);color:var(--mute);letter-spacing:.16em}
-/* chats, opened from the header pill: the list on the left, the open chat on the right. The same ice-blue HUD as
-   the rest, so it fades to greys with Deep Think too */
-.pill.chatsb{animation:none}
-.cbox{width:1240px;height:740px;display:flex;padding:0}
-.sheet>.cbox.panel{width:1240px;height:740px;max-height:none;overflow:visible;padding:0}
-.clist{flex:none;width:400px;display:flex;flex-direction:column;border-right:1px solid var(--dim);padding:20px}
-#cList{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent;display:flex;flex-direction:column;gap:10px}
-.cnew,.citem button,.cform button{font:500 14px var(--mono);letter-spacing:.18em;text-transform:uppercase;cursor:pointer;color:var(--ice);background:rgba(var(--ir),var(--ig),var(--ib),.05);border:1px solid var(--ice2);height:52px;padding:0 18px}
-.cnew,.cform button:last-child,.citem .cacts .yes{background:var(--ice);color:#00141a;border-color:var(--ice)}
-.cnew{margin-bottom:16px}
-.cnew:active,.citem button:active,.cform button:active{background:rgba(var(--ir),var(--ig),var(--ib),.3);color:var(--ink)}
-.citem{border:1px solid var(--dim);border-left:2px solid var(--ice2);background:rgba(var(--ir),var(--ig),var(--ib),.03);padding:12px 14px}
-.citem.cur{border-color:var(--ice2);border-left-color:var(--ice);background:rgba(var(--ir),var(--ig),var(--ib),.1)}
-.citem .copen,.citem .copen:active{all:unset;display:block;width:100%;cursor:pointer}
-.citem b{display:block;font-size:20px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.citem small{font:400 12px var(--mono);letter-spacing:.08em;color:var(--mute)}
-.citem .cacts{display:flex;gap:10px;margin-top:10px}
-.citem .cacts button{flex:1;height:44px;font-size:12px}
-.citem input{width:100%;height:48px;box-sizing:border-box;background:rgba(var(--ir),var(--ig),var(--ib),.05);color:var(--ink);border:1px solid var(--ice2);font:500 18px var(--disp);padding:0 12px;outline:none}
-.citem p{font:400 14px/1.4 var(--mono);color:var(--ink);margin:10px 0 0}
-.clist .shut{margin-top:16px}
-.cpane{flex:1;display:flex;flex-direction:column;padding:20px 24px;min-width:0}
-.chead{font:500 14px var(--mono);letter-spacing:.24em;text-transform:uppercase;color:var(--ice);padding-bottom:12px;border-bottom:1px solid var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.clog{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent;display:flex;flex-direction:column;gap:12px;padding:16px 0}
-.cmsg{max-width:80%;font-size:19px;line-height:1.35;padding:10px 14px;white-space:pre-line;overflow-wrap:anywhere;color:var(--ink)}
-.cmsg.me{align-self:flex-end;background:rgba(var(--ir),var(--ig),var(--ib),.12);border:1px solid var(--ice2)}
-.cmsg.st{align-self:flex-start;background:linear-gradient(90deg,rgba(var(--ir),var(--ig),var(--ib),.07),rgba(var(--ir),var(--ig),var(--ib),.02));border-left:2px solid var(--ice)}
-.clog .none{margin:auto;font:400 14px var(--mono);color:var(--mute);letter-spacing:.16em;text-transform:uppercase}
-.cform{display:flex;gap:12px}
-/* upgrades Sterling is building on itself: title, status, how long ago */
-.ups{display:flex;flex-direction:column;gap:8px}
-.up{padding-left:10px;border-left:2px solid var(--dim)}
-.up b{display:block;font-size:17px;font-weight:500;line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.up small{display:block;font:400 11px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);margin-top:3px}
-.up small i{font-style:normal;color:var(--ice)}
-.up.busy{border-left-color:var(--ice)}.up.busy small i{animation:beat 1.4s infinite}
-.up.bad{border-left-color:var(--red)}.up.bad small i{color:var(--red)}
-.up.done small i{color:var(--ink)}
-.vrow{display:flex;align-items:center;gap:12px;font:400 12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin-top:2px}
-.vrow>span:not([class]){width:56px}.vrow b{font-weight:500;color:var(--ink);min-width:44px;text-align:right}
-/* volume sliders: a segmented bar like the meters; drag or tap anywhere on it (see bindVolume in fmt.js).
-   The bar is drawn slim but the touch area stays a full 48px tall. */
-.vrow[hidden]{display:none}
-.slider{--v:0;flex:1;position:relative;height:48px;cursor:pointer;touch-action:none;outline:none}
-.slider::before{content:"";position:absolute;left:0;right:0;top:50%;height:14px;transform:translateY(-50%);background:repeating-linear-gradient(90deg,rgba(var(--ir),var(--ig),var(--ib),.14) 0 6px,transparent 6px 8px)}
-.slider .fill{position:absolute;left:0;top:50%;height:14px;transform:translateY(-50%);width:calc(var(--v) * 1%);background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 12px rgba(var(--ir),var(--ig),var(--ib),.45)}
-.slider .knob{position:absolute;top:50%;left:calc(var(--v) * 1%);width:4px;height:30px;transform:translate(-50%,-50%);background:#fff;box-shadow:0 0 10px var(--ice),0 0 2px #fff}
-.slider.drag .fill,.slider.drag .knob{transition:none}
-.slider:not(.drag) .fill{transition:width .25s}.slider:not(.drag) .knob{transition:left .25s}
-.slider:focus-visible::before{outline:1px solid var(--ice2);outline-offset:6px}
-.vrow.held b{color:var(--ice)}
-/* the skip button in the Soundbar's tile, beside what's playing: plain black and white, inverted while pressed */
-.skip{flex:none;align-self:center;display:flex;align-items:center;font:500 12px var(--mono);letter-spacing:.18em;color:#fff;background:#000;border:1px solid #fff;padding:0 14px;height:40px}
-.skip:active{background:#fff;color:#000}
-/* the music slider in the Soundbar's tile, volume down and up either side: black and white like the skip button */
-.tile .vrow{margin-top:6px;gap:10px}
-.tile .slider::before{background:repeating-linear-gradient(90deg,rgba(255,255,255,.18) 0 6px,transparent 6px 8px)}
-.tile .slider .fill{background:repeating-linear-gradient(90deg,#fff 0 6px,transparent 6px 8px);box-shadow:0 0 8px rgba(255,255,255,.3)}
-.nudge{flex:none;display:grid;place-items:center;width:44px;height:44px;font:500 20px/1 var(--mono);color:#fff;background:#000;border:1px solid #fff}
-.nudge:active{background:#fff;color:#000}
-.rem{font-size:18px;line-height:1.2;padding-left:10px;border-left:2px solid var(--ice2)}
-.rem small{display:block;font:400 11px var(--mono);color:var(--mute);margin-top:2px;letter-spacing:.06em}
-.rems .none{font:400 12px var(--mono);color:#3f5961;letter-spacing:.16em}
-.red,.red .v,.red .k{color:var(--red)!important}
-.panel.red,.tile.red{border-color:rgba(255,59,48,.6)}.panel.red::before,.panel.red::after,.tile.red::before,.tile.red::after{border-color:var(--red)}
-.tile.red .fill{background:repeating-linear-gradient(90deg,var(--red) 0 6px,transparent 6px 8px);box-shadow:0 0 10px rgba(255,59,48,.5)}
-
-/* device panels */
-.tile{all:unset;box-sizing:border-box;display:block;width:100%;position:relative;padding:11px 14px 12px;
-  background:linear-gradient(180deg,rgba(var(--ir),var(--ig),var(--ib),.045),rgba(var(--ir),var(--ig),var(--ib),.01));border:1px solid rgba(var(--ir),var(--ig),var(--ib),.12);transition:background .25s,border-color .25s}
-.tile::before,.tile::after{content:"";position:absolute;width:11px;height:11px;border:0 solid var(--ice)}
-.tile::before{left:-1px;top:-1px;border-left-width:2px;border-top-width:2px}
-.tile::after{right:-1px;bottom:-1px;border-right-width:2px;border-bottom-width:2px}
-.tile.on{border-color:rgba(var(--ir),var(--ig),var(--ib),.35);background:linear-gradient(180deg,rgba(var(--ir),var(--ig),var(--ib),.09),rgba(var(--ir),var(--ig),var(--ib),.02))}
-body.pointer .tile:hover,.tile:focus-visible{background:rgba(var(--ir),var(--ig),var(--ib),.12)}
-.tile:active{background:rgba(var(--ir),var(--ig),var(--ib),.18)}
-.tile .row1{display:flex;align-items:baseline;gap:10px}
-.tile .row1 .v{flex:1}
-.sw{width:12px;height:12px;border-radius:50%;flex:none;box-shadow:0 0 10px currentColor;align-self:center}
-.meter{margin-top:8px;display:flex;align-items:center;gap:10px;font:400 10px var(--mono);letter-spacing:.18em;color:var(--mute);text-transform:uppercase}
-.meter .track{flex:1;height:6px;background:repeating-linear-gradient(90deg,rgba(var(--ir),var(--ig),var(--ib),.14) 0 6px,transparent 6px 8px)}
-.meter .fill{height:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 6px,transparent 6px 8px);box-shadow:0 0 10px rgba(var(--ir),var(--ig),var(--ib),.5);transition:width .6s}
-.meter b{font-weight:500;color:var(--ink);min-width:38px;text-align:right}
-
-.devs.n4 .v,.devs.n5 .v{font-size:22px}
+.devs{display:flex;flex-direction:column;gap:12px}
+.tile{all:unset;box-sizing:border-box;position:relative;display:block;width:100%;padding:13px 20px 15px;background:var(--panel);border-radius:18px;cursor:pointer}
+.tile:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.tile:active{background:var(--raised)}
+.tile .k{font-size:16px;color:var(--quiet)}
+.tile .row1{display:flex;align-items:center;gap:12px}
+.tile .v{flex:1;font-size:22px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile.on .v{font-weight:var(--firm)}
+.tile .sub{font-size:15px;color:var(--quiet)}
+.tile.red .v,.tile.red .k{color:var(--alert)}
+.more{position:absolute;right:6px;top:4px;width:44px;height:36px;display:grid;place-items:center;color:var(--quiet)}
+.more svg{width:18px;height:18px}
+.sw{flex:none;width:14px;height:14px;border-radius:50%}
+.meter{display:flex;align-items:center;gap:12px;margin-top:7px}
+.meter .track{flex:1;height:6px;border-radius:3px;background:#3A4045;overflow:hidden}
+.meter .fill{height:100%;border-radius:3px;background:var(--accent);transition:width .6s}
+.meter b{font-size:16px;font-weight:var(--light);color:var(--quiet);min-width:40px;text-align:right}
+.tile .vrow{margin-top:4px;gap:10px}
+.skip{flex:none;display:grid;place-items:center;width:52px;height:44px;border-radius:12px;background:var(--raised)}
+.devs.n6 .tile,.devs.n7 .tile,.devs.n8 .tile,.devs.n9 .tile{padding:8px 16px 9px}
 .devs.n6,.devs.n7,.devs.n8,.devs.n9{gap:7px}
-.devs.n6 .tile,.devs.n7 .tile,.devs.n8 .tile,.devs.n9 .tile{padding:8px 12px 9px}
 .devs.n6 .v,.devs.n7 .v,.devs.n8 .v,.devs.n9 .v{font-size:19px}
-/* six or seven devices still get their meters; eight or nine drop them */
 .devs.n6 .sub,.devs.n7 .sub,.devs.n8 .sub,.devs.n9 .sub,.devs.n8 .meter,.devs.n9 .meter{display:none}
 
-/* ---------- the core ---------- */
-#orb{position:absolute;left:390px;top:58px;width:820px;height:700px}
-#orb canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-.lbl{position:absolute;opacity:0;transform:translate(-50%,-170%);font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ice);white-space:nowrap;pointer-events:none;transition:opacity .3s;text-shadow:0 0 8px rgba(var(--ir),var(--ig),var(--ib),.7)}
-.lbl.r{color:var(--red);text-shadow:0 0 8px rgba(255,59,48,.7)}
-
-.caps{position:absolute;left:430px;right:430px;top:730px;text-align:center;z-index:3}
-.state{font:500 12px/1 var(--mono);letter-spacing:.3em;text-transform:uppercase;color:var(--ice);display:inline-flex;align-items:center;gap:10px}
-.blip{width:6px;height:6px;background:var(--ice);box-shadow:0 0 8px var(--ice);animation:beat 1.6s infinite}
-.state.alert{color:var(--red)}.state.alert .blip{background:var(--red);box-shadow:0 0 8px var(--red)}
-.said{font:400 15px/1.3 var(--mono);color:var(--mute);margin-top:6px;min-height:20px;opacity:0;transition:opacity .4s}
-.said::before{content:"> ";color:var(--ice)}
-/* up to three lines; a longer reply scrolls through (see roll in fmt.js), fading at the edges */
-.reply{font-size:22px;font-weight:500;margin-top:4px;min-height:27px;max-height:calc(3 * 1.2em);opacity:0;transition:opacity .4s;line-height:1.2;overflow:hidden}
-.reply.over{-webkit-mask-image:linear-gradient(transparent,#000 16%,#000 84%,transparent);mask-image:linear-gradient(transparent,#000 16%,#000 84%,transparent)}
-.show{opacity:1}
-
-/* The phone chat sits in the left column under the voice slider, so it can never cover them. When the column is
-   full, the reminders and then the calendar step aside while it shows (see fitPhone in wall.js). */
+/* A chat on his phone, copied here silently: in the left column on the dashboard, under the clock in Calm. When there
+   isn't room for everything, the rest steps aside while it shows (see fitPhone in dash.js). */
 .phone{display:none}
-.phone.show{display:block;animation:rise .4s}
-@keyframes rise{from{opacity:0;transform:translateY(12px)}}
+.phone.show{display:block}
 .left.tight #w-rem,.left.tighter #w-cal{display:none}
-.phone .k{justify-content:space-between}
-.phone .k::after{display:none}
-.phone .q{font-size:18px;line-height:1.25;margin:2px 0 5px;max-height:2.5em;overflow:hidden}
-.phone .a{font-size:16px;line-height:1.3;color:var(--mute);max-height:6.5em;overflow:hidden}
+#under .phone{width:400px;margin-left:-20px}
+#under:has(.phone.show) .now:nth-child(n+2){display:none}
+.phone .q{color:var(--quiet);max-height:2.7em;overflow:hidden}
+.phone .a{margin-top:5px;max-height:6.75em;overflow:hidden}
 .phone .a.over{-webkit-mask-image:linear-gradient(transparent,#000 12%,#000 88%,transparent);mask-image:linear-gradient(transparent,#000 12%,#000 88%,transparent)}
 
-.conn{position:absolute;right:60px;bottom:24px;font:500 12px var(--mono);letter-spacing:.2em;color:var(--red);text-transform:uppercase;z-index:4}
-.ask{z-index:6;position:absolute;left:500px;right:500px;bottom:44px;text-align:center}
-.ask input{width:100%;height:52px;border:1px solid var(--ice2);background:rgba(5,20,26,.9);color:var(--ink);font:500 21px var(--disp);padding:0 20px;outline:none;caret-color:var(--ice);box-shadow:0 0 24px rgba(var(--ir),var(--ig),var(--ib),.15)}
-.ask span{display:block;margin-top:8px;font:400 12px var(--mono);letter-spacing:.18em;color:var(--mute);text-transform:uppercase}
+.ask{position:absolute;z-index:6;left:470px;right:470px;bottom:44px;text-align:center}
+.ask input{width:100%;height:64px;padding:0 26px;border:0;border-radius:20px;background:var(--raised);font-size:25px;outline:none;caret-color:var(--accent)}
+.ask span{display:block;margin-top:10px;font-size:16px;color:var(--quiet)}
 
-/* chat replies: formatting, and the steps Sterling is taking */
-.md{white-space:normal}
-.md p,.md ul,.md ol,.md pre,.md .tbl{margin:0 0 .6em}.md>:last-child{margin-bottom:0}
-.md ul,.md ol{padding-left:1.3em}.md li{margin:.15em 0}.md .h,.md th{font-weight:700;color:var(--ice)}
-.md code{font-family:var(--mono);font-size:.88em;background:rgba(var(--ir),var(--ig),var(--ib),.14);padding:1px 4px}
-.md pre{overflow-x:auto;background:rgba(var(--ir),var(--ig),var(--ib),.06);padding:8px 10px}.md pre code{background:none;padding:0}
-.md .tbl{overflow-x:auto}.md table{border-collapse:collapse}.md th,.md td{border:1px solid var(--dim);padding:4px 8px;text-align:left;vertical-align:top}
-.md a{color:var(--ice);text-decoration:underline}
-.steps{font:400 12px/1.6 var(--mono);color:var(--mute);margin-bottom:6px}
-.steps summary{cursor:pointer;list-style:none}.steps summary::before{content:"▸ "}.steps[open] summary::before{content:"▾ "}
-.steps .now{color:var(--ice);animation:working 1.4s ease-in-out infinite}
-@keyframes working{50%{opacity:.45}}
-@media (prefers-reduced-motion:reduce){.steps .now{animation:none}}
-.steps{font-size:14px}
-.cform textarea{flex:1;min-height:52px;max-height:200px;box-sizing:border-box;field-sizing:content;resize:none;background:rgba(var(--ir),var(--ig),var(--ib),.05);color:var(--ink);border:1px solid var(--ice2);font:500 20px/1.3 var(--disp);padding:12px 16px;outline:none;caret-color:var(--ice)}
-.cform textarea::placeholder{color:var(--mute)}
-.cform .stop{display:none}.cform.busy .stop{display:block}
-
-/* work journal: the same ice-blue HUD as the rest, so it fades to greys with Deep Think too (red stays for alerts) */
-.pill.journb{animation:none}.pill.journb.rec{background:var(--ice);color:#00141a;border-color:var(--ice);box-shadow:0 0 18px rgba(var(--ir),var(--ig),var(--ib),.4)}
-.journal .clist .chead{margin-bottom:12px}
-.jfind{display:flex;gap:8px;margin-bottom:12px}
-.jfind input{flex:1;height:44px;box-sizing:border-box;background:rgba(var(--ir),var(--ig),var(--ib),.05);color:var(--ink);border:1px solid var(--dim);font:400 15px var(--mono);padding:0 10px;outline:none;color-scheme:dark}
-.jfind input[type=date]{flex:0 0 150px}
-.jfind input:focus{border-color:var(--ice2)}
-#jList{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--ice2) transparent;display:flex;flex-direction:column;gap:10px}
-#jList .none,.jpane .none{font:400 14px var(--mono);color:var(--mute);letter-spacing:.1em}
-.jpane{gap:8px}
-.jhint,.jwhen{font:400 13px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ice)}
-.jline{margin:0;font-size:20px;line-height:1.4;color:var(--ink);padding-left:12px;border-left:2px solid var(--ice2)}
-.jnotes{white-space:pre-wrap;font-size:21px;line-height:1.5;color:var(--ink)}
-.jtrans{margin-top:20px;padding-top:12px;border-top:1px solid var(--dim)}
-.jtrans p{white-space:pre-wrap;font:400 15px/1.5 var(--mono);color:var(--mute);margin:0}
-.jbar{display:flex;gap:10px;padding-top:12px;border-top:1px solid var(--dim)}
+/* ---------- approvals, chats and the journal ---------- */
+.sheet{position:absolute;inset:-400px;z-index:20;background:#0E1012d9;display:grid;place-items:center}
+.box{width:760px;max-height:760px;display:flex;flex-direction:column;gap:18px;padding:28px 32px;border-radius:24px;background:var(--panel)}
+.box h2{font-size:22px;color:var(--text)}
+.alist{display:flex;flex-direction:column;gap:22px}
+.aitem b{display:block;font-size:22px;line-height:1.25}
+.aitem p{margin-top:6px;color:var(--quiet);white-space:pre-wrap;max-height:220px;overflow-y:auto;scrollbar-width:thin}
+.aacts{display:flex;gap:12px;margin-top:14px}
+.aacts .btn{flex:1}
+.cbox{width:1240px;height:760px;flex-direction:row;gap:0;padding:0;overflow:hidden}
+.clist{flex:none;width:390px;display:flex;flex-direction:column;gap:14px;padding:24px;background:#181B1E}
+#cList,#jList{flex:1;display:flex;flex-direction:column;gap:4px;margin:0 -10px}
+.citem{padding:12px 14px;border-radius:14px}
+.citem.cur{background:var(--raised)}
+.copen{display:block;width:100%;padding:0;border:0;background:none;text-align:left}
+.copen b{display:block;font-size:19px;font-weight:var(--light);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.citem.cur .copen b{font-weight:var(--firm)}
+.copen small{font-size:16px;color:var(--quiet)}
+.cacts{display:flex;gap:8px;margin-top:10px}
+.cacts button{flex:1;min-height:44px;border:0;border-radius:12px;background:#33393D;font-size:17px}
+.cacts .yes{background:var(--accent);color:#17191B}
+.citem p{margin-top:8px;color:var(--quiet);font-size:17px}
+.citem input,.jfind input{width:100%;height:48px;padding:0 14px;border:0;border-radius:12px;background:var(--raised);font-size:18px}
+.cpane{flex:1;display:flex;flex-direction:column;padding:26px 32px 24px}
+.cpane h2{padding-bottom:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clog{flex:1;display:flex;flex-direction:column;gap:18px;padding:6px 10px 18px 0}
+.clog .none{margin:auto}
+.cmsg{max-width:82%;font-size:20px;line-height:1.45;overflow-wrap:anywhere}
+.cmsg.me{align-self:flex-end;padding:11px 18px;border-radius:18px;background:var(--raised);white-space:pre-line}
+.cmsg.st{align-self:flex-start}
+.cform,.jbar{display:flex;gap:12px;align-items:flex-end}
 .jbar:empty{display:none}
-.jbar button{font:500 14px var(--mono);letter-spacing:.18em;text-transform:uppercase;cursor:pointer;color:var(--ice);background:rgba(var(--ir),var(--ig),var(--ib),.05);border:1px solid var(--ice2);height:52px;padding:0 18px}
-.jbar .yes{background:var(--ice);color:#00141a;border-color:var(--ice)}
-.jbar textarea{flex:1;min-height:52px;max-height:200px;box-sizing:border-box;field-sizing:content;resize:none;background:rgba(var(--ir),var(--ig),var(--ib),.05);color:var(--ink);border:1px solid var(--ice2);font:500 20px/1.3 var(--disp);padding:12px 16px;outline:none;caret-color:var(--ice)}
-
-/* ---------- polish (overhaul, Dec 2026) ---------- */
-/* Panels and tiles come up one after another when the wall starts, like a HUD booting; they're updated in place
-   after that (patch in fmt.js), so this only plays for something that newly appears. */
-.col>.panel,.devs .tile{animation:hudIn .6s cubic-bezier(.2,.7,.2,1) both}
-.col>:nth-child(2){animation-delay:.08s}.col>:nth-child(3){animation-delay:.16s}.col>:nth-child(4){animation-delay:.24s}.col>:nth-child(5){animation-delay:.32s}
-.devs .tile:nth-child(2){animation-delay:.06s}.devs .tile:nth-child(3){animation-delay:.12s}.devs .tile:nth-child(n+4){animation-delay:.18s}
-@keyframes hudIn{from{opacity:0;transform:translateX(var(--from,0)) scaleY(.96);filter:brightness(2.2)}to{filter:none}}
-.left>*{--from:-14px}.right>*{--from:14px}
-#orb{animation:orbIn 1.4s ease-out both}
-@keyframes orbIn{from{opacity:0;transform:scale(.94)}}
-/* Mail only takes the rest of the column when there's mail to show; a sign-in notice is one compact line. */
-#w-mail{flex:0 0 auto}
-#w-mail.full{flex:1 1 auto}
-.mail .warn{font:400 12px/1.5 var(--mono);letter-spacing:.08em;color:var(--mute)}
-.mail .warn b{color:var(--ice);font-weight:500}
-/* empty states were nearly invisible (#3f5961 on black) */
-.agenda .none,.mail .none,.rems .none{color:var(--mute)}
-/* values change smoothly */
-.tile .v,.wxnow,.ev b{transition:color .4s}
+.cform textarea,.jbar textarea{flex:1;min-height:52px;max-height:200px;field-sizing:content;resize:none;padding:13px 18px;border:0;border-radius:16px;background:var(--raised);font-size:20px;line-height:1.3;outline:none;caret-color:var(--accent)}
+.cform .stop{display:none}.cform.busy .stop{display:inline-flex}
+.jfind{display:flex;gap:8px}.jfind input[type=date]{flex:0 0 150px}
+.jpane{gap:12px;font-size:20px;line-height:1.5}
+.jline{white-space:pre-wrap}.jnotes,.jtrans p{white-space:pre-wrap}
+.jhint,.jwhen,.jtrans{color:var(--quiet);font-size:18px}
+.jtrans{margin-top:16px;padding-top:16px;border-top:1px solid #2B3034}.jtrans h3{font-size:17px;margin-bottom:6px}
+.md p,.md ul,.md ol,.md pre,.md .tbl{margin:0 0 .6em}.md>:last-child{margin-bottom:0}
+.md ul,.md ol{padding-left:1.3em}.md li{margin:.15em 0}.md .h,.md th{font-weight:var(--firm)}
+.md code{font-family:ui-monospace,monospace;font-size:.88em;background:var(--raised);padding:1px 5px;border-radius:5px}
+.md pre{overflow-x:auto;background:var(--raised);border-radius:12px;padding:12px 14px}.md pre code{background:none;padding:0}
+.md .tbl{overflow-x:auto}.md table{border-collapse:collapse}.md th,.md td{border-bottom:1px solid #33393D;padding:6px 14px 6px 0;text-align:left;vertical-align:top}
+.steps{font-size:17px;color:var(--quiet);margin-bottom:6px}
+.steps summary{cursor:pointer}.steps .now{padding:0;color:var(--accent)}

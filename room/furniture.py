@@ -96,7 +96,7 @@ def bed(w, d, h, s) -> Piece:
         side = np.abs(p[:, 0]) > w / 2 - 0.035
         q[:, 0] += np.sign(p[:, 0]) * side * sway(p * [0, 1, 0.3], 9, 0.13, 0.005)
         return q
-    P.put(mat.bend(soft), Fin(s.get("sheet", "#8a8983"), 0.12, kind="cloth", amount=0.35), 1.3)
+    P.put(mat.bend(soft), Fin(s.get("sheet", "#8a8983"), 0.04, kind="cloth", amount=0.35), 1.3)
     return P
 
 

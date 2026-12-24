@@ -118,9 +118,9 @@ export function roll(el, live, ms) {
 // Every state push used to throw a list away and build it again (innerHTML). That lost a slider mid-drag, stopped
 // meters gliding to their new value and flickered. patch() takes the same HTML but changes only what differs, so
 // the elements on screen stay the same ones: a meter's width transitions, a slider keeps its drag.
-// Children are matched by position; ones with a different tag or data-id/data-key are replaced, not reused.
-// A volume row ([data-which]) is left alone once it exists: renderVolume owns its value and drag state.
-const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute("data-id") ?? n.getAttribute("data-key") : null);
+// Children are matched by position; ones with a different tag, data-id, data-key or data-which are replaced, not reused.
+// A slider's row ([data-which]) is left alone once it exists: slider.js owns its value and drag state.
+const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute("data-id") ?? n.getAttribute("data-key") ?? n.getAttribute("data-which") : null);
 function morphAttrs(from, to) {
   for (const a of [...from.attributes]) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
   for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);

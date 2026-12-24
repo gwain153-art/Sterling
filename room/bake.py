@@ -249,10 +249,8 @@ def make(room, out: Path, args):
     whole = {k: np.concatenate([nodes[n][k] for n in lit]) for k in "PNCS"}
     whole["C"] = np.maximum(whole["C"], 0.012)
     whole["F"] = np.concatenate([nodes[n]["F"] + o for n, o in zip(lit, np.cumsum([0] + [len(nodes[n]["P"]) for n in lit]))])
-    ob = scene.mesh("room", whole, scene.material("bake", None, metal=False), np.concatenate([nodes[n]["uv"] for n in lit]))
-    ob.data.materials.append(scene.material("cloth", None, metal=False))      # cloth has creases, which are slow to work out
-    if len(ob.data.polygons) == len(whole["F"]):
-        ob.data.polygons.foreach_set("material_index", np.isin(np.round(whole["S"][whole["F"][:, 0], 2] * 8), (1, 2)).astype(np.int32))
+    ob = scene.mesh("room", whole, scene.material("bake", None, metal=False), np.concatenate([nodes[n]["uv"] for n in lit]),
+                    cloth=scene.material("cloth", None, metal=False))         # cloth has creases, which are slow to work out
     L = scene.lights(room, (1, 1, 1), 22.0, (1, 0, 0), 1.3, (0, 1, 0), 0.9)
     sc.cycles.max_bounces, sc.cycles.diffuse_bounces = 7, 7
     sc.cycles.sample_clamp_indirect = 4

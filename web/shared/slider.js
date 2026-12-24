@@ -12,7 +12,8 @@ const holds = {};  // which -> {mine, until}: kept here, not on the row, so it s
 
 function show(row, v) {
   const sl = row.querySelector(".slider"), n = row.querySelector("b");
-  if (v == null) {  // not reported (yet): the slider still sets one
+  sl.classList.toggle("unset", v == null);
+  if (v == null) {  // not reported (yet), or not how it's lit now: the slider still sets one
     sl.style.setProperty("--v", 0);
     sl.removeAttribute("aria-valuenow");
     if (n) n.textContent = "–";

@@ -25,7 +25,7 @@ from fastapi import WebSocket
 
 from . import fastlane
 from .actions import HA, Actions, Result, fail, fmt_due, fmt_time, names
-from .audience import ROOM_ONLY, card_for, in_room, screen
+from .audience import ROOM_ONLY, card_for, in_room, private_wall, screen
 from .brain import Brain, Turn, strip_records, tools_for
 from .ideas import Ideas
 from .journal import Journal
@@ -165,6 +165,8 @@ class Hub:
 
     # ---------- sending ----------
     async def _send(self, c: Client, msg: dict) -> None:
+        if self.private_on and c.kind == "wall" and (msg := private_wall(msg)) is None:
+            return
         try:
             await c.ws.send_json(msg)
         except Exception:
@@ -203,6 +205,7 @@ class Hub:
             if d["kind"] == "media":
                 d["last_sent"] = labels.get(d["id"], "")
             elif d["kind"] == "light":
+                d["cycling"] = bool(self.actions.cycle and d["id"] in self.actions.cycle["ids"])
                 d["note"] = away["text"] if away and d["id"] in away["ids"] and not d["on"] else ""
         return room
 
@@ -253,6 +256,8 @@ class Hub:
             # None: there's nothing here that could wake him, so there are no alarms to set.
             "alarms": a.alarm_list() if room["devices"] and (self.home.room.of("light") or a.music_speaker()) else None,
             "ringing": a.alarm_ringing() is not None,
+            "alerts": [{"device": d.id, "text": f"{d.name} is down to {d.current:g}°"} for d in self.home.room.of("heating")
+                       if d.id in self._alerted and d.current is not None],   # for as long as it's true
             "private": self.private_on,
             "room_rev": self.room_rev,
         }
@@ -764,7 +769,7 @@ class Hub:
 
             async def on_step(label: str) -> None:
                 turn.steps.append(label)
-                for x in self._viewers(c, chat):
+                for x in self._viewers(c, chat) + room:
                     await self._send(x, {"t": "step", "chat": chat, "text": label})
 
             async def on_added() -> None:   # the rest of the reply goes under what he added
@@ -1095,7 +1100,7 @@ class Hub:
         r = await self.actions.ring_alarm(due[0])
         if not r.ok:
             log.warning("alarm: nothing came on")
-        await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze."})
+        await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze.", "ring": True})
         self._background(self.actions.ramp_alarm())
         return True
 

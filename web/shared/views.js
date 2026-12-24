@@ -40,8 +40,8 @@ export function makeViews({onChange = () => {}} = {}) {
     },
     /** It heard its name, or he pressed the talk button. */
     talk() { if (talking) return false; talking = true; glance = null; return tell("talk"); },
-    /** Something he asked about: look at it while the conversation lasts. */
-    look(thing) { if (!talking || !things.includes(thing) || glance === thing) return false; glance = thing; return tell("look"); },
+    /** Something he asked about: look at it while the conversation lasts. null: back to Sterling. */
+    look(thing) { if (!talking || glance === thing || (thing && !things.includes(thing))) return false; glance = thing; return tell("look"); },
     /** The conversation is over. */
     settle() { if (!talking) return false; talking = false; glance = null; return tell("settle"); },
     /** What's really there now. If the thing he's looking at has gone, so has its view. */

@@ -98,21 +98,26 @@ const FLAT_VERT = `varying vec3 vP, vN; varying vec2 vU; void main() { vec4 w = 
 
 // What's outside: sky, a dark line of trees and a field, by the time of day. It's as far away as it looks.
 const SKY_FRAG = `
-uniform vec3 uSkyTop, uSkyLow, uLamp, uRest; uniform float uDim, uCapture, uHasEnv, uStars, uSkyGain; uniform samplerCube uEnv; varying vec3 vP;
+uniform vec3 uSkyTop, uSkyLow, uLamp, uRest; uniform float uDim, uCapture, uHasEnv, uStars, uSill; uniform samplerCube uEnv; varying vec3 vP;
 ${FINISH}${SHADE}
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float wave(float x) { return sin(x * 7.0) * 0.5 + sin(x * 17.0 + 1.3) * 0.3 + sin(x * 41.0 + 0.4) * 0.16 + sin(x * 97.0) * 0.07; }
+float ragged(float x) { float i = floor(x), f = fract(x); return mix(hash(vec2(i, 2.0)), hash(vec2(i + 1.0, 2.0)), f * f * (3.0 - 2.0 * f)); }
 void main() {
   vec3 d = normalize(vP - cameraPosition);
-  float h = d.y / max(abs(d.z), 0.2), x = d.x / max(abs(d.z), 0.2);
+  vec3 at = vP + d * (1.5 / max(abs(d.z), 0.2));                     // painted a little way behind the glass, so there's always a skyline to see
+  float h = (at.y - uSill + 0.30) / 3.2, x = at.x / 3.2;
   vec3 c = mix(uSkyLow, uSkyTop, smoothstep(-0.02, 0.5, h));
   vec2 cell = floor(vec2(x, h) * 90.0);
   c += uStars * step(0.985, hash(cell)) * hash(cell + 7.0) * smoothstep(0.05, 0.3, h) * smoothstep(0.35, 0.0, length(fract(vec2(x, h) * 90.0) - 0.5)) * 0.5;
-  float trees = 0.035 + 0.030 * wave(x * 1.3) + 0.012 * hash(vec2(floor(x * 160.0), 2.0));
-  float hill = -0.10 + 0.012 * sin(x * 3.0 + 0.6);
-  c = mix(c, uSkyLow * vec3(0.10, 0.13, 0.10), smoothstep(trees + 0.006, trees - 0.006, h));
-  c = mix(c, uSkyLow * vec3(0.16, 0.24, 0.12), smoothstep(hill + 0.004, hill - 0.004, h));
-  c *= uSkyGain;
+  float trees = 0.028 + 0.030 * wave(x * 1.3) + 0.016 * ragged(x * 70.0) + 0.008 * ragged(x * 210.0);
+  float hill = -0.055 + 0.006 * sin(x * 3.0 + 0.6), far = 1.0 / max(-h, 0.03);
+  c = mix(c, uSkyLow * vec3(0.12, 0.145, 0.12), smoothstep(trees + 0.004, trees - 0.004, h));
+  vec2 g = vec2(x * far, far);                                      // the field, by how far off each bit of it is
+  float tone = 0.5 + 0.25 * sin(g.x * 1.9 + sin(g.y * 0.8) * 1.4) + 0.25 * sin(g.y * 1.3 + 0.7 * g.x), row = -0.115 + 0.004 * wave(x * 2.0 + 0.4);
+  vec3 field = mix(vec3(0.15, 0.185, 0.105), vec3(0.215, 0.235, 0.14), tone) * mix(1.15, 0.8, smoothstep(3.0, 14.0, far));
+  field = mix(field, vec3(0.075, 0.095, 0.06), smoothstep(0.012, 0.004, abs(h - row)));     // a hedge across it
+  c = mix(c, uSkyLow * field, smoothstep(hill + 0.004, hill - 0.004, h));
   if (uCapture > 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, dot(c, vec3(0.33))); return; }
   if (uHasEnv > 0.5) {                                              // the room, faintly, in the glass
     vec4 e = textureLod(uEnv, vec3(d.x, d.y, -d.z), 1.0);
@@ -122,7 +127,7 @@ void main() {
 }`;
 
 const GLOBE_FRAG = `uniform vec3 uLamp, uRest; uniform float uDim, uCapture; varying vec3 vP, vN; ${FINISH}${SHADE}
-void main() { float nv = max(dot(normalize(vN), normalize(cameraPosition - vP)), 0.0); vec3 c = uLamp * mix(1.5, 3.3, nv) + uRest * 0.5; if (uCapture > 0.5) { gl_FragColor = vec4(uLamp * 14.0, 0.0); return; } gl_FragColor = vec4(finish(c * uDim * shade()), 1.0); }`;
+void main() { float nv = max(dot(normalize(vN), normalize(cameraPosition - vP)), 0.0); vec3 c = uLamp * mix(1.5, 3.3, nv) + uRest * mix(0.05, 0.16, nv); if (uCapture > 0.5) { gl_FragColor = vec4(uLamp * 14.0, 0.0); return; } gl_FragColor = vec4(finish(c * uDim * shade()), 1.0); }`;
 
 // The wall screen, as seen in the room: this same screen, very small, so there's nothing to read on it.
 const SCREEN_FRAG = `uniform vec3 uAccent, uScreen, uLamp, uRest; uniform float uDim, uCapture, uHasEnv; uniform samplerCube uEnv; varying vec3 vP; varying vec2 vU; ${FINISH}${SHADE}
@@ -205,7 +210,7 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     uShade: {value: new THREE.Vector4(...(phone ? L.shade.phone : L.shade.wall), 0)}, uSize: {value: new THREE.Vector2(1, 1)}, uTall: {value: phone ? 1 : 0},
     uLo: {value: new THREE.Vector3()}, uHi: {value: new THREE.Vector3()}, uProbe: {value: new THREE.Vector3()},
     uKind: {value: KIND.map((k) => new THREE.Vector4(...k))}, uLampMap: {value: null}, uRestMap: {value: null}, uPattern: {value: null},
-    uSkyTop: {value: new THREE.Vector3()}, uSkyLow: {value: new THREE.Vector3()}, uStars: {value: 0}, uSkyGain: {value: 1},
+    uSkyTop: {value: new THREE.Vector3()}, uSkyLow: {value: new THREE.Vector3()}, uStars: {value: 0}, uSill: {value: 1},
   };
   const sterling = makeSterling(U, FINISH);
   scene.add(sterling.group);
@@ -254,6 +259,7 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     const xs = room.outline.map((p) => p[0]), zs = room.outline.map((p) => p[1]);
     U.uLo.value.set(Math.min(...xs), 0, Math.min(...zs)); U.uHi.value.set(Math.max(...xs), room.height, Math.max(...zs));
     const w = room.window;
+    if (w) U.uSill.value = w.y[0];
     if (w) {
       const g = new THREE.PlaneGeometry(w.x[1] - w.x[0], w.y[1] - w.y[0]);
       const sky = new THREE.Mesh(g, flat(SKY_FRAG));
@@ -323,9 +329,9 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     const d = THREE.MathUtils.smoothstep(deg, -7, 12), dusk = Math.exp(-(((deg + 1) / 5) ** 2));
     const mix = (a, b) => a.map((v, i) => v * (1 - d) + b[i] * d);
     want.window.set(...mix(L.night.colour, L.day.colour)).multiplyScalar(L.night.level * (1 - d) + L.day.level * d);
-    U.uSkyTop.value.set(...mix([0.0035, 0.0062, 0.016], [0.30, 0.47, 0.78])).add(V([0.05, 0.035, 0.07]).multiplyScalar(dusk));
-    U.uSkyLow.value.set(...mix([0.010, 0.016, 0.032], [0.72, 0.80, 0.88])).add(V([0.42, 0.20, 0.09]).multiplyScalar(dusk));
-    U.uStars.value = 1 - d; U.uSkyGain.value = 1.0;
+    U.uSkyTop.value.set(...mix([0.010, 0.019, 0.055], [0.30, 0.47, 0.78])).add(V([0.05, 0.035, 0.07]).multiplyScalar(dusk));
+    U.uSkyLow.value.set(...mix([0.045, 0.070, 0.150], [0.72, 0.80, 0.88])).add(V([0.42, 0.20, 0.09]).multiplyScalar(dusk));
+    U.uStars.value = 1 - d;
     kick();
   }
   want.screen.set(0.9, 0.95, 1.0).multiplyScalar(L.screen);
@@ -445,7 +451,9 @@ export async function mountRoom({canvas, load = async () => null, phone = false,
     if (world && !alone) world.visible = U.uDim.value > 0.004;
     if (lampGlow) {
       const v = U.uLamp.value, m = Math.max(v.x, v.y, v.z, 1e-6), f = 0.62 * Math.min(1, (m / L.lamp) ** 0.5) * U.uDim.value;
-      lampGlow.userData.colour.setRGB((v.x / m) ** 0.6 * f, (v.y / m) ** 0.6 * f, (v.z / m) ** 0.6 * f);
+      const soft = (c) => (0.45 + 0.55 * (c / m) ** 0.5) * f, r = soft(v.x), g = soft(v.y), b = soft(v.z);      // paler than the lamp, as a bright light looks to the eye
+      const y = 0.2126 * r + 0.7152 * g + 0.0722 * b, sat = Math.min(1, U.uSat.value / L.colour), grey = (c) => y + (c - y) * sat;
+      lampGlow.userData.colour.setRGB(grey(r), grey(g), grey(b));
       lampGlow.visible = f > 0.01;
     }
     sterling.setLevel(level);
