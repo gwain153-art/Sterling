@@ -414,7 +414,9 @@ class Hub:
         if c in self.clients:
             self.clients.remove(c)
             if c.kind == "voice":
-                self._background(self.push_state())  # the orb loses its Voice node
+                self.voice_mode = "idle"   # it may have gone part-way through a sentence
+                self._background(self.to("wall", {"t": "mode", "mode": "idle", "voice": True}))
+                self._background(self.push_state())
 
     def _background(self, coro) -> None:
         try:
@@ -750,7 +752,7 @@ class Hub:
 
     async def _answer(self, c: Client, text: str, private: bool, intent, target, chat: int, typed: bool, turn: Turn | None) -> Result:
         self.actions.asker = (c.kind, private, c.kind in ("wall", "voice") and not typed)
-        mirror = c.kind == "phone" and not private
+        mirror = c.kind == "phone" and not private and not self.private_on
         walls = [w for w in self.clients if w.kind == "wall"]
         voices = [v for v in self.clients if v.kind == "voice"]
         # Spoken to the room: the walls show it as their own question and the voice service answers aloud.

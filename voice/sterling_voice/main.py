@@ -144,9 +144,10 @@ class Service:
     def speak(self, text: str) -> None:
         self.say_all(sentences(text))
 
-    def say_all(self, parts) -> None:
+    def say_all(self, parts) -> bool:
         """Speak each sentence `parts` yields (it may still be arriving). The next sentence is made while the
-        one before plays, so there are no gaps between them. The mic is deaf from the first word to the last."""
+        one before plays, so there are no gaps between them. The mic is deaf from the first word to the last.
+        False if there was nothing to say."""
         with self.talk:
             started = False
             ready: queue.Queue = queue.Queue(maxsize=3)
@@ -182,6 +183,7 @@ class Service:
                     th.join()
                     self.mic.mute(False)
                     self.send({"t": "mode", "mode": "idle"})
+            return started
 
     def streamed_reply(self, done: list[str]):
         """Sentences of Sterling's reply as they stream in. The finished reply ends up in done[0]."""
@@ -349,7 +351,8 @@ class Service:
             try:
                 if not self.send({"t": "say", "text": text}):
                     return
-                self.say_all(self.streamed_reply(done))
+                if not self.say_all(self.streamed_reply(done)):   # "show me the music": the screen moving was the answer
+                    self.send({"t": "mode", "mode": "idle"})
             finally:
                 self.awaiting = False
             reply = done[0] if done else ""

@@ -18,7 +18,8 @@ Whatever reads stored things takes include_private and include_quiet. screen(), 
 only places that say what those are.
 
 Private mode is the switch on his phone, for when someone else is there. While it's on the wall shows a clock, the room and
-its controls, and nothing about him at all: see Hub.snapshot and ROOM_ONLY."""
+its controls, and nothing about him at all (see Hub.snapshot, ROOM_ONLY and private_wall), and what Sterling would have said
+there without being asked goes to his phone. Asked out loud, it still answers out loud."""
 from __future__ import annotations
 
 import re
@@ -75,7 +76,7 @@ def card_for(kind: str | None, card: dict) -> dict:
 def private_wall(msg: dict) -> dict | None:
     """A message as the wall may have it in private mode: Sterling can answer aloud, but nothing said stays up to be read.
     None: not at all. Words the wall itself has to speak (there's no voice service) still go, marked not to be shown."""
-    if msg["t"] in WORDS:
+    if msg["t"] in WORDS and not msg.get("ring"):   # an alarm going off: everyone can hear it, and its buttons are on the wall
         return None
     if msg["t"] == "msg" and "chat" in msg:   # one without a chat only says why a button didn't work
         return {**msg, "text": msg["text"] if msg.get("speak") else "", "unseen": True}

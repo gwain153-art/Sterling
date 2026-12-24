@@ -329,6 +329,25 @@ def test_while_it_listens_the_wall_is_told_how_loud_he_is():
     assert len(heard) >= 3 and all(0 <= v <= 100 for v in heard)
 
 
+def test_the_wall_holds_still_while_his_words_are_worked_out():
+    """That takes the whole processor: anything the wall draws meanwhile makes him wait longer (order 29)."""
+    svc, sent = make(FakeHearing("Hey Sterling, lights off."), [SPEECH] * 9 + [QUIET] * 40, ["Off."])
+    order = []
+    svc.post = lambda m: order.append(m["t"])
+    heard = svc.hearing.transcribe
+    svc.hearing.transcribe = lambda pcm: (order.append("working it out"), heard(pcm))[1]
+    svc.turn([SPEECH] * 20)
+    assert order[order.index("hush") + 1] == "working it out" and order.count("hush") == 1
+    assert "heard" not in order[order.index("hush"):]
+
+
+def test_an_answer_with_no_words_ends_the_conversation():
+    """"Show me the music": the screen moving is the whole answer. The wall is told it's over, or it would wait for a voice."""
+    svc, sent = make(FakeHearing("Hey Sterling, show me the music."), [SPEECH] * 9 + [QUIET] * 40, [""])
+    svc.turn([SPEECH] * 20)
+    assert svc.voice.said == [] and [m["mode"] for m in sent if m["t"] == "mode"] == ["listening", "idle"]
+
+
 # ---------- the talk button on the wall ----------
 class Deaf:   # a wake word that's never heard
     def heard(self, f): return False
