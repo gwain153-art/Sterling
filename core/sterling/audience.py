@@ -15,7 +15,10 @@ What an audience may not have is never sent to it: not to its screens, and not t
 Nothing relies on asking Claude to be discreet.
 
 Whatever reads stored things takes include_private and include_quiet. screen(), offered(), asked() and ALOUD are the
-only places that say what those are."""
+only places that say what those are.
+
+Private mode is the switch on his phone, for when someone else is there. While it's on the wall shows a clock, the room and
+its controls, and nothing about him at all: see Hub.snapshot and ROOM_ONLY."""
 from __future__ import annotations
 
 import re
@@ -23,6 +26,7 @@ import re
 HIS_OWN = ("phone",)                  # a new device counts as the room until it's listed here
 QUIET_TOPICS = ("health", "money")
 KEPT = "(kept to his phone)"
+ROOM_ONLY = {"chat", "journal", "approve"}   # what the wall can't be used for while private mode is on
 ALOUD = {"include_private": False, "include_quiet": False}   # for the room without anyone asking: a briefing, every prompt
 
 
@@ -56,6 +60,15 @@ def asked(kind: str | None, private: bool) -> dict:
 def allowed(items: list[dict], include_private: bool = True, include_quiet: bool = True) -> list[dict]:
     """The ones this reader may have, by their marks."""
     return [x for x in items if (include_private or not x.get("private")) and (include_quiet or not x.get("quiet"))]
+
+
+def card_for(kind: str | None, card: dict) -> dict:
+    """What a screen may show beside an answer. In the room, something quiet keeps its place without its words even when
+    he asked for it there: saying it once isn't the same as leaving it up."""
+    items = [x if screen(kind)["include_quiet"] or not x.get("quiet") else {**x, "title": KEPT, "where": ""}
+             for x in allowed(card.get("items", []), include_private=screen(kind)["include_private"])]
+    items = [{k: v for k, v in x.items() if k not in ("quiet", "private")} for x in items]
+    return {**card, "items": items} if "items" in card else card
 
 
 def quiet_note(path: str, words) -> bool:

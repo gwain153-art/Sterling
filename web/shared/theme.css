@@ -1,0 +1,56 @@
+/* How both screens look: flat dark panels, one typeface in two weights, and one colour, which is the lamp's (accent.js).
+   The colours themselves are in look.js, which sets them here; these are only what shows before it runs. */
+@font-face{font-family:"Hanken Grotesk";src:url(/s/shared/fonts/hanken-grotesk.woff2) format("woff2");font-weight:100 900;font-display:block}
+@property --accent{syntax:"<color>";inherits:true;initial-value:#ECEAE4}
+:root{color-scheme:dark;--back:#121416;--panel:#1C1F22;--raised:#25292D;--text:#ECEAE4;--quiet:#9A9FA3;--alert:#FF3B30;--accent:#ECEAE4;
+  --type:"Hanken Grotesk",system-ui,-apple-system,sans-serif;--light:350;--firm:550;--round:16px;--fade:1s;
+  accent-color:var(--accent);transition:--accent var(--fade) linear}
+[hidden]{display:none!important}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--back);color:var(--text);font-family:var(--type);font-weight:var(--light);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+b,strong,h1,h2,h3{font-weight:var(--firm)}
+small{font-size:inherit}
+h1,h2,h3,p{margin:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;display:block}
+.scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3A4045 transparent}
+.warn{color:var(--alert)}
+.warn.soft{color:var(--text)}
+
+/* ---------- buttons ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:0 22px;border:0;border-radius:14px;background:var(--raised);color:var(--text);font-weight:var(--firm);cursor:pointer;text-align:center}
+.btn.go{background:var(--accent);color:#17191B}
+.btn.round{width:60px;min-height:60px;padding:0;border-radius:50%}
+.btn.big{width:76px;min-height:76px}
+.btn.on{color:var(--accent)}
+.btn:active{filter:brightness(1.25)}
+.btn:disabled{opacity:.4;cursor:default}
+.btn.off{color:var(--quiet)}
+
+/* a switch: what it's for, and whether it's on */
+.switch{display:flex;align-items:center;gap:16px;width:100%;min-height:56px;padding:8px 0;border:0;background:none;text-align:left;cursor:pointer}
+.switch span{flex:1}
+.switch em{display:block;font-style:normal;color:var(--quiet);font-size:.86em;line-height:1.35;margin-top:2px}
+.switch i{flex:none;position:relative;width:58px;height:34px;border-radius:17px;background:#3A4045;transition:background .2s}
+.switch i::after{content:"";position:absolute;left:4px;top:4px;width:26px;height:26px;border-radius:50%;background:var(--text);transition:transform .2s}
+.switch[aria-checked="true"] i{background:var(--accent)}
+.switch[aria-checked="true"] i::after{transform:translateX(24px);background:#17191B}
+
+/* ---------- sliders ---------- */
+.vrow{display:flex;align-items:center;gap:14px;font-variant-numeric:tabular-nums}
+.vrow>span:first-child:not(.nudge):not(.slider){flex:none;color:var(--quiet)}
+.vrow b{flex:none;width:3.1em;text-align:right;font-weight:var(--light);color:var(--quiet)}
+.slider{--v:0;position:relative;flex:1;height:48px;display:block;cursor:pointer;touch-action:none;outline-offset:0;border-radius:12px}
+.slider::before{content:"";position:absolute;left:0;right:0;top:50%;height:6px;margin-top:-3px;border-radius:3px;background:#3A4045}
+.slider .fill{position:absolute;left:0;top:50%;height:6px;margin-top:-3px;border-radius:3px;background:var(--accent);width:calc(var(--v)*1%)}
+.slider .knob{position:absolute;top:50%;left:calc(var(--v)*1%);width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--text)}
+.slider.drag .knob{width:28px;height:28px;margin:-14px 0 0 -14px}
+.vrow.hue .slider::before,.vrow.white .slider::before{height:14px;margin-top:-7px;border-radius:7px}
+.vrow.hue .slider::before{background:linear-gradient(90deg,#f33,#f93 11%,#fd3 19%,#5e4 33%,#3dd 50%,#46f 66%,#a4f 78%,#f4c 90%,#f33)}
+.vrow.white .slider::before{background:linear-gradient(90deg,#ffa54a,#ffd9a8 35%,#fff 68%,#cfe0ff)}
+.vrow.hue .fill,.vrow.white .fill{display:none}
+.vrow.hue .knob,.vrow.white .knob{width:28px;height:28px;margin:-14px 0 0 -14px;border:4px solid var(--back)}
+.nudge{flex:none;width:44px;height:48px;display:grid;place-items:center;font-size:26px;color:var(--text);cursor:pointer;border-radius:12px;background:var(--raised)}
+
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}:root{transition:none!important}}

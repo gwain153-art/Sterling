@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sterling</title>
+<link rel="icon" href="/s/phone/icon.png">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/s/classic/wall/wall.css">
+<script type="importmap">{"imports":{"three":"/s/vendor/three/three.module.min.js","three/addons/":"/s/vendor/three/addons/"}}</script>
+</head>
+<body>
+<div id="fit"><div id="stage">
+  <section id="orb" aria-label="Sterling"><canvas id="cv"></canvas><div id="labels"></div></section>
+
+  <!-- frame -->
+  <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+  <header class="bar">
+    <div class="sys"><span class="logo">STERLING</span><span class="sep">//</span><span id="where">BEDROOM</span></div>
+    <div class="badge" id="badge" hidden></div>
+    <div class="sys right"><button class="pill chatsb" id="chatsB">CHATS</button><button class="pill journb" id="journB">JOURNAL</button><button class="pill deepb" id="deep" aria-pressed="false">DEEP THINK</button><button class="pill mic" id="mic" hidden>JABRA MIC ON</button><button class="pill" id="appr" hidden><b id="apprN">0</b> AWAITING APPROVAL</button><span id="link" class="link">LINK</span><span class="ver" id="ver"></span></div>
+  </header>
+
+  <aside class="col left">
+    <div class="clock">
+      <div class="time"><span id="time">--:--</span><span class="sec" id="sec">00</span></div>
+      <div class="date" id="date"></div>
+    </div>
+    <div class="panel" id="w-cal" hidden><div class="k">Calendar</div><div id="agenda" class="agenda"></div></div>
+    <div class="panel" id="w-rem"><div class="k">Reminders</div><div id="rems" class="rems"></div></div>
+    <div class="panel" id="w-vol" hidden><div class="k">Volume</div>
+      <div class="vrow" data-which="voice" hidden><span>Voice</span><div class="slider" role="slider" tabindex="0" aria-label="Sterling's voice volume" aria-valuemin="0" aria-valuemax="100"><i class="fill"></i><i class="knob"></i></div><b></b></div>
+    </div>
+    <div class="panel phone" id="phone"><div class="k"><span>From your phone</span><span>silent</span></div><div class="q" id="pq"></div><div class="a" id="pa"></div></div>
+  </aside>
+
+  <aside class="col right">
+    <div class="devs" id="devs"></div>
+    <div class="panel" id="w-wx" hidden><div class="k">Weather</div><div class="wxnow" id="wxNow"></div><div id="fc" class="fc"></div></div>
+    <div class="panel" id="w-mail" hidden><div class="k">Mail</div><div id="mail" class="mail"></div></div>
+    <div class="panel" id="w-up" hidden><div class="k">Upgrades</div><div id="ups" class="ups"></div></div>
+  </aside>
+
+  <div class="caps">
+    <div class="state" id="state"><span class="blip"></span><span id="stateT">Idle</span></div>
+    <div class="said" id="said"></div>
+    <div class="reply" id="reply"></div>
+  </div>
+
+  <div class="sheet" id="apprSheet" hidden role="dialog" aria-label="Waiting for your approval">
+    <div class="panel"><div class="k">Waiting for your approval</div><div id="apprList" class="alist"></div>
+      <button class="shut" id="apprClose">Close</button></div>
+  </div>
+  <div class="sheet chats" id="chatSheet" hidden role="dialog" aria-label="Chats">
+    <div class="panel cbox">
+      <div class="clist"><button class="cnew" id="cNew">+ New chat</button><div id="cList"></div><button class="shut" id="cClose">Close</button></div>
+      <div class="cpane"><div class="chead" id="cHead">Hey Sterling</div><div class="clog" id="cLog"></div>
+        <form class="cform" id="cForm" autocomplete="off"><textarea id="cIn" rows="1" aria-label="Message" placeholder="Type to Sterling" spellcheck="false"></textarea><button type="button" class="stop" id="cStop">Stop</button><button>Send</button></form></div>
+    </div>
+  </div>
+  <div class="sheet chats journal" id="jSheet" hidden role="dialog" aria-label="Work journal">
+    <div class="panel cbox">
+      <div class="clist"><div class="chead">Work journal</div>
+        <form class="jfind" id="jFind" autocomplete="off"><input id="jQ" aria-label="Search words" placeholder="Search words" spellcheck="false"><input id="jDay" type="date" aria-label="Date"></form>
+        <div id="jList"></div><button class="shut" id="jClose">Close</button></div>
+      <div class="cpane"><div class="chead" id="jHead">Journal</div><div class="clog jpane" id="jPane"></div>
+        <div class="jbar" id="jBar"></div></div>
+    </div>
+  </div>
+  <div class="conn" id="conn" hidden>Reconnecting to Sterling…</div>
+  <form class="ask" id="ask" hidden autocomplete="off"><input id="askIn" aria-label="Ask Sterling" placeholder="Ask Sterling" spellcheck="false"><span>Enter to send · Esc to close</span></form>
+</div></div>
+<script type="module" src="/s/classic/wall/wall.js"></script>
+</body>
+</html>

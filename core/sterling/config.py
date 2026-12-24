@@ -57,6 +57,7 @@ class Settings:
     deep_model: str = "claude-opus-5-5"   # answers while Deep Think is on
     host_socket: Path | None = None  # the host helper (deploy/host-helper.py): restarts, settings, the browser
     browser_cdp: str = "http://127.0.0.1:9333"   # Sterling's own Chrome window, started by the host helper
+    look: str = "new"              # which screens to serve: "new", or "classic" for the ones before the 3D room
 
     @property
     def demo(self) -> bool:
@@ -108,4 +109,5 @@ def load_settings() -> Settings:
         embed_models=os.getenv("EMBED_MODELS", "").strip() or None,
         deep_model=os.getenv("STERLING_DEEP_MODEL", "").strip() or "claude-opus-5-5",
         host_socket=Path(os.getenv("DATA_DIR", root / "data")) / "host" / "helper.sock",
+        look="classic" if os.getenv("LOOK", "").strip().lower() == "classic" else "new",
     )

@@ -32,7 +32,7 @@ One row per work order. States: not started, building, waiting for approval, liv
 | 26 | Guitar rig | not started | | |
 | 27 | Prove it | not started | | |
 | 28 | A proper https address (only if something needs it) | not started | | |
-| 29 | The new look | not started | | |
+| 29 | The new look | in progress on branch `new-look`, not live | | Speed test on the real screen: 60 frames a second gliding, none drawn at rest. Words from speech: 1.55 s with the page closed or at rest, 2.4 s while the whole view was redrawn for talking, so now only Sterling is drawn then and nothing at all while words are worked out. The wall and phone pages are still to be rewritten. |
 
 ## Notes for the next session
 

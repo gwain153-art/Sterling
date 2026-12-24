@@ -16,9 +16,10 @@ import threading
 import time
 import urllib.parse
 
+import numpy as np
 import websockets
 
-from .audio import FRAME_MS, Mic, Ring, Speaker, chime
+from .audio import FRAME_MS, RATE, Mic, Ring, Speaker, chime, loudness
 from .listen import Endpointer
 from .text import for_speech, sentences, split_wake, worth_sending
 
@@ -34,6 +35,10 @@ TAIL_MS = 800       # quiet after speech that means George has finished (was 1.2
 # ends a stretch (people pause to think), and a long one is cut so it reaches the screens while he's still talking.
 JOT_TAIL = 1500
 JOT_MAX = 30000
+
+LEVEL_MS = 40       # how finely the wall is told how loud Sterling's voice is
+HEARD_EVERY = 3     # frames of his voice (90 ms) between tellings of how loud it is
+LISTEN_WITHIN = 3   # seconds a press of the talk button still counts, if Sterling was busy when it came
 
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")   # as text.sentences splits
 
@@ -53,6 +58,7 @@ class Service:
         self.awaiting = False
         self.journal = False           # a work journal entry is open: write down everything, no wake word
         self.talk = threading.Lock()   # one utterance at a time
+        self.pressed = 0.0             # when the talk button on the wall was last pressed
 
     # ---------- talking to Sterling core ----------
     def send(self, msg: dict) -> bool:
@@ -65,6 +71,19 @@ class Service:
         except Exception as e:
             log.warning("couldn't reach Sterling core: %s", e)
             return False
+
+    def post(self, msg: dict) -> None:
+        """Send without waiting: for what's only worth having now, such as how loud the voice is."""
+        ws, loop = self.ws, self.loop
+        if ws is None or loop is None:
+            return
+
+        async def go():
+            try:
+                await ws.send(json.dumps(msg))
+            except Exception:
+                pass   # the connection is going: connect_forever says so
+        asyncio.run_coroutine_threadsafe(go(), loop)
 
     async def connect_forever(self) -> None:
         self.loop = asyncio.get_running_loop()
@@ -112,6 +131,8 @@ class Service:
             log.info("voice volume %d%%", round(self.speaker.volume * 100))
         elif t == "reminder" and not self.night:
             self.speak_later(f"Reminder: {m.get('text', '')}")
+        elif t == "listen":                      # the talk button on the wall
+            self.pressed = time.monotonic()
         elif t == "journal":                     # "start my work journal" / "end journal"
             self.journal = bool(m.get("on"))
             log.info("work journal %s", "open: writing down everything" if self.journal else "closed")
@@ -133,6 +154,8 @@ class Service:
             def player():
                 for pcm, rate in iter(ready.get, None):
                     try:
+                        if self.speaker.volume > 0:
+                            self.post({"t": "level", "ms": LEVEL_MS, "v": loudness(pcm, rate, LEVEL_MS)})   # as it starts to play
                         self.speaker.play(pcm, rate)
                     except Exception:
                         log.exception("couldn't play")
@@ -194,15 +217,20 @@ class Service:
         threading.Thread(target=go, daemon=True).start()
 
     # ---------- listening ----------
-    def capture(self, ep: Endpointer, frames: list[bytes] = ()) -> tuple[str, bytes]:
-        """Run frames (any already heard, then the microphone) through the endpointer until it decides."""
+    def capture(self, ep: Endpointer, frames: list[bytes] = (), show: bool = False) -> tuple[str, bytes]:
+        """Run frames (any already heard, then the microphone) through the endpointer until it decides.
+        show: the wall sees how loud he is meanwhile, so he can tell he's being heard."""
         for f in frames:
             if (end := ep.feed(f)) is not None:
                 return end, b"".join(ep.frames)
+        n = 0
         while True:
             f = self.mic.read(timeout=2.0)
             if f is None:
                 return "nothing", b""
+            n += 1
+            if show and n % HEARD_EVERY == 0:
+                self.post({"t": "heard", "v": loudness(np.frombuffer(f, np.int16), RATE, FRAME_MS)[0]})
             if (end := ep.feed(f)) is not None:
                 return end, b"".join(ep.frames)
 
@@ -220,6 +248,13 @@ class Service:
             f = self.mic.read()
             if f is None:
                 continue
+            if self.pressed:
+                asked, self.pressed = time.monotonic() - self.pressed < LISTEN_WITHIN, 0.0
+                if asked:
+                    self.take_request()
+                    ring.take()
+                    self.wake.reset()
+                    continue
             ring.add(f)
             if self.wake.heard(f):
                 try:
@@ -228,6 +263,20 @@ class Service:
                     log.exception("voice turn failed")
                     self.send({"t": "mode", "mode": "idle"})
                 self.wake.reset()
+
+    def take_request(self) -> None:
+        """The talk button: the same as hearing "Hey Sterling", without the words."""
+        try:
+            self.send({"t": "mode", "mode": "listening"})
+            self.ding()
+            request = self.hear_request()
+            if request is None:
+                self.send({"t": "mode", "mode": "idle"})
+            else:
+                self.ask(request)
+        except Exception:
+            log.exception("voice turn failed")
+            self.send({"t": "mode", "mode": "idle"})
 
     def turn(self, before: list[bytes]) -> None:
         """The wake word was (probably) just said. `before` is the last two seconds, which hold it."""
@@ -249,14 +298,15 @@ class Service:
         self.ding()
         # The wake word ends `before`, which may start with silence: keep it as audio, but only let live audio
         # decide when George has finished (a quiet start used to end the recording at once).
-        end, audio = self.capture(Endpointer(self.is_speech, started=True, tail_ms=TAIL_MS), heard)
+        end, audio = self.capture(Endpointer(self.is_speech, started=True, tail_ms=TAIL_MS), heard, show=True)
         audio = b"".join(before) + audio
-        found, request = split_wake(self.hearing.transcribe(audio)) if audio else (False, "")
+        found, request = split_wake(self.words(audio)) if audio else (False, "")
         if not found:  # Vosk woke on something that wasn't "Sterling" (a TV, "darling"...)
             log.info("false wake")
             self.send({"t": "mode", "mode": "idle"})
             return
         if not worth_sending(request):  # just "Hey Sterling": wait for the request itself
+            self.send({"t": "mode", "mode": "listening"})
             request = self.hear_request()
             if request is None:
                 self.send({"t": "mode", "mode": "idle"})
@@ -279,11 +329,16 @@ class Service:
         return sum(1 for f in before if self.is_speech(f)) >= NOISY * full
 
     def hear_request(self, wait_ms: int = 6000) -> str | None:
-        end, audio = self.capture(Endpointer(self.is_speech, wait_ms=wait_ms))
+        end, audio = self.capture(Endpointer(self.is_speech, wait_ms=wait_ms), show=True)
         if end == "nothing":
             return None
-        text = self.hearing.transcribe(audio)
+        text = self.words(audio)
         return text if worth_sending(text) else None
+
+    def words(self, audio: bytes) -> str:
+        """What he said. It takes every core for a second or two, so the wall is told to hold still meanwhile."""
+        self.post({"t": "hush"})
+        return self.hearing.transcribe(audio)
 
     def ask(self, text: str) -> None:
         for _ in range(1 + FOLLOW_UPS):
