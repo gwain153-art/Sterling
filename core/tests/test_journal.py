@@ -204,11 +204,11 @@ def test_plain_title_and_the_open_entry_kept_in_memory():
 
 def test_both_screens_have_the_section_in_the_same_hud_as_the_rest():
     # It was built in black and white; George asked for it to match the rest of the screens (21 Dec 2026).
-    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
+    c = TestClient(create_app(settings(pin="", look="classic"), memory=Memory(":memory:"), background=False))
     phone, wall = c.get("/phone").text, c.get("/wall").text
     assert 'id="journal"' in phone and "Work journal" in phone and "mono" not in phone
     assert 'id="jSheet"' in wall and "JOURNAL" in wall
-    for css in (c.get("/s/phone/phone.css").text, c.get("/s/wall/wall.css").text):
+    for css in (c.get("/s/classic/phone/phone.css").text, c.get("/s/classic/wall/wall.css").text):
         j = css[css.index("/* work journal"):]
         j = j[:j.index("\n\n")] if "\n\n" in j else j
         assert "the same ice-blue HUD" in j and "#fff" not in j and "255,255,255" not in j and "#bdbdbd" not in j

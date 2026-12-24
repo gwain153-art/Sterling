@@ -160,17 +160,17 @@ async def test_the_wall_never_sees_private_phone_chats():
 
 
 def test_chats_tab_on_phone_and_wall_in_the_same_colours_as_the_rest():
-    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
+    c = TestClient(create_app(settings(pin="", look="classic"), memory=Memory(":memory:"), background=False))
     phone, wall = c.get("/phone").text, c.get("/wall").text
     assert 'id="chatsBtn"' in phone and 'id="newChat"' in phone and 'id="chatList"' in phone and 'id="ctitle"' in phone
     assert 'id="chatsB"' in wall and 'id="cNew"' in wall and 'id="cList"' in wall and 'id="cIn"' in wall
-    for js in (c.get("/s/phone/phone.js").text, c.get("/s/wall/wall.js").text):
+    for js in (c.get("/s/classic/phone/phone.js").text, c.get("/s/classic/wall/wall.js").text):
         assert 'op: "new"' in js and 'op: "open"' in js and 'op: "rename"' in js and "chat: shown" in js
         ask = next(line for line in js.splitlines() if 'act === "delete"' in line)
         assert 'op: "delete"' not in ask and "asks first" in ask                  # Delete only asks...
         sure = next(line for line in js.splitlines() if 'act === "really"' in line)
         assert 'link.send({t: "chat", op: "delete", id})' in sure                  # ...the second tap deletes
-    pcss, wcss = c.get("/s/phone/phone.css").text, c.get("/s/wall/wall.css").text
+    pcss, wcss = c.get("/s/classic/phone/phone.css").text, c.get("/s/classic/wall/wall.css").text
     for part in (pcss[pcss.index("/* chats"):], wcss[wcss.index("/* chats"):wcss.index("/* upgrades Sterling")]):
         part = re.sub(r"/\*.*?\*/", "", part, flags=re.S)
         assert "--ice" in part and "#fff" not in part and "#000;" not in part and "--red" not in part   # red stays for alerts

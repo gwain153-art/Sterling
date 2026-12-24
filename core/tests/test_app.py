@@ -23,8 +23,8 @@ def test_pin_required_off_box_and_pages_served():
 
 def test_volume_sliders_cannot_get_stuck_mid_drag():
     """A drag must end however the touch ends, or the slider ignores every update until the wall is reloaded."""
-    app = create_app(settings(pin=""), memory=Memory(":memory:"), background=False)
-    js = TestClient(app).get("/s/shared/fmt.js").text
+    app = create_app(settings(pin="", look="classic"), memory=Memory(":memory:"), background=False)
+    js = TestClient(app).get("/s/classic/shared/fmt.js").text
     drag = js[js.index('box.addEventListener("pointerdown"'):js.index("let keyTimer")]
     assert 'addEventListener("pointerup", up)' in drag and 'removeEventListener("pointerup", up)' in drag
     assert 'sl.addEventListener("lostpointercapture", up)' in drag   # the browser dropping the touch
@@ -34,11 +34,11 @@ def test_volume_sliders_cannot_get_stuck_mid_drag():
     assert ".slider.drag" not in js                                   # updates skip only a live drag
 
 def test_skip_button_is_in_the_soundbar_tile_not_by_the_music_slider():
-    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
-    fmt = c.get("/s/shared/fmt.js").text
+    c = TestClient(create_app(settings(pin="", look="classic"), memory=Memory(":memory:"), background=False))
+    fmt = c.get("/s/classic/shared/fmt.js").text
     assert 'class="skip"' in fmt and "d.id === s.volume.music" in fmt   # only on the speaker the slider controls
     assert ".skip" not in fmt[fmt.index("export function bindVolume"):]  # gone from the volume rows
-    for page, js in (("/wall", "/s/wall/wall.js"), ("/phone", "/s/phone/phone.js")):
+    for page, js in (("/wall", "/s/classic/wall/wall.js"), ("/phone", "/s/classic/phone/phone.js")):
         assert "skip" not in c.get(page).text.lower()
         src = c.get(js).text
         assert "isMusic(s, d)" in src and "SKIP" in src                # drawn in the Soundbar's tile
@@ -47,8 +47,8 @@ def test_skip_button_is_in_the_soundbar_tile_not_by_the_music_slider():
     assert "export function skipOnce" in fmt and "SKIP_LOCK_MS" in fmt
 
 def test_music_slider_is_in_the_soundbar_tile_on_wall_and_phone():
-    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
-    fmt = c.get("/s/shared/fmt.js").text
+    c = TestClient(create_app(settings(pin="", look="classic"), memory=Memory(":memory:"), background=False))
+    fmt = c.get("/s/classic/shared/fmt.js").text
     row = fmt[fmt.index("export const MUSIC_ROW"):fmt.index("// One press, one song")]
     assert 'data-which="music"' in row and 'role="slider"' in row and 'aria-label="Music volume"' in row
     assert 'data-nudge="volume_down"' in row and 'data-nudge="volume_up"' in row       # the down and up buttons
@@ -56,32 +56,32 @@ def test_music_slider_is_in_the_soundbar_tile_on_wall_and_phone():
     assert "holds[which]" in fmt and "row.dataset.held" not in fmt   # the value just set survives a redraw
     assert 'which !== "music"' in fmt                                # shows even before the speaker reports a volume
     assert 'hasAttribute("data-which")) return' in fmt               # patch() leaves a volume row to renderVolume
-    for page, js, box in (("/wall", "/s/wall/wall.js", "devs"), ("/phone", "/s/phone/phone.js", "tiles")):
+    for page, js, box in (("/wall", "/s/classic/wall/wall.js", "devs"), ("/phone", "/s/classic/phone/phone.js", "tiles")):
         html, src = c.get(page).text, c.get(js).text
         assert 'data-which="music"' not in html and 'data-which="voice"' in html   # voice stays in its panel
         assert "MUSIC_ROW" in src and "isMusic(s, d)" in src and "SKIP" in src     # slider and skip, in the same tile
         assert f'bindVolume($("{box}")' in src and "renderVolume(" in src
         assert "patch(box," in src and "box.innerHTML" not in src      # tiles change in place: a slider is never pulled from under a finger
         assert 'e.target.closest(".vrow")) return' in src              # dragging doesn't also play/pause the tile
-    for css in ("/s/wall/wall.css", "/s/phone/phone.css"):
+    for css in ("/s/classic/wall/wall.css", "/s/classic/phone/phone.css"):
         s = c.get(css).text
         assert ".nudge{" in s and "background:#000;border:1px solid #fff" in s[s.index(".nudge{"):]   # Mono black and white
         assert ".vrow>span:not([class])" in s                          # label width doesn't squash the slider
-    assert ".tile.music,.tile.wide{grid-column:1/-1}" in c.get("/s/phone/phone.css").text
+    assert ".tile.music,.tile.wide{grid-column:1/-1}" in c.get("/s/classic/phone/phone.css").text
 
 
 def test_weather_on_wall_and_phone_and_the_zoomed_out_wall_keeps_touch_targets_big():
     import re
-    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
-    fmt = c.get("/s/shared/fmt.js").text
+    c = TestClient(create_app(settings(pin="", look="classic"), memory=Memory(":memory:"), background=False))
+    fmt = c.get("/s/classic/shared/fmt.js").text
     assert "export const wxCond" in fmt and "export const wxDay" in fmt and "export const wxTemps" in fmt
     wall, phone = c.get("/wall").text, c.get("/phone").text
     assert 'id="w-wx"' in wall and 'id="fc"' in wall and 'id="wx"' not in wall   # a Weather panel, not the old line
     assert 'id="weather"' in phone and 'id="closeWeather"' in phone
-    assert "s.forecast" in c.get("/s/wall/wall.js").text
-    pjs = c.get("/s/phone/phone.js").text
+    assert "s.forecast" in c.get("/s/classic/wall/wall.js").text
+    pjs = c.get("/s/classic/phone/phone.js").text
     assert "s.forecast" in pjs and 'data-wx="1"' in pjs and "t.dataset.wx" in pjs
-    css = c.get("/s/wall/wall.css").text
+    css = c.get("/s/classic/wall/wall.css").text
     px = lambda sel, prop: int(re.search(re.escape(sel) + r"\{[^}]*?" + prop + r":(\d+)px", css).group(1))
     assert px(".slider", "height") >= 48 and px(".skip", "height") >= 40   # still easy to hit
     assert px(".time", "font-size") < 118 and px(".v", "font-size") < 34   # smaller than before
