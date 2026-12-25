@@ -149,6 +149,55 @@ def fmt_cal(e: dict, now: dt.datetime | None = None) -> str:
     return f"{when}: {KEPT if e.get('kept') else e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
 
 
+def cal_days(e: dict) -> tuple[dt.date, dt.date]:
+    """The first and last day of an event. One that runs past midnight but lasts under a day counts as its first day."""
+    start = dt.datetime.fromisoformat(e["start"]).astimezone()
+    if not e.get("end"):
+        return start.date(), start.date()
+    end = dt.datetime.fromisoformat(e["end"]).astimezone()
+    if e.get("all_day"):   # Google's all-day end is the day after
+        return start.date(), max(start.date(), end.date() - dt.timedelta(days=1))
+    return start.date(), end.date() if end - start >= dt.timedelta(days=1) else start.date()
+
+
+# How George puts a date when he changes an event. Loose: a guess, or a weekend, which could be either day or both.
+_LOOSE = re.compile(r"\b(?:i (?:think|guess|suppose|reckon)|maybe|perhaps|probably|possibly|some ?time|not sure|or so|weekend)\b", re.I)
+_YES = re.compile(r"\s*(?:yes|yeah|yep|yup|correct|exactly|perfect|sure|ok|okay|go ahead|do it|that'?s (?:right|it))\b", re.I)
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+_DAY_NAMED = re.compile(
+    r"\b(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|today|tonight|tomorrow"
+    r"|\d{1,2}(?:st|nd|rd|th)|\d{1,2} (?:of )?" + _MONTH + r"|" + _MONTH + r" \d{1,2}|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d"
+    r"|\w+(?:teenth|tieth)|(?:twenty|thirty)[- ](?:first|second|third|\w+th)|(?:christmas|boxing|new year'?s) (?:day|eve)"
+    r"|(?:a|one|two|three|four|five|six|\d+) (?:more |extra )?(?:day|night|week|fortnight|month)s?)\b", re.I)
+_ORDINALS = ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth "
+             "sixteenth seventeenth eighteenth nineteenth twentieth").split()
+
+
+def _in_full(text: str, days, weekday: bool = False) -> bool:
+    """Whether the text gives every one of these days by number (or in words, as said aloud) and month, and by weekday too."""
+    def has(d: dt.date) -> bool:
+        word = (_ORDINALS[d.day - 1] if d.day <= 20 else "thirtieth" if d.day == 30 else
+                f"{'twenty' if d.day < 30 else 'thirty'}[- ]{_ORDINALS[d.day % 10 - 1]}")
+        number = rf"(?<![\d:])0?{d.day}(?:st|nd|rd|th)?(?![\d:])\b|(?<!twenty[- ])(?<!thirty[- ])\b{word}\b"
+        return bool(re.search(number, text, re.I) and re.search(rf"\b(?:{d:%b}|{d:%B})\b", text, re.I)
+                    and (not weekday or re.search(rf"\b{d:%A}\b", text, re.I)))
+    return all(has(d) for d in days)
+
+
+def date_agreed(days, said: str, reply: str = "", before: str = "") -> bool:
+    """Whether George has settled on these days for an event. said: his latest words; reply: what Sterling said just
+    before them; before: what he had said before that."""
+    if _in_full(said, days):
+        return True
+    loose = bool(_LOOSE.search(said))
+    if _in_full(reply, days, weekday=True) and (_YES.match(said) or not loose):
+        return True
+    if loose:
+        return False
+    # "Friday", then "What time?", then "3pm": the day he gave before Sterling's question still stands
+    return bool(_DAY_NAMED.search(said) or ("?" in reply and _DAY_NAMED.search(before) and not _LOOSE.search(before)))
+
+
 # Google Calendar's event colours (colorId), by their names in Google and plain ones.
 COLOURS = {"lavender": "1", "sage": "2", "grape": "3", "flamingo": "4", "banana": "5", "tangerine": "6", "peacock": "7",
            "graphite": "8", "blueberry": "9", "basil": "10", "tomato": "11", "light purple": "1", "light green": "2",
@@ -213,9 +262,9 @@ def fmt_repeat(recurrence: list[str]) -> str:
     return out
 
 
-def fmt_cal_full(e: dict) -> str:
+def fmt_cal_full(e: dict, now: dt.datetime | None = None) -> str:
     """fmt_cal plus what else is set on a Google event: repeat, reminders, colour, guests, calendar."""
-    out = [fmt_cal(e)]
+    out = [fmt_cal(e, now)]
     if e.get("location"):
         out.append(f"at {e['location']}")
     if e.get("recurrence"):
@@ -2015,9 +2064,11 @@ class Actions:
     async def cal_change(self, event_id: str, title: str | None = None, start: str | None = None, end: str | None = None,
                          all_day: bool | None = None, location: str | None = None, notes: str | None = None,
                          repeat: dict | str | None = None, reminders: list | None = None, colour: str | None = None,
-                         attendees: list | None = None, calendar: str | None = None, scope: str = "this") -> Result:
+                         attendees: list | None = None, calendar: str | None = None, scope: str = "this",
+                         said: tuple | None = None) -> Result:
         """Change an event. scope "this" changes one occurrence of a repeating event, "all" the whole series; a new repeat
-        rule or another calendar always applies to the whole series (that's where Google keeps them)."""
+        rule or another calendar always applies to the whole series (that's where Google keeps them).
+        said: George's words, for date_agreed. With them, the event only goes to other days once he has settled on those."""
         if not self._google_cal():
             return fail("I can't change an event until Google is connected (Home Assistant's calendar link can only add and "
                         f"delete): http://localhost:8000{CONNECT_PATH} on the box.")
@@ -2025,13 +2076,12 @@ class Actions:
             extras = self._cal_extras(repeat, reminders, colour, attendees)
         except BadInput as e:
             return fail(str(e))
+        now = dt.datetime.now().astimezone()
 
         async def work():
             old = await self.gmail.get_event(event_id)
             if old["series"] and (scope == "all" or "recurrence" in extras or calendar):
                 old = await self.gmail.get_event(old["series"])
-            if self.private and (title or location is not None or notes is not None):   # new words from a private chat
-                self.mem.mark_event_private(title or old["summary"])
             series = bool(old["recurrence"])
             body: dict = dict(extras)
             if title:
@@ -2060,6 +2110,14 @@ class Actions:
                         length = dt.timedelta(days=1) if whole else dt.timedelta(hours=1)
                     e = self._plus(s, whole, length)
                 body["start"], body["end"] = self._cal_time(s, whole), self._cal_time(e, whole)
+                if said is not None and not series:
+                    want = {**old, "all_day": whole, **{k: body[k].get("dateTime") or body[k]["date"] for k in ("start", "end")}}
+                    if cal_days(want) != cal_days(old) and not date_agreed(cal_days(want), *said):
+                        raise GmailError(f"Nothing has been changed: George hasn't given an exact date. It's still {fmt_cal(old, now)}. "
+                                         f"You asked for {fmt_cal(want, now)}. Ask him to confirm the new weekday and date in full (first "
+                                         "and last day if it's several), and change it only once he has.")
+            if self.private and (title or location is not None or notes is not None):   # new words from a private chat
+                self.mem.mark_event_private(title or old["summary"])
             dest = await self._calendar(calendar) if calendar else None
             if dest and not dest.get("writable", True):
                 raise GmailError(f"His \"{dest['name']}\" calendar is read-only.")
@@ -2076,7 +2134,7 @@ class Actions:
             old, new = pair
             what = ("the whole repeating series " if old["recurrence"] else
                     "just this occurrence of " if old["series"] else "")
-            return self._cal_done(f"Changed {what}\"{old['summary']}\": now {fmt_cal_full(new)}.{self._on_wall(new)}")
+            return self._cal_done(f"Changed {what}\"{old['summary']}\": now {fmt_cal_full(new, now)}.{self._on_wall(new)}")
         try:
             return await self._gmail(work, done)
         except ValueError:

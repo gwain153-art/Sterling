@@ -3,10 +3,10 @@ import datetime as dt
 
 import pytest
 
-from sterling.actions import fmt_cal
+from sterling.actions import date_agreed, fmt_cal
 from sterling.brain import PERSONA, tools_for
-from test_gmail import cal_hub
-from test_private import WORD, join, make, say
+from test_gmail import GoogleCal, cal_hub, connected
+from test_private import WORD, join, make, result, say
 
 NOW = dt.datetime(2026, 12, 25, 12, 0).astimezone()
 
@@ -75,6 +75,63 @@ async def test_a_private_entry_that_is_over_isnt_given_away(tmp_path):
     for args in (ask, {**ask, "query": WORD[:6]}):
         heard = await say(hub, voice, "what's on", ("calendar_find", args))
         assert WORD not in heard and "already over" not in heard
+
+
+@pytest.mark.asyncio
+async def test_a_loose_date_moves_nothing_until_the_full_one_is_agreed(tmp_path):
+    hub = make(tmp_path)
+    hub.actions.gmail, google = connected(tmp_path, GoogleCal())
+    phone, = await join(hub, "phone")
+    before = {"id": "trip", "summary": "Dad visiting", "start": {"date": "2027-03-06"}, "end": {"date": "2027-03-07"}}
+    google.events = {"trip": before}
+    change = ("calendar_change", {"id": "trip", "start": "2027-03-06", "end": "2027-03-07"})
+
+    async def changes(words, reply):
+        heard = result(await say(hub, phone, words, change, reply=reply))
+        return heard, google.events["trip"] != before
+
+    heard, moved = await changes("actually the whole weekend", "Which weekend?")
+    assert not moved and "Nothing has been changed" in heard and "still Saturday 06 March 2027" in heard
+    heard, moved = await changes("i think he meant that weekend", "So Saturday 6 March to Sunday 7 March?")
+    assert not moved and "Nothing has been changed" in heard
+    assert not [c for c in google.calls if c[0] in ("PATCH", "POST", "DELETE")]
+    heard, moved = await changes("yes that's right, both days", "Done.")
+    assert moved and google.events["trip"]["end"] == {"date": "2027-03-08"}
+    assert "Saturday 06 March 2027" in heard and "Sunday 07 March 2027" in heard      # the final dates, to read out
+
+
+SAT, SUN = dt.date(2027, 3, 6), dt.date(2027, 3, 7)
+
+
+@pytest.mark.parametrize("said, reply, before, agreed", [
+    ("move it to saturday", "", "", True),
+    ("push it back a week", "", "", True),
+    ("the whole weekend, 6th to 7th of March", "", "", True),
+    ("3pm", "What time?", "move it to saturday", True),
+    ("yes, that weekend", "Saturday 6 to Sunday 7 March?", "", True),
+    ("yes", "Saturday the sixth to Sunday the seventh of March?", "", True),
+    ("yes", "Saturday the twenty-sixth to Sunday the twenty-seventh of March?", "", False),   # other days
+    ("yes", "The whole weekend?", "the whole weekend", False),
+    ("maybe saturday", "", "", False),
+    ("next week instead", "It's on Saturday.", "when is it on saturday", False),
+    ("i think he meant that weekend", "Saturday 6 to Sunday 7 March?", "", False),
+    ("", "", "", False),
+])
+def test_when_a_date_is_agreed(said, reply, before, agreed):
+    assert date_agreed((SAT, SUN), said, reply, before) is agreed
+
+
+@pytest.mark.asyncio
+async def test_a_new_time_on_the_same_day_needs_no_date(tmp_path):
+    hub, google = cal_hub(tmp_path)
+    r = await hub.actions.cal_change("e1", start="2026-12-14T11:00", said=("make it 11", "", ""))
+    assert r.ok and "Monday 14 December 2026" in r.reply
+    r = await hub.actions.cal_change("e1", start="2026-12-15T11:00", said=("make it later", "", ""))
+    assert not r.ok and google.events["e1"]["start"]["dateTime"] == "2026-12-14T11:00:00"
+
+
+def test_claude_is_told_to_confirm_loose_dates():
+    assert "I think he meant that weekend" in PERSONA and "confirm the exact new weekday and date" in PERSONA
 
 
 def test_claude_is_told_to_use_the_labels():
