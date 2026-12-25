@@ -845,7 +845,7 @@ async def test_private_mode_leaves_nothing_about_him_on_the_wall(tmp_path):
     room.phone = {"battery": 50, "charging": False, "focus": WORD, "sleep": False}
     await say(hub, phone, f"a few things about {WORD}", ("add_reminder", {"text": f"Ring {WORD}", "when": "in 2 minutes"}),
               ("request_change", {"title": f"A {WORD} button", "details": f"Add a {WORD} button."}),
-              ("request_change", {"title": f"Another {WORD} button", "details": f"Add another {WORD} button."}),
+              ("request_change", {"title": f"Another {WORD} button", "details": f"Add another {WORD} button.", "anyway": True}),
               ("pending_request", {"action": "save", "text": f"Book {WORD}: the site was down"}))
     await hub.approve(phone, hub.mem.approvals()[0]["id"], True)
     hub.mem.add_missed(f"put {WORD} on")

@@ -200,7 +200,11 @@ class Ideas:
         idea = self.mem.take_idea(iid)
         if not idea:
             return fail("That idea has gone.")
-        return self.a.request_change(idea["title"], idea["details"])
+        similar = self.a.similar_upgrades(idea["title"])
+        r = self.a.request_change(idea["title"], idea["details"], anyway=True)   # he tapped it, so it goes in, and he's told
+        if r.ok:
+            r.reply = "In your approvals" + (f". There's already a similar one: {similar}." if similar else "")
+        return r
 
     def dismiss(self, iid: int) -> Result:
         self.mem.drop_idea(iid)

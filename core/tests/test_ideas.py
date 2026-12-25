@@ -78,7 +78,9 @@ async def test_asking_for_an_idea_makes_exactly_one_approval(tmp_path):
     assert not list((tmp_path / "upgrades").glob("*.json"))   # nothing queued until the approval is approved
     await hub.handle(phone, {"t": "idea", "id": first["id"], "action": "propose"})
     assert len(hub.mem.approvals()) == 1                         # can't be proposed twice
-    assert phone.ws.of("toast")[-1]["text"] == "That idea has gone."
+    assert [t["text"] for t in phone.ws.of("toast")] == ["In your approvals", "That idea has gone."]
+    await hub.handle(phone, {"t": "idea", "id": hub.ideas.list()[0]["id"], "action": "propose"})     # much the same title
+    assert len(hub.mem.approvals()) == 2 and 'already a similar one: "Idea number 1"' in phone.ws.of("toast")[-1]["text"]
 
 
 @pytest.mark.asyncio

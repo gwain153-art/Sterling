@@ -46,6 +46,8 @@ MA_RECONNECT = (60, 3)  # after that restart, wait up to this many seconds for i
 RESTARTED = "(still failing after restarting Music Assistant)"
 CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
 PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
+TITLE_CLOSE = 0.85      # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
+TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
 SONG_CHOICES = 8        # how many versions of a song Claude is given to pick from
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
@@ -335,6 +337,12 @@ def name_score(want: str, name: str) -> float:
     ws, ns = set(w.split()), set(n.split())
     near = sum(1 for x in ws if x in ns or any(SequenceMatcher(None, x, y).ratio() >= 0.8 for y in ns))
     return max(ratio, 0.9 * near / len(ws) if near == len(ws) else 0.6 * near / len(ws))
+
+
+def title_score(a: str, b: str) -> float:
+    """How alike two upgrade titles are, 0-1, whichever is the longer: "Add a weather tile" / "Weather tile on the wall"."""
+    a, b = (" ".join(w for w in _norm_name(t).split() if w not in TITLE_FILLER) for t in (a, b))
+    return max(name_score(a, b), name_score(b, a))
 
 
 def _ago(seconds: float) -> str:
@@ -1552,17 +1560,31 @@ class Actions:
             for d in days]
         return Result("\n".join(lines), ["Weather"], card={"kind": "weather", "now": self.room.weather, "days": days})
 
-    def request_change(self, title: str, details: str) -> Result:
-        """One upgrade = one approval. Nothing runs until George taps Approve on that item."""
+    def request_change(self, title: str, details: str, anyway: bool = False) -> Result:
+        """One upgrade = one approval. Nothing runs until George taps Approve on that item.
+        If a similar one is already open, it isn't proposed unless anyway; either way the reply says so."""
         title = title.strip().rstrip(".")[:120]
         details = details.strip()
         if not title or not details:
             return fail("I need a title and the full details of the change.")
+        similar = self.similar_upgrades(title)
+        if similar and not anyway:
+            return fail(f"Not proposed yet, because there's already a similar upgrade: {similar}. Tell George, and ask whether to "
+                        "leave it at that, change the one that's there, or propose this as well (anyway true).")
         self._approval(f"Upgrade: {title}", details[:4000], {"kind": "upgrade", "title": title, "details": details[:8000]})
         return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there."
+                      + (f" There's already a similar one: {similar}." if similar else "")
                       + (" It stays off the wall, but once it's built, its title and what changed go into the code's history on "
                          "GitHub: tell him, if they say anything private." if self.private else ""),
                       ["Claude Code", "Phone"], changed=True)
+
+    def similar_upgrades(self, title: str) -> str:
+        """The open upgrades (waiting for approval, or approved and not finished) with much the same title, in words."""
+        every = [{**w, "is": f"(A{w['id']}) is waiting for approval"} for w in self.mem.waiting_upgrades(**self.asked)]
+        if self.upgrades is not None:
+            every += [{**j, "is": WORDS[j["status"]]} for j in self.upgrades.jobs(**self.asked) if j["status"] in ACTIVE]
+        hits = self._hush([x for x in every if title_score(title, x.get("title", "")) >= TITLE_CLOSE], "title")
+        return "; ".join(f"\"{x['title']}\" {x['is']}" for x in hits)
 
     def _upgrades(self, quiet: bool = False) -> tuple[list[dict], str]:
         """All of them as this answer may have them, newest first, and the line about any that are left out."""
@@ -1570,14 +1592,22 @@ class Actions:
         return self._hush(jobs, "title", "summary", "reason", quiet=quiet), self._left(self.upgrades.jobs(), jobs)
 
     def upgrade_status(self, quiet: bool = False) -> Result:
-        """How the upgrades are going, then all of them, numbered as remove_upgrade and edit_upgrade take them."""
+        """How the upgrades are going, then all of them, numbered as remove_upgrade and edit_upgrade take them. The ones
+        waiting for his approval come first, with their details, so they can be reworded without losing any."""
         if self.upgrades is None:
             return Result("Upgrades aren't set up.")
-        jobs, left = self._upgrades(quiet)
-        if left and not jobs:
+        jobs, _ = self._upgrades(quiet)
+        waiting = self._hush(self.mem.waiting_upgrades(**self.asked), "title", "details", quiet=quiet)
+        left = self._left(self.mem.waiting_upgrades() + self.upgrades.jobs(), waiting + jobs)
+        if left and not jobs and not waiting:
             return Result(f"None to list here.{left}")
-        listing = self.upgrades.numbered(jobs)
-        return Result(self.upgrades.status_text(jobs) + (f"\nAll upgrades, newest first:\n{listing}" if listing else "") + left)
+        parts = ["Waiting for his approval:"] + [f"A{w['id']}. \"{w['title']}\"" + (f": {w['details']}" if w["details"] else "")
+                                                 for w in waiting] if waiting else []
+        if jobs or not waiting:
+            parts.append(self.upgrades.status_text(jobs))
+        if jobs:
+            parts.append(f"All {'the others' if waiting else 'upgrades'}, newest first:\n{self.upgrades.numbered(jobs)}")
+        return Result("\n".join(parts) + left)
 
     def keep_rejected(self, item: dict) -> None:
         """An approval George rejected: if it was an upgrade, it stays in the upgrade list (resend_upgrade asks again)."""
@@ -1592,7 +1622,7 @@ class Actions:
             return fail(err)
         if job["status"] != "rejected":
             return fail(f"Upgrade \"{job.get('title', '')}\" {WORDS[job['status']]}; only a rejected one can be sent again.")
-        return self.request_change(job.get("title", ""), job.get("details", ""))
+        return self.request_change(job.get("title", ""), job.get("details", ""), anyway=True)   # he asked for this very one
 
     def _find_upgrade(self, which: str, status: str = "") -> tuple[dict | None, str]:
         """One upgrade entry by its number (newest first, as upgrade_status lists them) or its title.
@@ -1607,7 +1637,8 @@ class Actions:
                 return None, f"There's no upgrade {n}." + ("" if jobs else " The upgrade list is empty.")
             return jobs[n - 1], ""
         hits = [j for j in jobs if j.get("title", "").lower() == which.lower()] or \
-               [j for j in jobs if which.lower() in j.get("title", "").lower()]
+               [j for j in jobs if which.lower() in j.get("title", "").lower()] or \
+               [j for j in jobs if name_score(which, j.get("title", "")) >= TITLE_CLOSE]
         hits = [j for j in hits if j["status"] == status] or hits
         if not hits:
             return None, f"There's no upgrade matching '{which}'."
@@ -1616,23 +1647,30 @@ class Actions:
         return hits[0], ""
 
     def _find_waiting(self, which: str) -> tuple[dict | None, str]:
-        """One upgrade still waiting for his approval, by its title (numbers are for the upgrade list). Neither it nor an
-        error: look in the list. Where one there has the same title, the waiting one comes first: the other has a number."""
+        """One upgrade still waiting for his approval, by its id (A5) or its title (plain numbers are for the upgrade list).
+        Neither it nor an error: look in the list. Where one there has the same title, the waiting one comes first: the
+        other has a number."""
         which = str(which or "").strip().strip('"').rstrip(".").lower().removeprefix("upgrade: ")
         if self.upgrades is None or not which or which.isdigit():
             return None, ""
         waiting = self.mem.waiting_upgrades(**self.asked)
+        if m := re.fullmatch(r"a(\d+)", which):
+            hit = next((w for w in waiting if w["id"] == int(m[1])), None)
+            return hit, "" if hit else f"There's no upgrade {which.upper()} waiting for approval."
         listed = [j.get("title", "") for j in self._upgrades(quiet=True)[0]]
         hits, others = [w for w in waiting if w["title"].lower() == which], []
         if not hits and which not in [t.lower() for t in listed]:
-            hits = [w for w in waiting if which in w["title"].lower()]
+            like = lambda t: which in t.lower()
+            if not any(like(t) for t in listed + [w["title"] for w in waiting]):
+                like = lambda t: name_score(which, t) >= TITLE_CLOSE
+            hits = [w for w in waiting if like(w["title"])]
             same = [w["title"].lower() for w in hits]
-            others = [t for t in listed if which in t.lower() and t.lower() not in same]
+            others = [t for t in listed if like(t) and t.lower() not in same]
         if not hits:
             return None, ""
         if len(hits) + len(others) > 1:
             return None, "More than one upgrade matches: " + "; ".join(
-                [f"\"{w['title']}\" waiting for approval" for w in hits] + [f"\"{t}\" in the upgrade list" for t in others]) + ". Which one?"
+                [f"\"{w['title']}\" waiting for approval (A{w['id']})" for w in hits] + [f"\"{t}\" in the upgrade list" for t in others]) + ". Which one?"
         return hits[0], ""
 
     def remove_upgrade(self, which: str, confirm: bool = False) -> Result:
@@ -1658,7 +1696,13 @@ class Actions:
         return Result(f"Removed upgrade \"{title}\" ({job['status']}) from the list.{note}", ["Claude Code"], changed=True)
 
     def edit_upgrade(self, which: str, title: str | None = None, details: str | None = None) -> Result:
-        """Change a finished entry's title and/or details. Active ones are left alone: their details are what gets built."""
+        """Reword one still waiting for his approval, or change a finished entry's title and/or details. Active ones are
+        left alone: their details are what gets built."""
+        item, err = self._find_waiting(which)
+        if err:
+            return fail(err)
+        if item is not None:
+            return self._reword(item, title, details)
         job, err = self._find_upgrade(which)
         if job is None:
             return fail(err)
@@ -1683,6 +1727,24 @@ class Actions:
             return Result(f"Upgrade \"{old}\" already says that; nothing changed.", ["Claude Code"])
         self.upgrades.save(job)
         return Result(f"Edited upgrade \"{old}\": changed the {' and '.join(changes)}.", ["Claude Code"], changed=True)
+
+    def _reword(self, item: dict, title: str | None, details: str | None) -> Result:
+        """Swap one waiting for approval for a new version. It's a new approval, so a tap meant for the old words can't
+        approve the new ones. It keeps the old one's marks."""
+        old = item["title"]
+        title = (title or "").strip().rstrip(".")[:120]
+        details = (details or "").strip()[:8000]
+        if not title and not details:
+            return fail("Tell me the new title or details.")
+        title, details = title or old, details or item["details"]
+        if (title, details) == (old, item["details"]):
+            return Result(f"Upgrade \"{old}\" already says that; nothing changed.", ["Claude Code"])
+        if not self.mem.withdraw_approval(item["id"]):
+            return fail(f"Upgrade \"{old}\" isn't waiting for approval any more, so I haven't changed it.")
+        marks = {k: v or bool(item[k]) for k, v in self.marks(f"{title}\n{details}").items()}
+        aid = self.mem.add_approval(f"Upgrade: {title}", details[:4000], {"kind": "upgrade", "title": title, "details": details}, **marks)
+        return Result(f"Reworded upgrade \"{old}\"" + (f", now \"{title}\"" if title != old else "") + f" (A{aid}). The new version "
+                      "has replaced it in the inbox and still needs approving.", ["Claude Code", "Phone"], changed=True)
 
     def _log_change(self, action: dict, job_id: str) -> None:
         """data/change-requests.md is kept as a plain log of approved upgrades."""
@@ -2196,6 +2258,8 @@ class Actions:
             jobs, left = self._upgrades()
             if jobs or not left:
                 parts.append(self.upgrades.summary_for_claude(jobs))
+            if waiting := self._hush(self.mem.waiting_upgrades(**self.asked), "title"):
+                parts.append("Upgrades waiting for his approval: " + "; ".join(f"A{w['id']} \"{w['title']}\"" for w in waiting))
         return "\n".join(parts)
 
     def pending_request(self, action: str, text: str = "", which: str = "", quiet: bool = False) -> Result:

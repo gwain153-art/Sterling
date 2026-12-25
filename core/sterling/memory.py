@@ -362,10 +362,10 @@ class Memory:
         return {"id": aid, "ts": row["ts"], "title": row["title"], "action": json.loads(row["action"]), "private": bool(row["private"]), "quiet": bool(row["quiet"])}
 
     def waiting_upgrades(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
-        """The upgrades among the approvals still waiting, by the title they were proposed with."""
+        """The upgrades among the approvals still waiting, with the title and full details they were proposed with."""
         rows = self._q("select id,action,private,quiet from approvals where status='waiting' order by id").fetchall()
         items = [(r, json.loads(r["action"])) for r in rows]
-        return allowed([{"id": r["id"], "title": a.get("title", ""), "private": r["private"], "quiet": r["quiet"]}
+        return allowed([{"id": r["id"], "title": a.get("title", ""), "details": a.get("details", ""), "private": r["private"], "quiet": r["quiet"]}
                         for r, a in items if a.get("kind") in ("upgrade", "change")], include_private, include_quiet)
 
     def withdraw_approval(self, aid: int) -> bool:
