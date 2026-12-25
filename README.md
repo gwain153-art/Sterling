@@ -127,7 +127,7 @@ This installs a user service, `sterling-upgrader`, that takes approved jobs from
 5. runs the full test suite. If tests fail, the test count drops, or nothing changed, the job is **failed** and live is untouched,
 6. fast-forwards `main`, rebuilds, and waits for `/api/health` to report the new version. Healthy: pushes and marks it **done**. Not healthy: resets to the old commit, rebuilds, and marks it **rolled_back**.
 
-If you hit the Pro usage limit, the job waits (**waiting**) and retries later. Sterling tells you when a job is done, failed or rolled back (on the wall only outside night hours), and the inbox lists every upgrade with its status and a plain-English summary. Ask "how's my upgrade going?" anytime.
+If you hit the Pro usage limit, the job waits (**waiting**) and retries later. Sterling tells you when a job is done, failed or rolled back (on the wall only outside night hours), and the inbox lists every upgrade with its status and a plain-English summary. Ask "how's my upgrade going?" anytime. One you reject is kept in the list too (**rejected**, never built), and you can ask Sterling to send it to your inbox again.
 
 | Upgrader task | Command |
 |---|---|

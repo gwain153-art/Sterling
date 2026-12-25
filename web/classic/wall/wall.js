@@ -57,7 +57,7 @@ function setDeep(on) {
 }
 
 const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
-  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
+  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked", rejected: "Rejected"};
 const BUSY = new Set(["queued", "running", "testing", "deploying", "waiting"]), BAD = new Set(["failed", "rolled_back", "blocked"]);
 
 // Approvals: the same requests as the phone's Inbox, approved or rejected right here on the wall.

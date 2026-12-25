@@ -125,9 +125,9 @@ async def test_one_approval_per_upgrade_then_a_queued_job(tmp_path):
     assert ap[0]["detail"] == "Add a weather tile to the phone home screen."            # full details shown
     assert hub.upgrades.jobs() == []                                                     # nothing runs before a tap
     await hub.approve(phone, ap[1]["id"], False)
-    assert hub.upgrades.jobs() == []
+    assert [j["status"] for j in hub.upgrades.jobs()] == ["rejected"]                    # kept, but never queued
     await hub.approve(phone, ap[0]["id"], True)
-    jobs = hub.upgrades.jobs()
+    jobs = [j for j in hub.upgrades.jobs() if j["status"] != "rejected"]
     assert len(jobs) == 1 and jobs[0]["title"] == "Weather tile" and jobs[0]["status"] == "queued"
     log = (tmp_path / "change-requests.md").read_text()
     assert jobs[0]["id"] in log and "Weather tile" in log
@@ -214,6 +214,56 @@ def test_edit_upgrade_title_and_details(tmp_path):
     r = a.edit_upgrade("Bigger clock", details="Make it huge and red")    # its details are what gets built
     assert not r.ok and "without your approval" in r.reply
     assert json.loads((u.dir / f"{busy['id']}.json").read_text())["details"] == "Make it bigger"
+
+
+# ---------- rejected ones are kept, and can be sent again ----------
+@pytest.mark.asyncio
+async def test_a_rejected_upgrade_is_kept_and_can_be_sent_again(tmp_path, monkeypatch):
+    s = settings(data_dir=tmp_path / "data")
+    hub = Hub(s, FakeHome(s), Memory(":memory:"))
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    a, details = hub.actions, "Make the clock bigger. " * 250      # longer than the inbox shows
+    a.request_change("Bigger clock", details)
+    aid = hub.mem.approvals()[0]["id"]
+    asked = time.time() - 2 * 86400
+    hub.mem._q("update approvals set ts=? where id=?", (asked, aid))
+    await hub.approve(phone, aid, False)
+    j = Upgrades(hub.upgrades.dir).jobs()[0]                         # read back from disk, as after a restart
+    assert j["status"] == "rejected" and j["title"] == "Bigger clock" and j["details"] == details.strip()
+    assert j["requested"] == asked and time.time() - j["rejected"] < 60
+    status = a.upgrade_status().reply
+    assert 'Upgrade "Bigger clock" was rejected.' in status
+    assert f'1. "Bigger clock" rejected (requested {up.on_date(asked)}, rejected {up.on_date(j["rejected"])})' in status
+    assert hub.snapshot()["upgrades"][0]["status"] == "rejected"
+    await hub.tick()
+    assert not phone.ws.of("upgrade")                                 # he did it himself: nothing to announce
+    assert load_runner(tmp_path, monkeypatch).next_job() is None      # and the runner leaves it alone
+
+    assert not a.edit_upgrade("1", details="Smaller").ok and not a.remove_upgrade("1").ok
+    b = Brain(a, hub.mem, s, client=object())
+    b._from_george = False
+    assert not (await b._tool("resend_upgrade", {"upgrade": "1"})).ok and hub.mem.approvals() == []
+    b._from_george = True
+    assert (await b._tool("resend_upgrade", {"upgrade": "bigger clock"})).ok
+    ap = hub.mem.approvals()
+    assert [x["title"] for x in ap] == ["Upgrade: Bigger clock"]
+    await hub.approve(phone, ap[0]["id"], True)
+    assert [(x["status"], x["details"]) for x in hub.upgrades.jobs()] == [("queued", details.strip()), ("rejected", details.strip())]
+    assert not a.resend_upgrade("1").ok                               # that's the queued one
+    assert a.remove_upgrade("2", confirm=True).ok
+
+
+@pytest.mark.asyncio
+async def test_only_upgrades_are_kept_and_with_their_marks(tmp_path):
+    s = settings(data_dir=tmp_path)
+    hub = Hub(s, FakeHome(s), Memory(":memory:"))
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    hub.mem.add_approval("Bedroom to 25°", "Above your limit", {"kind": "heating", "value": 25})
+    hub.mem.add_approval("Upgrade: Secret", "x", {"kind": "upgrade", "title": "Secret", "details": "x"}, private=True)
+    for ap in hub.mem.approvals():
+        await hub.approve(phone, ap["id"], False)
+    assert [j["title"] for j in hub.upgrades.jobs()] == ["Secret"]
+    assert hub.upgrades.jobs(include_private=False) == []
 
 
 def test_delete_ignores_odd_ids(tmp_path):

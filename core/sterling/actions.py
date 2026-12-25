@@ -1513,8 +1513,24 @@ class Actions:
         listing = self.upgrades.numbered(jobs)
         return Result(self.upgrades.status_text(jobs) + (f"\nAll upgrades, newest first:\n{listing}" if listing else "") + left)
 
-    def _find_upgrade(self, which: str) -> tuple[dict | None, str]:
-        """One upgrade entry by its number (newest first, as upgrade_status lists them) or its title."""
+    def keep_rejected(self, item: dict) -> None:
+        """An approval George rejected: if it was an upgrade, it stays in the upgrade list (resend_upgrade asks again)."""
+        action = item["action"]
+        if self.upgrades is not None and action.get("kind") in ("upgrade", "change"):
+            self.upgrades.reject(action["title"], action.get("details", ""), item["ts"], item["id"], item["private"], item["quiet"])
+
+    def resend_upgrade(self, which: str) -> Result:
+        """Put a rejected upgrade back in George's inbox as it was proposed. Its record stays."""
+        job, err = self._find_upgrade(which, "rejected")
+        if job is None:
+            return fail(err)
+        if job["status"] != "rejected":
+            return fail(f"Upgrade \"{job.get('title', '')}\" {WORDS[job['status']]}; only a rejected one can be sent again.")
+        return self.request_change(job.get("title", ""), job.get("details", ""))
+
+    def _find_upgrade(self, which: str, status: str = "") -> tuple[dict | None, str]:
+        """One upgrade entry by its number (newest first, as upgrade_status lists them) or its title.
+        status: where a title matches several, the ones with this status come first."""
         which = str(which or "").strip().strip('"').rstrip(".")
         jobs = self._upgrades(quiet=True)[0] if self.upgrades is not None else []
         if not which:
@@ -1526,6 +1542,7 @@ class Actions:
             return jobs[n - 1], ""
         hits = [j for j in jobs if j.get("title", "").lower() == which.lower()] or \
                [j for j in jobs if which.lower() in j.get("title", "").lower()]
+        hits = [j for j in hits if j["status"] == status] or hits
         if not hits:
             return None, f"There's no upgrade matching '{which}'."
         if len(hits) > 1:
@@ -1533,12 +1550,12 @@ class Actions:
         return hits[0], ""
 
     def remove_upgrade(self, which: str, confirm: bool = False) -> Result:
-        """Delete one entry from the upgrade list. One still in progress needs George's clear yes first."""
+        """Delete one entry from the upgrade list. One still in progress, or the record of a rejected one, needs George's clear yes first."""
         job, err = self._find_upgrade(which)
         if job is None:
             return fail(err)
         title = job.get("title", "")
-        if job["status"] in ACTIVE and not confirm:
+        if job["status"] in (*ACTIVE, "rejected") and not confirm:
             return fail(f"Upgrade \"{title}\" {WORDS[job['status']]}, so I haven't removed it. "
                         "Ask George to confirm he wants it removed, then try again with confirm.")
         self.upgrades.delete(job["id"])
@@ -1554,6 +1571,8 @@ class Actions:
         if job["status"] in ACTIVE:
             return fail(f"Upgrade \"{old}\" {WORDS[job['status']]}, so I can't edit it: changing it would change what gets "
                         "built without your approval. Remove it and propose it again instead.")
+        if job["status"] == "rejected":
+            return fail(f"Upgrade \"{old}\" was rejected, and that record stays as it was proposed. Propose the new version instead.")
         title = (title or "").strip().rstrip(".")[:120]
         details = (details or "").strip()
         if not title and not details:

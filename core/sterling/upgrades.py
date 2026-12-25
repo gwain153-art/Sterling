@@ -3,6 +3,8 @@
 Sterling never builds anything itself. An approved upgrade becomes data/upgrades/<id>.json with
 status "queued"; the host runner (deploy/upgrader.py, outside Docker) picks it up, runs Claude Code,
 tests, deploys or rolls back, and updates the file. Sterling only reads it back.
+
+One he rejects is kept here too, with status "rejected". The runner doesn't know that status, so it never builds it.
 """
 from __future__ import annotations
 
@@ -16,13 +18,13 @@ from pathlib import Path
 
 from .audience import allowed
 
-STATUSES = ("queued", "running", "testing", "deploying", "done", "failed", "rolled_back", "waiting", "blocked")
+STATUSES = ("queued", "running", "testing", "deploying", "done", "failed", "rolled_back", "waiting", "blocked", "rejected")
 ACTIVE = ("queued", "running", "testing", "deploying", "waiting")
 FINISHED = ("done", "failed", "rolled_back", "blocked")
 WORDS = {"queued": "is queued", "running": "is being built by Claude Code", "testing": "is being tested",
          "deploying": "is being deployed", "done": "is done and live", "failed": "failed",
          "rolled_back": "was rolled back", "waiting": "is waiting for Claude usage to free up",
-         "blocked": "is blocked"}
+         "blocked": "is blocked", "rejected": "was rejected"}
 
 # An upgrade may never touch these. The runner (deploy/upgrader.py) has its own copy and is what
 # actually enforces it, since this file is exactly what an upgrade can change. A test keeps them equal.
@@ -72,6 +74,10 @@ def ago(ts: float | None) -> str:
     return t.strftime("%H:%M") if t.date() == dt.date.today() else t.strftime("%a %d %b %H:%M")
 
 
+def on_date(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts).strftime("%a %d %b %Y %H:%M")
+
+
 class Upgrades:
     def __init__(self, directory: Path):
         self.dir = Path(directory)
@@ -92,6 +98,17 @@ class Upgrades:
         write_json(self.dir / f"{job['id']}.json", job)
         return job
 
+    def reject(self, title: str, details: str, requested: float, approval_id: int | None = None, private: bool = False, quiet: bool = False) -> dict:
+        """One he rejected, kept for good as it was proposed. created is when he rejected it, so it's listed by that."""
+        self._ensure_dir()
+        now = time.time()
+        job = {"id": new_id(now), "title": title.strip()[:120], "details": details.strip(), "status": "rejected",
+               "approval_id": approval_id, "requested": requested, "rejected": now, "created": now, "updated": now,
+               "summary": "", "reason": "", "history": [{"status": "rejected", "at": now}],
+               **{mark: True for mark, on in (("private", private), ("quiet", quiet)) if on}}
+        self.save(job)
+        return job
+
     def jobs(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
         """All jobs, newest first. Unreadable or half-written files are skipped."""
         out = []
@@ -109,9 +126,11 @@ class Upgrades:
         return sorted(allowed(out, include_private, include_quiet), key=lambda j: j.get("created", 0), reverse=True)
 
     def numbered(self, jobs: list[dict] | None = None) -> str:
-        """Every entry, numbered newest first: the numbers remove_upgrade and edit_upgrade take.
+        """Every entry, numbered newest first: the numbers remove_upgrade, edit_upgrade and resend_upgrade take.
         jobs, here and below: only these."""
-        return "\n".join(f"{i}. \"{j.get('title', '')}\" {j['status']}" for i, j in enumerate(self.jobs() if jobs is None else jobs, 1))
+        def dates(j: dict) -> str:
+            return f" (requested {on_date(j['requested'])}, rejected {on_date(j['rejected'])})" if j["status"] == "rejected" else ""
+        return "\n".join(f"{i}. \"{j.get('title', '')}\" {j['status']}{dates(j)}" for i, j in enumerate(self.jobs() if jobs is None else jobs, 1))
 
     def save(self, job: dict) -> None:
         write_json(self.dir / f"{job['id']}.json", job)

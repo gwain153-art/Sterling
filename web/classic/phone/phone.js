@@ -219,7 +219,7 @@ function renderStatus() {
 
 // ---------- inbox ----------
 const STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
-  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
+  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked", rejected: "Rejected"};
 function renderInbox() {
   if (!state) return;
   const ap = state.approvals, rem = state.reminders;

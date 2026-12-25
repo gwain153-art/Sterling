@@ -5,7 +5,7 @@ export const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 // Upgrades Sterling has built on itself: the same words, in the same order, on the phone and the wall.
 const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
-  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
+  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked", rejected: "Rejected"};
 export const upBusy = (u) => ["queued", "running", "testing", "deploying", "waiting"].includes(u.status);
 export const upLine = (u) => (UP_STATUS[u.status] || u.status) + (u.when ? `, ${u.when}` : "");
 /** Any being built first, then the latest, however long ago that was. */

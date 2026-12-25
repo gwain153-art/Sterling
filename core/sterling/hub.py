@@ -928,6 +928,7 @@ class Hub:
             await self.tell({"t": "route", "labels": ["Claude"] + result.route}, kept)
             text = result.reply
         else:
+            self.actions.keep_rejected(item)
             text = f"Cancelled: {item['title']}."
         self.mem.log("sterling", "sterling", text, kept, kind="notice")
         await self._send(c, {"t": "msg", "role": "sterling", "text": text, "chips": ["Approvals"]})

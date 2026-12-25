@@ -49,7 +49,7 @@ async def test_api_error_is_graceful():
 def test_tools_only_for_discovered_devices():
     MEM = ["remember", "update_memory", "forget", "recall", "journal"]
     REM = ["add_reminder", "list_reminders", "pending_request", "cancel_reminder"]
-    assert [t["name"] for t in tools_for(room())] == REM + MEM + ["request_change", "upgrade_status", "remove_upgrade", "edit_upgrade"]
+    assert [t["name"] for t in tools_for(room())] == REM + MEM + ["request_change", "upgrade_status", "remove_upgrade", "edit_upgrade", "resend_upgrade"]
     assert [t["name"] for t in tools_for(room(POD()))][0] == "music"
     tools = {t["name"]: t for t in tools_for(room(LAMP(), RAD(), POD()))}
     assert set(tools) >= {"set_lights", "set_heating", "music"}

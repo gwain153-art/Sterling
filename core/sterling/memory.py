@@ -359,7 +359,7 @@ class Memory:
         if not row or not allowed([dict(row)], include_private, include_quiet):
             return None
         self._q("update approvals set status=? where id=?", ("approved" if ok else "rejected", aid))
-        return {"id": aid, "title": row["title"], "action": json.loads(row["action"]), "private": bool(row["private"]), "quiet": bool(row["quiet"])}
+        return {"id": aid, "ts": row["ts"], "title": row["title"], "action": json.loads(row["action"]), "private": bool(row["private"]), "quiet": bool(row["quiet"])}
 
     # ---------- upgrade outcomes already announced (so a restart doesn't repeat them) ----------
     def announced(self, job: str, status: str) -> bool:
