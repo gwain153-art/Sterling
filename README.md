@@ -33,7 +33,7 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Work journal:** say "start my work journal" (or press Start in the Work journal section: Journal on the wall, the notebook icon on the phone's dashboard) and just talk: the Jabra writes down everything, no wake word, until you say "end journal". On the phone, type or dictate with the keyboard's mic. Claude then tidies it into notes in your own plain words with a short title, saved with the date and time and the original transcript (`journal` table in `data/sterling.db`). Past entries are listed newest first, searchable by words and date, and Sterling can be asked about them.
 
-**Deep Think:** the switch on the wall (tap the monitor in the room, or use the dashboard) moves Sterling's answers to Claude Opus (`STERLING_DEEP_MODEL`, about twice the cost) and fades the whole screen to black, grey and white. It stays on, even through a restart, until you press it again.
+**Deep Think:** the switch on the wall (tap the monitor in the room, or use the dashboard) moves Sterling's answers to Claude Opus (`STERLING_DEEP_MODEL`, about twice the cost) and fades the whole screen to black, grey and white. It stays on, even through a restart, until you press it again. Upgrade ideas are always thought up by that model, whether the switch is on or not, without changing the screen.
 
 **Browser:** Sterling can use websites in its own Chrome window on the mini PC ("open OneFile and log two hours of shadowing"). You sign in there yourself; it can't read or type passwords, codes or card numbers. Anything that could submit, send, buy, save or delete waits for your tap in approvals, showing the page and what's in the form, and is refused if the page has changed since.
 

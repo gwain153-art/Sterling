@@ -7,6 +7,9 @@ from a private chat or what came of one.
 
 An idea is only a suggestion. When George taps "Ask for this" on his phone it becomes one normal
 upgrade approval (Actions.request_change), and nothing is built until he approves that too.
+
+Ideas are always thought up and checked by the Deep Think model, whether or not George's own Deep Think button is on.
+It doesn't touch that button or the look of the screens.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import time
 
 from . import costs
 from .actions import Result, fail, same_upgrade
+from .audience import in_room
 
 log = logging.getLogger("sterling.ideas")
 
@@ -26,7 +30,7 @@ STARTED = time.time()   # when this version of Sterling started
 RETRY_GAP = 3600        # after George has dealt with every idea, wait before suggesting more on its own
 FAILURE_GAP = 6 * 3600  # something went wrong since the last ideas: look again this soon, not after a day
 FAILURES_FOR = 14 * 24 * 3600   # what went wrong in this long counts
-MAX_TOKENS = 4000
+MAX_TOKENS = 16000      # its thinking counts towards this too
 MIN_GOOD = 2            # fewer good ideas than this, with junk among them, and the batch is thrown away
 
 SYSTEM = f"""You suggest upgrades to Sterling, George's home assistant. If George approves one, Claude Code builds it
@@ -180,7 +184,35 @@ class Ideas:
         return "\n".join(lines)
 
     # ---------- actions ----------
-    async def generate(self) -> Result:
+    async def _think(self, system: str, content: str, schema: dict):
+        """One question to the Deep Think model, charged at its own price."""
+        resp = await self.brain.client.messages.create(
+            model=self.s.deep_model, max_tokens=MAX_TOKENS, system=system, messages=[{"role": "user", "content": content}],
+            thinking={"type": "adaptive"},
+            output_config={"effort": self.s.deep_effort, "format": {"type": "json_schema", "schema": schema}})
+        costs.charge(self.mem, self.s.deep_model, resp.usage)
+        return resp
+
+    async def ask(self, about: str = "") -> Result:
+        """George asked for ideas in a chat: think some up, and tell Claude what they are. They go in his inbox as well.
+        The room only hears that they're there: ideas are shown on his phone only."""
+        about = " ".join(about.split())[:300]
+        left_out = bool(about) and self.a.private   # ideas aren't kept private, so nothing from a private chat goes into them
+        before = self.nothing_new
+        r = await self.generate("" if left_out else about)
+        if not r.changed:   # having nothing new to add isn't something that went wrong
+            return Result(r.reply, ok=r.ok or self.nothing_new != before)
+        lines = [r.reply]
+        if in_room(self.a.asker[0]):
+            lines.append("They're only shown on his phone, so tell him to look there.")
+        else:
+            lines += [f"- {i['title']}: {i['why']} {i['details']}" for i in self.list()]
+        if left_out:
+            lines.append("These are general ones: what he asked about in this private chat wasn't passed on. Tell him.")
+        return Result("\n".join(lines), ["Claude"], changed=True, actions=[{"r": r.reply, "ok": True}])
+
+    async def generate(self, about: str = "") -> Result:
+        """about: what George wants ideas for, if he said."""
         if not self.available:
             return fail("Upgrade ideas need Claude, and that isn't set up.")
         if self.busy:
@@ -189,13 +221,9 @@ class Ideas:
             return fail("I've hit this month's API limit, so no new ideas until the 1st.")
         self.busy = True
         try:
-            facts = self.facts()
+            facts = self.facts() + (f"\n\nGeorge has just asked for ideas about this, so keep to it: {about}" if about else "")
             for attempt in (1, 2):  # one retry if Claude's answer doesn't pass the checks
-                resp = await self.brain.client.messages.create(
-                    model=self.s.model, max_tokens=MAX_TOKENS, system=SYSTEM,
-                    messages=[{"role": "user", "content": facts}],
-                    output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}})
-                costs.charge(self.mem, self.s.model, resp.usage)
+                resp = await self._think(SYSTEM, facts, SCHEMA)
                 text = "".join(b.text for b in resp.content if b.type == "text")
                 if resp.stop_reason != "end_turn" or not text:
                     log.warning("ideas attempt %d stopped early: %s", attempt, resp.stop_reason)
@@ -231,10 +259,7 @@ class Ideas:
             return ideas
         text = "The list:\n" + "\n".join(listed(k) for k in known) + "\n\nNew ideas:\n" + \
                "\n".join(f"{n}. {i['title']}: {i['details']}" for n, i in enumerate(ideas, 1))
-        resp = await self.brain.client.messages.create(
-            model=self.s.model, max_tokens=MAX_TOKENS, system=CHECK, messages=[{"role": "user", "content": text}],
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": CHECK_SCHEMA}})
-        costs.charge(self.mem, self.s.model, resp.usage)
+        resp = await self._think(CHECK, text, CHECK_SCHEMA)
         if resp.stop_reason != "end_turn":
             raise ValueError(f"the check for repeats stopped early: {resp.stop_reason}")
         repeats = json.loads("".join(b.text for b in resp.content if b.type == "text"))["repeats"]

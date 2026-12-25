@@ -7,7 +7,8 @@ from sterling.memory import Memory
 from sterling.hub import Hub, Client
 from sterling.ideas import COUNT, FRESH_FOR
 from sterling.upgrades import Upgrades
-from helpers import settings, FakeWS
+from sterling.costs import usd
+from helpers import settings, FakeWS, FakeClaude as ChatClaude, resp, text as words, tool
 
 
 class FakeClaude:
@@ -71,6 +72,43 @@ async def test_generate_stores_ideas_from_facts_only(tmp_path):
     assert "my secret thing" not in facts              # private chats stay out
     assert "set_lights" not in facts and "request_change" not in facts  # only tools for connected devices
     assert hub.mem.tokens_this_month() == 700
+
+
+@pytest.mark.asyncio
+async def test_ideas_and_their_check_use_deep_think_and_leave_the_button_alone(tmp_path):
+    hub = make(tmp_path, reply(IDEAS), repeats())
+    hub.upgrades.reject("Rain warning", "x", time.time())
+    assert (await hub.ideas.generate()).ok
+    assert [c["model"] for c in hub.brain.client.calls] == [hub.s.deep_model] * 2
+    assert all(c["output_config"]["effort"] == hub.s.deep_effort for c in hub.brain.client.calls)
+    assert hub.mem.usd_this_month() == pytest.approx(usd(hub.s.deep_model, reply([]).usage) + usd(hub.s.deep_model, repeats().usage))
+    assert not hub.actions.deep() and hub.brain.model == hub.s.model and hub.snapshot()["deep"] is False
+
+
+@pytest.mark.asyncio
+async def test_asking_for_ideas_in_a_chat_thinks_them_up_in_deep_think(tmp_path):
+    for kind, private in (("phone", False), ("phone", True), ("voice", False)):
+        hub = make(tmp_path, auto=False)
+        hub.brain.client = fake = ChatClaude([resp("tool_use", tool("upgrade_ideas", {"about": "the lamp"})), reply(IDEAS),
+                                              resp("end_turn", words("There you are."))])
+        c = Client(FakeWS(), kind); await hub.join(c)
+        await hub.say(c, "any upgrade ideas?", private=private)
+        first, thought, last = fake.calls
+        assert [x["model"] for x in fake.calls] == [hub.s.model, hub.s.deep_model, hub.s.model]   # only the ideas
+        assert "upgrade_ideas" in [t["name"] for t in first["tools"]]
+        assert ("the lamp" in thought["messages"][0]["content"]) is not private    # a private chat's words stay in it
+        told = last["messages"][-1]["content"][0]["content"]
+        assert "3 new upgrade ideas" in told and ("Idea number 1" in told) is (kind == "phone")   # the room isn't told what they are
+        assert len(hub.ideas.list()) == COUNT and not hub.mem.approvals() and not hub.actions.deep()
+
+
+@pytest.mark.asyncio
+async def test_nothing_new_in_a_chat_is_not_recorded_as_a_failure(tmp_path):
+    hub = make(tmp_path, reply([]), RuntimeError("down"))
+    hub.upgrades.reject("Rain warning", "x", time.time())
+    r = await hub.brain._tool("upgrade_ideas", {})
+    assert r.ok and "nothing new" in r.reply
+    assert not (await hub.brain._tool("upgrade_ideas", {})).ok
 
 
 @pytest.mark.asyncio

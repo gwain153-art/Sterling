@@ -144,6 +144,7 @@ class Hub:
         self._restarts_seen: dict[str, int] = {}   # each service's restart count at that look
         self._unhealthy: set[str] = set()          # services already reported, until they're healthy again
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
+        self.brain.ideas = self.ideas
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.journal = Journal(memory, self.brain, settings)
         self.brain.journal = self.journal
