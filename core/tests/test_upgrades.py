@@ -234,10 +234,10 @@ def test_withdrawing_never_guesses_between_upgrades(tmp_path):
     a, u, spotify, tile, busy = _list_with(tmp_path)
     a.request_change("Clock colours", "x")
     r = a.remove_upgrade("clock")                                     # one waiting, one in the list
-    assert not r.ok and '"Clock colours" waiting for approval; "Bigger clock" in the upgrade list' in r.reply
-    a.request_change("Weather tile on the wall", "x")
+    assert not r.ok and '"Clock colours" waiting for approval (A1); "Bigger clock" in the upgrade list' in r.reply
+    a.request_change("Weather tile on the wall", "x", anyway=True)
     assert a.remove_upgrade("Weather tile").reply == 'Removed upgrade "Weather tile" (done) from the list.'
-    a.request_change("Bigger clock", "x")
+    a.request_change("Bigger clock", "x", anyway=True)
     assert a.remove_upgrade("Bigger clock").reply.startswith("Withdrew")   # the same title: the waiting one first
     assert not a.remove_upgrade("Bigger clock").ok and len(u.jobs()) == 2  # the queued one still needs his yes
     assert [x["title"] for x in a.mem.approvals()] == ["Upgrade: Clock colours", "Upgrade: Weather tile on the wall"]
@@ -252,6 +252,85 @@ async def test_a_private_one_is_only_withdrawn_from_a_private_chat(tmp_path):   
     assert a.remove_upgrade("Secret").reply == "There's no upgrade matching 'Secret'." and len(a.mem.approvals()) == 1
     a.asker = ("phone", True, False)
     assert a.remove_upgrade("Secret").ok and a.mem.approvals() == []
+
+
+@pytest.mark.asyncio
+async def test_delete_that_one_finds_it_by_the_id_in_the_list(tmp_path):
+    s = settings(data_dir=tmp_path)
+    hub = Hub(s, FakeHome(s), Memory(":memory:"))
+    b = Brain(hub.actions, hub.mem, s, client=object())
+    b._from_george = True
+    assert (await b._tool("request_change", {"title": "Rain on the wall", "details": "Show the rain."})).ok
+    assert (await b._tool("upgrade_status", {})).reply == 'Waiting for his approval:\nA1. "Rain on the wall": Show the rain.'
+    assert 'Upgrades waiting for his approval: A1 "Rain on the wall"' in hub.actions.snapshot()
+    hub.upgrades.queue("Weather tile", "x")
+    status = (await b._tool("upgrade_status", {})).reply
+    assert 'A1. "Rain on the wall"' in status and '1. "Weather tile" queued' in status
+    assert not (await b._tool("remove_upgrade", {"upgrade": "A7"})).ok
+    assert (await b._tool("remove_upgrade", {"upgrade": "A1"})).reply.startswith('Withdrew upgrade "Rain on the wall"')
+    assert hub.snapshot()["approvals"] == [] and "waiting for his approval" not in hub.actions.snapshot()
+    hub.actions.request_change("Rain on the wall", "Show the rain.")
+    assert hub.actions.remove_upgrade("wall rain").ok and hub.mem.approvals() == []    # close to the title will do
+
+
+@pytest.mark.asyncio
+async def test_one_waiting_for_approval_can_be_reworded(tmp_path):
+    s = settings(data_dir=tmp_path)
+    hub = Hub(s, FakeHome(s), Memory(":memory:"))
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    a = hub.actions
+    a.asker = ("phone", True, False)
+    a.request_change("Rain on the wall", "Show the rain.")
+    old = hub.mem.approvals()[0]["id"]
+    a.asker = ("phone", False, False)
+    assert not a.edit_upgrade(f"A{old}", title="Snow").ok                      # it was proposed in a private chat
+    a.asker = ("phone", True, False)
+    assert not a.edit_upgrade(f"A{old}").ok and "nothing changed" in a.edit_upgrade(f"A{old}", details="Show the rain.").reply
+    r = a.edit_upgrade(f"A{old}", title="Rain on the phone")
+    ap = hub.mem.approvals()
+    assert r.ok and r.changed and [(x["title"], x["detail"], x["private"]) for x in ap] == [("Upgrade: Rain on the phone", "Show the rain.", 1)]
+    await hub.approve(phone, old, True)                                        # a tap on the old words approves nothing
+    assert hub.upgrades.jobs() == [] and len(hub.mem.approvals()) == 1
+    a.asker = ("phone", True, False)
+    assert a.edit_upgrade("Rain on the phone", details="Show rain and snow.").ok
+    await hub.approve(phone, hub.mem.approvals()[0]["id"], True)
+    assert [(j["title"], j["details"]) for j in hub.upgrades.jobs()] == [("Rain on the phone", "Show rain and snow.")]
+
+
+@pytest.mark.asyncio
+async def test_a_near_duplicate_is_flagged_before_its_proposed(tmp_path):
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    b = Brain(a, a.mem, a.s, client=object())
+    b._from_george = True
+    assert (await b._tool("request_change", {"title": "Rain on the wall", "details": "x"})).ok
+    again = {"title": "Add the rain to the wall screen", "details": "y"}
+    r = await b._tool("request_change", again)
+    assert not r.ok and '"Rain on the wall" (A1) is waiting for approval' in r.reply and len(a.mem.approvals()) == 1
+    assert not (await b._tool("request_change", {**again, "anyway": "yes"})).ok                  # only a real true
+    r = await b._tool("request_change", {**again, "anyway": True})
+    assert r.ok and "already a similar one" in r.reply and len(a.mem.approvals()) == 2
+    assert '"Bigger clock" is queued' in a.request_change("Make the clock bigger", "x").reply    # approved, not built yet
+    assert a.request_change("Connect Spotify", "x").ok                                           # that one failed: not open
+    a.asker = ("phone", True, False)
+    a.request_change("Secret button", "x")
+    a.asker = ("phone", False, False)
+    assert "similar" not in a.request_change("Secret button", "x").reply                         # never given away
+
+
+def test_done_rejected_and_dropped_ones_arent_proposed_again(tmp_path):
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    what = "Dim the lamp slowly over twenty minutes once he says goodnight, then switch it off completely."
+    u.reject("Sleep fade", what, time.time())
+    assert '"Weather tile" is done and live' in a.request_change("Add a weather tile", "x").reply
+    r = a.request_change("Goodnight dimming", what.replace("slowly", "gently"))       # another title, the same thing
+    assert not r.ok and '"Sleep fade" was rejected' in r.reply and "resend_upgrade" in r.reply
+    assert a.remove_upgrade("Connect Spotify").ok                                     # it failed, and he says to drop it
+    assert '"Connect Spotify" was taken off the list by George' in a.request_change("Connect Spotify", "x").reply
+    assert 'don\'t suggest again): "Connect Spotify"' in a.upgrade_status().reply
+    assert a.mem.approvals() == [] and a.mem.last_ideas_batch() is None
+    r = a.resend_upgrade("Sleep fade")
+    assert r.ok and "similar" not in r.reply and len(a.mem.approvals()) == 1
+    assert a.remove_upgrade("Bigger clock", confirm=True).ok and a.request_change("Bigger clock", "x").ok   # only cancelled
 
 
 def test_edit_upgrade_title_and_details(tmp_path):

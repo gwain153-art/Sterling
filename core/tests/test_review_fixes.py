@@ -117,7 +117,10 @@ async def test_an_approval_shows_all_of_what_it_does(tmp_path):
     assert "THE END" in hub.mem.approvals()[0]["detail"]
     hub.actions.request_change("Something big", "y" * 9000)
     a = hub.mem.approvals()[1]
-    assert a["detail"] == hub.mem.resolve_approval(a["id"], True)["action"]["details"] and len(a["detail"]) == 8000
+    assert len(a["detail"]) == 8000
+    assert hub.actions.edit_upgrade(f"A{a['id']}", details="z" * 9000).ok   # reworded: still all of it
+    a = hub.mem.approvals()[1]
+    assert a["detail"] == hub.mem.resolve_approval(a["id"], True)["action"]["details"] == "z" * 8000
 
 
 @aio

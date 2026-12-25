@@ -127,7 +127,7 @@ This installs a user service, `sterling-upgrader`, that takes approved jobs from
 5. runs the full test suite. If tests fail, the test count drops, or nothing changed, the job is **failed** and live is untouched,
 6. fast-forwards `main`, rebuilds, and waits for `/api/health` to report the new version. Healthy: pushes and marks it **done**. Not healthy: resets to the old commit, rebuilds, and marks it **rolled_back**.
 
-If you hit the Pro usage limit, the job waits (**waiting**) and retries later. Sterling tells you when a job is done, failed or rolled back (on the wall only outside night hours), and the inbox lists every upgrade with its status and a plain-English summary. Ask "how's my upgrade going?" anytime. One you reject is kept in the list too (**rejected**, never built), and you can ask Sterling to send it to your inbox again. Ask Sterling to delete one that's still waiting for your approval and it's withdrawn from the inbox.
+If you hit the Pro usage limit, the job waits (**waiting**) and retries later. Sterling tells you when a job is done, failed or rolled back (on the wall only outside night hours), and the inbox lists every upgrade with its status and a plain-English summary. Ask "how's my upgrade going?" anytime. One you reject is kept in the list too (**rejected**, never built), and you can ask Sterling to send it to your inbox again. Ask Sterling to delete or reword one that's still waiting for your approval and it's withdrawn from the inbox, or replaced there by the new version. If you ask for one much like another that's still open, Sterling tells you before proposing it.
 
 | Upgrader task | Command |
 |---|---|
@@ -158,7 +158,7 @@ The HomePod can't be a Spotify Connect speaker, so **Music Assistant** (the `mus
 3. **Settings > Players**: the HomePod shows up by itself (AirPlay). If it asks for a code, in the Home app set the HomePod's **Allow Speaker & TV Access** to *Everyone on the same network*.
 4. In Home Assistant: **Settings > Devices & services**: add **Music Assistant** (it's usually discovered already; the address is `http://localhost:8095`). Give its HomePod player the **Bedroom** area.
 
-Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play_music` tool: "play Arctic Monkeys", "play my Discover Weekly", "play something chilled and keep going" (radio). Play, pause and skip still run instantly.
+Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play_music` tool: "play Arctic Monkeys", "play my Discover Weekly", "play something chilled and keep going" (radio). For a song, Claude first sees the versions on Spotify and picks the original (or asks), so it doesn't play a random cover. Play, pause and skip still run instantly.
 
 ---
 

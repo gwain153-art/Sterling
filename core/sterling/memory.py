@@ -366,10 +366,10 @@ class Memory:
         self._q("update approvals set status='waiting' where id=? and status='approved'", (aid,))
 
     def waiting_upgrades(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
-        """The upgrades among the approvals still waiting, by the title they were proposed with."""
+        """The upgrades among the approvals still waiting, with the title and full details they were proposed with."""
         rows = self._q("select id,action,private,quiet from approvals where status='waiting' order by id").fetchall()
         items = [(r, json.loads(r["action"])) for r in rows]
-        return allowed([{"id": r["id"], "title": a.get("title", ""), "private": r["private"], "quiet": r["quiet"]}
+        return allowed([{"id": r["id"], "title": a.get("title", ""), "details": a.get("details", ""), "private": r["private"], "quiet": r["quiet"]}
                         for r, a in items if a.get("kind") in ("upgrade", "change")], include_private, include_quiet)
 
     def withdraw_approval(self, aid: int) -> bool:
@@ -413,9 +413,18 @@ class Memory:
         self._q("update ideas set status='dismissed' where id=? and status='new'", (iid,))
 
     def idea_titles(self, limit: int = 40) -> list[str]:
-        """Earlier ideas (proposed, dismissed or replaced), so they aren't suggested again."""
-        rows = self._q("select title, status from ideas where status!='new' order by id desc limit ?", (limit,)).fetchall()
+        """Earlier ideas (proposed or replaced), so they aren't suggested again. turned_down has the rest."""
+        rows = self._q("select title from ideas where status in ('proposed','replaced') order by id desc limit ?", (limit,)).fetchall()
         return [r["title"] for r in rows]
+
+    def drop_upgrade(self, title: str, details: str) -> None:
+        """An upgrade George took off the list: remembered here, so it isn't suggested again. It has no batch: it was never an idea."""
+        self._q("insert into ideas(title,why,details,status) values(?,'',?,'dropped')", (title, details))
+
+    def turned_down(self, status: str) -> list[dict]:
+        """Ideas he dismissed ('dismissed') or upgrades he took off the list ('dropped'), newest first."""
+        rows = self._q("select title,details from ideas where status=? order by id desc", (status,)).fetchall()
+        return [dict(r) for r in rows]
 
     # ---------- the work journal: George's spoken notes, tidied, with what he actually said ----------
     def add_journal(self, title: str, notes: str, transcript: str, ts: float | None = None) -> int:

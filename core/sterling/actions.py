@@ -47,6 +47,10 @@ MA_RECONNECT = (60, 3)  # after that restart, wait up to this many seconds for i
 RESTARTED = "(still failing after restarting Music Assistant)"
 CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
 PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
+TITLE_CLOSE = 0.85      # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
+DETAILS_CLOSE = 0.7     # and how much of their wording two upgrades' details share when one is probably a repeat
+TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
+SONG_CHOICES = 8        # how many versions of a song Claude is given to pick from
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
@@ -278,6 +282,33 @@ def _item(x: dict) -> str:
     return s
 
 
+# Signs that a song isn't the original studio recording. "live" only counts outside the title proper ("Live Forever").
+_LIVE = re.compile(r"\blive (?:at|in|from|on)\b|[(\[-]\s*live\b|\blive$|unplugged|in concert", re.I)
+_REMASTER = re.compile(r"remaster", re.I)
+_COVER = re.compile(r"\bcovers?\b|\btribute\b|originally performed|made famous|in the style of", re.I)
+_KARAOKE = re.compile(r"karaoke|backing track|instrumental|sing.?along", re.I)
+
+
+def song_marks(x: dict) -> list[str]:
+    """Which of live, remastered, cover and karaoke a Spotify song looks like, going by its wording."""
+    title, album = x.get("name") or "", (x.get("album") or {}).get("name") or ""
+    extra = " ".join([x.get("version") or ""] + re.findall(r"[(\[][^)\]]*[)\]]| - .*", title))   # "(Live)", " - 2011 Remaster"
+    every = f"{extra} | {album} | {_artists(x)}"
+    return [mark for mark, yes in (("live", re.search(r"\blive\b", extra, re.I) or _LIVE.search(extra) or _LIVE.search(album)),
+                                   ("remastered", _REMASTER.search(f"{extra} | {album}")),
+                                   ("cover", _COVER.search(every)), ("karaoke", _KARAOKE.search(every))) if yes]
+
+
+def song_label(x: dict) -> str:
+    """A song with its artist, album and year: "Hallelujah by Leonard Cohen, from the album Various Positions (1984)"."""
+    title, version, album = x.get("name") or "?", x.get("version") or "", x.get("album") or {}
+    if version and version.lower() not in title.lower():
+        title += f" ({version})"
+    year = next((str(v)[:4] for s in (album, x) for v in (s.get("year"), s.get("release_date")) if v), "")
+    return (f"{title} by {_artists(x) or 'an unnamed artist'}"
+            + (f", from the album {album['name']}" if album.get("name") else ", album not given") + (f" ({year})" if year else ""))
+
+
 def _mmss(s) -> str:
     s = int(s or 0)
     return f"{s // 60}:{s % 60:02d}"
@@ -310,6 +341,20 @@ def name_score(want: str, name: str) -> float:
     return max(ratio, 0.9 * near / len(ws) if near == len(ws) else 0.6 * near / len(ws))
 
 
+def title_score(a: str, b: str) -> float:
+    """How alike two upgrade titles are, 0-1, whichever is the longer: "Add a weather tile" / "Weather tile on the wall"."""
+    a, b = (" ".join(w for w in _norm_name(t).split() if w not in TITLE_FILLER) for t in (a, b))
+    return max(name_score(a, b), name_score(b, a))
+
+
+def same_upgrade(a: dict, b: dict) -> bool:
+    """Probably the same upgrade: much the same title, or details that share most of their words."""
+    if title_score(a.get("title", ""), b.get("title", "")) >= TITLE_CLOSE:
+        return True
+    x, y = (set(_norm_name(i.get("details") or "").split()) - TITLE_FILLER for i in (a, b))
+    return min(len(x), len(y)) >= 8 and len(x & y) / len(x | y) >= DETAILS_CLOSE
+
+
 def _ago(seconds: float) -> str:
     m = max(0, int(seconds // 60))
     return "just now" if m < 1 else f"{m} min ago" if m < 60 else f"{m // 60} h ago" if m < 48 * 60 else f"{m // 1440} days ago"
@@ -336,6 +381,7 @@ class Actions:
         self._music_job: asyncio.Task | None = None   # the play request under way (it may outlive the reply)
         self._music_key: tuple | None = None          # what it's playing, so asking again doesn't start it again
         self._follow: asyncio.Task | None = None      # queueing similar songs after a single one
+        self._songs: dict[str, str] = {}   # uri -> label of the songs choose_music has offered Claude, in memory only
         self.on_music_late = None          # async (text, asker): music failed after the reply had gone, set by the hub
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
@@ -617,9 +663,44 @@ class Actions:
                 t.cancel()
         self._music_job = self._follow = self._music_key = None
 
+    async def choose_music(self, query: str, media_type: str | None = None, target: str | None = None,
+                           radio: bool = False, enqueue: str = "replace", uri: str = "") -> Result:
+        """Claude's play_music. A song isn't played by name, as Spotify's first match can be a cover: Claude is given the
+        versions found, and calls again with the uri of the one to play. Anything else plays straight away."""
+        if uri:
+            if uri not in self._songs:
+                return fail("Nothing was played: that uri isn't from a play_music search. Leave uri out to search again.")
+            return await self.play_music(uri, "track", target, radio, enqueue, name=self._songs[uri])
+        query = " ".join(str(query or "").split())[:200]
+        if not query or media_type in ("album", "artist", "playlist", "radio"):
+            return await self.play_music(query, media_type, target, radio, enqueue)
+        d, err = self._music_player(target)
+        if err:
+            return err
+        if media_type != "track" and await self._own_playlist(d, query):
+            return await self.play_music(query, None, target, radio, enqueue)
+        route = [HA, "Spotify"]
+        res, err = await self._ask(self.home.music_search(d.ma_entry, query, "track", limit=SONG_CHOICES), route)
+        if err:
+            return err
+        found = [x for x in (res or {}).get("tracks") or [] if isinstance(x, dict) and x.get("uri")][:SONG_CHOICES]
+        other = "If he meant an artist, album or playlist, call play_music again with that media_type."
+        if not found:
+            return fail(f"Nothing was played: Spotify has no song matching '{query}'. {other}", route)
+        if len(self._songs) > 200:
+            self._songs.clear()
+        self._songs.update({x["uri"]: song_label(x) for x in found})
+        lines = [f"- {song_label(x)}" + (f" [looks {', '.join(m)}]" if (m := song_marks(x)) else "") + f" uri={x['uri']}" for x in found]
+        return Result(f"Nothing is playing yet. Songs on Spotify for '{query}':\n" + "\n".join(lines) + "\n"
+                      "Call play_music again with the uri of the original studio recording by the best-known artist, or of the artist or "
+                      "version he named. An unmarked one can still be a cover, so go by the artist. A remaster of the original is fine if "
+                      "the original isn't listed. If only covers are listed, search again with the original artist's name. If two are "
+                      f"equally likely, don't play either: ask him briefly which. {other}",
+                      route, actions=[{"r": f"Searched Spotify for '{query}'.", "ok": True}])
+
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
-                         radio: bool = False, enqueue: str = "replace") -> Result:
-        """Play something by name (Spotify through Music Assistant) on one speaker."""
+                         radio: bool = False, enqueue: str = "replace", name: str = "") -> Result:
+        """Play something by name (Spotify through Music Assistant) on one speaker. name: what to call it, if query is a uri."""
         query = " ".join(str(query or "").split())[:200]
         if not query:
             return fail("What should I play?")
@@ -636,17 +717,17 @@ class Actions:
         kind = media_type if media_type in ("track", "album", "artist", "playlist", "radio") else None
         enqueue = enqueue if enqueue in ("replace", "next", "add") else "replace"
         route = [HA, d.name]
-        pending = f"Loading {query} on {d.name}. It hasn't started yet; I'll say if it doesn't."
+        pending = f"Loading {name or query} on {d.name}. It hasn't started yet; I'll say if it doesn't."
         key = (d.id, query.lower(), kind, radio, enqueue)
         if enqueue == "replace":
             if self.music_loading() and self._music_key == key:
                 return Result(pending, route)   # asked again while it loads: more requests only slow Spotify down
             self.cancel_music()
             self._auto_music.pop(d.id, None)   # George asked: watch_music may help this speaker again
-            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio))
+            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio, name))
             self._music_key = key
         else:
-            task = asyncio.create_task(self._play_queued(d, query, kind, radio, enqueue, self._music_job))
+            task = asyncio.create_task(self._play_queued(d, query, kind, radio, enqueue, self._music_job, name))
         return await self._within_grace(task, pending, route)
 
     async def _resolve(self, d, query: str, kind: str | None) -> tuple[str, str | None, str]:
@@ -655,22 +736,24 @@ class Actions:
             return mine["uri"], "playlist", mine["name"]
         return query, kind, query
 
-    async def _play_queued(self, d, query, kind, radio, enqueue, before: asyncio.Task | None) -> Result:
+    async def _play_queued(self, d, query, kind, radio, enqueue, before: asyncio.Task | None, label: str = "") -> Result:
         if before is not None and not before.done():
             await asyncio.wait({before})   # the song it goes after is still loading
         media_id, kind, name = await self._resolve(d, query, kind)
+        name = label or name
         msg = f"{name} will play next on {d.name}." if enqueue == "next" else f"Added {name} to the queue on {d.name}."
         return await self._do([self._play(d, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
 
-    async def _play_now(self, d, query: str, kind: str | None, radio: bool) -> Result:
+    async def _play_now(self, d, query: str, kind: str | None, radio: bool, label: str = "") -> Result:
         """Start the music. A single song starts on its own, quickly; similar songs are queued once it's playing."""
         media_id, kind, name = await self._resolve(d, query, kind)
+        name = label or name
         msg = f"Playing {name} on {d.name}."
         r = await self._do([self._play(d, media_id, kind, radio, restart=True)], [HA, d.name], msg, music=True)
         if not r.ok and radio and not self._spotify_stuck():   # the radio failed: the music alone
             r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
         if r.ok and not await self._confirm_playing(d):
-            r = self._unconfirmed(d, name, query)
+            r = self._unconfirmed(d, name, label or query)
         if r.ok:
             self.last_music[d.id] = ("play", time.time())
 
@@ -1487,17 +1570,43 @@ class Actions:
             for d in days]
         return Result("\n".join(lines), ["Weather"], card={"kind": "weather", "now": self.room.weather, "days": days})
 
-    def request_change(self, title: str, details: str) -> Result:
-        """One upgrade = one approval. Nothing runs until George taps Approve on that item."""
+    def request_change(self, title: str, details: str, anyway: bool = False, resent: str = "") -> Result:
+        """One upgrade = one approval. Nothing runs until George taps Approve on that item.
+        If a similar one is already open, done or turned down, it isn't proposed unless anyway; either way the reply says so.
+        resent: the id of the rejected one this is, so it isn't called similar to itself."""
         title = title.strip().rstrip(".")[:120]
         details = details.strip()[:8000]   # what he's shown is what's built
         if not title or not details:
             return fail("I need a title and the full details of the change.")
+        similar = self.similar_upgrades(title, details, resent)
+        if similar and not anyway:
+            return fail(f"Not proposed yet, because there's already a similar upgrade: {similar}. Tell George, and ask whether to "
+                        "leave it at that, change the one that's there, bring back a rejected one (resend_upgrade), or propose "
+                        "this as well (anyway true).")
         self._approval(f"Upgrade: {title}", details, {"kind": "upgrade", "title": title, "details": details})
         return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there."
+                      + (f" There's already a similar one: {similar}." if similar else "")
                       + (" It stays off the wall, but once it's built, its title and what changed go into the code's history on "
                          "GitHub: tell him, if they say anything private." if self.private else ""),
                       ["Claude Code", "Phone"], changed=True)
+
+    def known_upgrades(self, **may) -> list[dict]:
+        """Every upgrade that shouldn't be proposed again unless George asks: waiting for approval, approved and not
+        finished, done, rejected, or taken off the list by him. "is" says which. One that failed isn't here until he drops it.
+        may: include_private and include_quiet."""
+        every = [{**w, "is": f"(A{w['id']}) is waiting for approval"} for w in self.mem.waiting_upgrades(**may)]
+        if self.upgrades is not None:
+            every += [{**j, "is": WORDS[j["status"]]} for j in self.upgrades.jobs(**may) if j["status"] in (*ACTIVE, "done", "rejected")]
+        return every + [{**d, "is": "was taken off the list by George"} for d in self._dropped()]
+
+    def _dropped(self) -> list[dict]:
+        return [{**d, "quiet": bool(quiet_topic(f"{d['title']}\n{d['details']}"))} for d in self.mem.turned_down("dropped")]
+
+    def similar_upgrades(self, title: str, details: str = "", but: str = "") -> str:
+        """The known upgrades that are probably the same as this one, in words. but: the id of one to leave out."""
+        new = {"title": title, "details": details}
+        hits = self._hush([x for x in self.known_upgrades(**self.asked) if same_upgrade(new, x) and not (but and x.get("id") == but)], "title")
+        return "; ".join(f"\"{x['title']}\" {x['is']}" for x in hits)
 
     def _upgrades(self, quiet: bool = False) -> tuple[list[dict], str]:
         """All of them as this answer may have them, newest first, and the line about any that are left out."""
@@ -1505,14 +1614,24 @@ class Actions:
         return self._hush(jobs, "title", "summary", "reason", quiet=quiet), self._left(self.upgrades.jobs(), jobs)
 
     def upgrade_status(self, quiet: bool = False) -> Result:
-        """How the upgrades are going, then all of them, numbered as remove_upgrade and edit_upgrade take them."""
+        """How the upgrades are going, then all of them, numbered as remove_upgrade and edit_upgrade take them. The ones
+        waiting for his approval come first, with their details, so they can be reworded without losing any."""
         if self.upgrades is None:
             return Result("Upgrades aren't set up.")
-        jobs, left = self._upgrades(quiet)
-        if left and not jobs:
+        jobs, _ = self._upgrades(quiet)
+        waiting = self._hush(self.mem.waiting_upgrades(**self.asked), "title", "details", quiet=quiet)
+        left = self._left(self.mem.waiting_upgrades() + self.upgrades.jobs(), waiting + jobs)
+        if left and not jobs and not waiting:
             return Result(f"None to list here.{left}")
-        listing = self.upgrades.numbered(jobs)
-        return Result(self.upgrades.status_text(jobs) + (f"\nAll upgrades, newest first:\n{listing}" if listing else "") + left)
+        parts = ["Waiting for his approval:"] + [f"A{w['id']}. \"{w['title']}\"" + (f": {w['details']}" if w["details"] else "")
+                                                 for w in waiting] if waiting else []
+        if jobs or not waiting:
+            parts.append(self.upgrades.status_text(jobs))
+        if jobs:
+            parts.append(f"All {'the others' if waiting else 'upgrades'}, newest first:\n{self.upgrades.numbered(jobs)}")
+        if dropped := self._hush(self._dropped(), "title", quiet=quiet):
+            parts.append("Taken off the list by George (don't suggest again): " + "; ".join(f"\"{d['title']}\"" for d in dropped))
+        return Result("\n".join(parts) + left)
 
     def keep_rejected(self, item: dict) -> None:
         """An approval George rejected: if it was an upgrade, it stays in the upgrade list (resend_upgrade asks again)."""
@@ -1527,7 +1646,7 @@ class Actions:
             return fail(err)
         if job["status"] != "rejected":
             return fail(f"Upgrade \"{job.get('title', '')}\" {WORDS[job['status']]}; only a rejected one can be sent again.")
-        return self.request_change(job.get("title", ""), job.get("details", ""))
+        return self.request_change(job.get("title", ""), job.get("details", ""), anyway=True, resent=job["id"])   # he asked for this very one
 
     def _find_upgrade(self, which: str, status: str = "") -> tuple[dict | None, str]:
         """One upgrade entry by its number (newest first, as upgrade_status lists them) or its title.
@@ -1542,7 +1661,8 @@ class Actions:
                 return None, f"There's no upgrade {n}." + ("" if jobs else " The upgrade list is empty.")
             return jobs[n - 1], ""
         hits = [j for j in jobs if j.get("title", "").lower() == which.lower()] or \
-               [j for j in jobs if which.lower() in j.get("title", "").lower()]
+               [j for j in jobs if which.lower() in j.get("title", "").lower()] or \
+               [j for j in jobs if name_score(which, j.get("title", "")) >= TITLE_CLOSE]
         hits = [j for j in hits if j["status"] == status] or hits
         if not hits:
             return None, f"There's no upgrade matching '{which}'."
@@ -1551,23 +1671,30 @@ class Actions:
         return hits[0], ""
 
     def _find_waiting(self, which: str) -> tuple[dict | None, str]:
-        """One upgrade still waiting for his approval, by its title (numbers are for the upgrade list). Neither it nor an
-        error: look in the list. Where one there has the same title, the waiting one comes first: the other has a number."""
+        """One upgrade still waiting for his approval, by its id (A5) or its title (plain numbers are for the upgrade list).
+        Neither it nor an error: look in the list. Where one there has the same title, the waiting one comes first: the
+        other has a number."""
         which = str(which or "").strip().strip('"').rstrip(".").lower().removeprefix("upgrade: ")
         if self.upgrades is None or not which or which.isdigit():
             return None, ""
         waiting = self.mem.waiting_upgrades(**self.asked)
+        if m := re.fullmatch(r"a(\d+)", which):
+            hit = next((w for w in waiting if w["id"] == int(m[1])), None)
+            return hit, "" if hit else f"There's no upgrade {which.upper()} waiting for approval."
         listed = [j.get("title", "") for j in self._upgrades(quiet=True)[0]]
         hits, others = [w for w in waiting if w["title"].lower() == which], []
         if not hits and which not in [t.lower() for t in listed]:
-            hits = [w for w in waiting if which in w["title"].lower()]
+            like = lambda t: which in t.lower()
+            if not any(like(t) for t in listed + [w["title"] for w in waiting]):
+                like = lambda t: name_score(which, t) >= TITLE_CLOSE
+            hits = [w for w in waiting if like(w["title"])]
             same = [w["title"].lower() for w in hits]
-            others = [t for t in listed if which in t.lower() and t.lower() not in same]
+            others = [t for t in listed if like(t) and t.lower() not in same]
         if not hits:
             return None, ""
         if len(hits) + len(others) > 1:
             return None, "More than one upgrade matches: " + "; ".join(
-                [f"\"{w['title']}\" waiting for approval" for w in hits] + [f"\"{t}\" in the upgrade list" for t in others]) + ". Which one?"
+                [f"\"{w['title']}\" waiting for approval (A{w['id']})" for w in hits] + [f"\"{t}\" in the upgrade list" for t in others]) + ". Which one?"
         return hits[0], ""
 
     def remove_upgrade(self, which: str, confirm: bool = False) -> Result:
@@ -1589,11 +1716,19 @@ class Actions:
             return fail(f"Upgrade \"{title}\" {WORDS[job['status']]}, so I haven't removed it. "
                         "Ask George to confirm he wants it removed, then try again with confirm.")
         self.upgrades.delete(job["id"])
+        if job["status"] not in ACTIVE and not job.get("private"):   # one cancelled part way may be proposed again
+            self.mem.drop_upgrade(title, job.get("details", ""))
         note = " If Claude Code had already started on it, that run may still finish." if job["status"] in ACTIVE else ""
         return Result(f"Removed upgrade \"{title}\" ({job['status']}) from the list.{note}", ["Claude Code"], changed=True)
 
     def edit_upgrade(self, which: str, title: str | None = None, details: str | None = None) -> Result:
-        """Change a finished entry's title and/or details. Active ones are left alone: their details are what gets built."""
+        """Reword one still waiting for his approval, or change a finished entry's title and/or details. Active ones are
+        left alone: their details are what gets built."""
+        item, err = self._find_waiting(which)
+        if err:
+            return fail(err)
+        if item is not None:
+            return self._reword(item, title, details)
         job, err = self._find_upgrade(which)
         if job is None:
             return fail(err)
@@ -1618,6 +1753,24 @@ class Actions:
             return Result(f"Upgrade \"{old}\" already says that; nothing changed.", ["Claude Code"])
         self.upgrades.save(job)
         return Result(f"Edited upgrade \"{old}\": changed the {' and '.join(changes)}.", ["Claude Code"], changed=True)
+
+    def _reword(self, item: dict, title: str | None, details: str | None) -> Result:
+        """Swap one waiting for approval for a new version. It's a new approval, so a tap meant for the old words can't
+        approve the new ones. It keeps the old one's marks."""
+        old = item["title"]
+        title = (title or "").strip().rstrip(".")[:120]
+        details = (details or "").strip()[:8000]
+        if not title and not details:
+            return fail("Tell me the new title or details.")
+        title, details = title or old, details or item["details"]
+        if (title, details) == (old, item["details"]):
+            return Result(f"Upgrade \"{old}\" already says that; nothing changed.", ["Claude Code"])
+        if not self.mem.withdraw_approval(item["id"]):
+            return fail(f"Upgrade \"{old}\" isn't waiting for approval any more, so I haven't changed it.")
+        marks = {k: v or bool(item[k]) for k, v in self.marks(f"{title}\n{details}").items()}
+        aid = self.mem.add_approval(f"Upgrade: {title}", details, {"kind": "upgrade", "title": title, "details": details}, **marks)
+        return Result(f"Reworded upgrade \"{old}\"" + (f", now \"{title}\"" if title != old else "") + f" (A{aid}). The new version "
+                      "has replaced it in the inbox and still needs approving.", ["Claude Code", "Phone"], changed=True)
 
     def _log_change(self, action: dict, job_id: str) -> None:
         """data/change-requests.md is kept as a plain log of approved upgrades."""
@@ -2142,6 +2295,8 @@ class Actions:
             jobs, left = self._upgrades()
             if jobs or not left:
                 parts.append(self.upgrades.summary_for_claude(jobs))
+            if waiting := self._hush(self.mem.waiting_upgrades(**self.asked), "title"):
+                parts.append("Upgrades waiting for his approval: " + "; ".join(f"A{w['id']} \"{w['title']}\"" for w in waiting))
         return "\n".join(parts)
 
     def pending_request(self, action: str, text: str = "", which: str = "", quiet: bool = False) -> Result:

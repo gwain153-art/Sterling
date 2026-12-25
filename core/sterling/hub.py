@@ -971,7 +971,7 @@ class Hub:
     async def idea(self, c: Client, iid: int, action: str) -> None:
         if action == "propose":
             r = self.ideas.propose(iid)
-            await self._send(c, {"t": "toast", "text": "In your approvals" if r.ok else r.reply})
+            await self._send(c, {"t": "toast", "text": r.reply})
         elif action == "dismiss":
             self.ideas.dismiss(iid)
         await self.push_state()

@@ -16,6 +16,7 @@ his quiet list). Whoever searches says which of those the answer may have, and t
 Vectors are cached in SQLite by a hash of their text, so a restart, an unchanged note or a changed mark costs nothing."""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import logging
 import re
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .actions import cal_label
 from .audience import quiet_note, quiet_topic
 
 log = logging.getLogger("sterling.recall")
@@ -41,6 +43,18 @@ SKIP_DIRS = {".git", ".obsidian", ".github", ".trash"}
 SKIP_FILES = {"CLAUDE.md", "Review.md", "README.md", "Home.md"}   # instructions and indexes, not knowledge
 SKIP_HEADS = {"related", "see also", "links"}
 WIKILINK = re.compile(r"\[\[[^\]]*\]\]")
+# Dates as he writes them: 2026-12-22, 22/12/2026, "Tuesday 22nd of December 2026", "Dec 22".
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?"
+          r"|nov(?:ember)?|dec(?:ember)?)(?![a-z])")
+_DAY = r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
+DATE = re.compile(r"(?<![\w/-])(?:(?P<y1>\d{4})-(?P<m1>\d\d)-(?P<d1>\d\d)(?!\d)|(?P<d2>\d{1,2})/(?P<m2>\d{1,2})/(?P<y2>\d{4})(?!\d)"
+                  r"|(?:(?P<wd>mon|tue|wed|thu|fri|sat|sun)(?:day|s|sday|nesday|r|rs|rsday|urday)?,?\s+(?:the\s+)?)?"
+                  rf"(?:(?P<d3>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m3>{_MONTH})|(?P<m4>{_MONTH})\s+(?P<d4>\d{{1,2}})(?!\d)(?:st|nd|rd|th)?)"
+                  r"(?:,?\s+(?P<y3>\d{4})(?!\d))?)", re.I)
+RELATIVE = re.compile(r"\b(?:today|tonight|tomorrow|(?:this|next)\s+(?:morning|afternoon|evening|week|weekend|month|"
+                      rf"{_DAY}))\b", re.I)
 
 SCHEMA = """
 create table if not exists recall(key text primary key, kind text, ref text, title text, text text,
@@ -309,17 +323,42 @@ class Recall:
         return out
 
 
-def format_hits(hits: list[Hit], limit: int = NOTE_CHARS) -> str:
+# ---------- dates in what's remembered ----------
+def with_dates(text: str, now: dt.datetime | None = None) -> str:
+    """The text, then how each date in it stands against the house clock, so Claude never has to work it out:
+    "... [by the house clock: Tuesday 22 December: 3 days ago, past]". A date with no year is only placed if its weekday
+    settles which year; "tonight" and the like were true when it was written, so they're marked expired."""
+    now = now or dt.datetime.now().astimezone()
+    notes = []
+    for m in DATE.finditer(text):
+        g = m.groupdict()
+        day, year = int(g["d1"] or g["d2"] or g["d3"] or g["d4"]), g["y1"] or g["y2"] or g["y3"]
+        month = int(g["m1"] or g["m2"] or 0) or MONTHS.index((g["m3"] or g["m4"])[:3].lower()) + 1
+        fits = []
+        for y in [int(year)] if year else [now.year - 1, now.year, now.year + 1]:
+            try:
+                d = dt.date(y, month, day)
+            except ValueError:
+                continue
+            if not g["wd"] or d.weekday() == WEEKDAYS.index(g["wd"].lower()):
+                fits.append(d)
+        label = cal_label({"all_day": True, "start": fits[0].isoformat()}, fits[0], now) if len(fits) == 1 else "unclear which day or year"
+        notes.append(f"{' '.join(m[0].split())}: {label}")
+    notes += [f'"{" ".join(m[0].lower().split())}": said when it was written, expired' for m in RELATIVE.finditer(text)]
+    return f"{text} [by the house clock: {'; '.join(dict.fromkeys(notes))}]" if notes else text
+
+
+def format_hits(hits: list[Hit], limit: int = NOTE_CHARS, now: dt.datetime | None = None) -> str:
     lines = []
     for h in hits:
         if h.kind == "fact":
             tags = ", ".join(x for x in (h.title, "private" if h.private else "") if x)
-            lines.append(f"- F{h.ref}" + (f" [{tags}]" if tags else "") + f": {h.text}")
+            lines.append(f"- F{h.ref}" + (f" [{tags}]" if tags else "") + f": {with_dates(h.text, now)}")
         elif h.kind == "chat":
-            lines.append(f"- Past {'private ' if h.private else ''}chat, {h.title}:\n  " + h.text[:limit].replace("\n", "\n  "))
+            lines.append(f"- Past {'private ' if h.private else ''}chat, {h.title}:\n  " + with_dates(h.text[:limit], now).replace("\n", "\n  "))
         elif h.kind == "journal":
-            lines.append(f"- His work journal, \"{h.title}\":\n  " + h.text[:limit].replace("\n", "\n  "))
+            lines.append(f"- His work journal, \"{h.title}\":\n  " + with_dates(h.text[:limit], now).replace("\n", "\n  "))
         else:
             body = h.text if len(h.text) <= limit else h.text[:limit].rsplit(" ", 1)[0] + "…"
-            lines.append(f"- His note \"{h.title}\":\n  " + body.replace("\n", "\n  "))
+            lines.append(f"- His note \"{h.title}\":\n  " + with_dates(body, now).replace("\n", "\n  "))
     return "\n".join(lines)
