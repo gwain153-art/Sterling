@@ -286,9 +286,16 @@ class Hub:
             devices.append({"name": "Voice", "kind": "client"})
         return {"tools": tools, "devices": devices}
 
+    async def set_night(self, on: bool | None) -> None:
+        """Night mode on, off, or by the clock (None). Asking for it dims the wall there and then: the keys or the tap
+        he asked with would otherwise keep it bright for another minute, and it would look as if nothing had happened."""
+        self.night_override = on
+        if on is not False and self.night():
+            await self.to("wall", {"t": "dim"})
+
     async def _screen(self, night: str | None = None, reload: bool = False) -> None:
         if night in ("on", "off", "auto"):
-            self.night_override = None if night == "auto" else night == "on"
+            await self.set_night({"on": True, "off": False, "auto": None}[night])
         if reload:
             await self.to("wall", {"t": "reload"})
 
@@ -499,7 +506,7 @@ class Hub:
         elif kind == "skip" and c.kind in ("wall", "phone"):  # the skip button in the Soundbar's tile
             await self.skip(c)
         elif kind == "night":
-            self.night_override = msg.get("on")
+            await self.set_night(msg.get("on"))
             await self.push_state()
         elif kind == "deep" and c.kind in ("wall", "phone"):   # the wall's Deep Think button
             self.actions.set_deep(msg.get("on") is True)

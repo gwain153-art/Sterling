@@ -178,6 +178,7 @@ setInterval(calm, 30000);                                      // "in 2 hours" c
 
 link.on("state", render)
   .on("reload", () => location.reload())
+  .on("dim", sleep)
   .on("mode", (m) => {
     if (m.mode === "idle" && aloud && !m.voice) return;        // the browser is still saying it
     const was = talk.now.mode;
@@ -270,6 +271,7 @@ function wake() {                                              // night, or whil
   clearTimeout(wakeTimer);
   wakeTimer = setTimeout(() => stage.classList.remove("awake"), WAKE_MS);
 }
+function sleep() { clearTimeout(wakeTimer); stage.classList.remove("awake"); }   // he's just asked for night mode: dark now, not in a minute
 function wakeForNews() { if (!last?.screen_away) wake(); }     // a message of Sterling's brightens it too, but not for an empty room
 let idleTimer = 0;
 function stir() { clearTimeout(idleTimer); idleTimer = setTimeout(rest, LOOK.calmAfter * 1000); }
