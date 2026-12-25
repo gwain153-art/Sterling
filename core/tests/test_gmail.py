@@ -250,7 +250,7 @@ def cal_hub(tmp_path):
 @pytest.mark.asyncio
 async def test_calendar_find_gives_ids(tmp_path):
     hub, google = cal_hub(tmp_path)
-    r = await hub.actions.cal_find("dentist", "2026-12-14", 3)
+    r = await hub.actions.cal_find("dentist", "2026-12-14", 3, past=True)
     assert r.ok and "[e1]" in r.reply and "Dentist" in r.reply and "@ High St" in r.reply
     assert google.calls[-1][2]["q"] == "dentist" and google.calls[-1][2]["singleEvents"] == "true"
 
@@ -362,13 +362,13 @@ async def test_moving_to_another_calendar_and_finding_across_them(tmp_path):
     hub, google = cal_hub(tmp_path)
     r = await hub.actions.cal_change("e1", calendar="Work")
     assert r.ok and "e1" not in google.events and "e1" in google.cals[WORK] and 'in his "Work" calendar' in r.reply
-    r = await hub.actions.cal_find("", "2026-12-14", 3)
+    r = await hub.actions.cal_find("", "2026-12-14", 3, past=True)
     assert f"[{WORK}::e1]" in r.reply and 'in "Work"' in r.reply
     r = await hub.actions.cal_change(f"{WORK}::e1", title="Dentist (work)")
     assert r.ok and google.cals[WORK]["e1"]["summary"] == "Dentist (work)"
     google.calendar_list = False  # an older sign-in: still finds his main calendar, and Gmail stays connected
     google.events["e2"] = {"id": "e2", "summary": "Haircut", "start": {"dateTime": "2026-12-14T12:00:00+00:00"}}
-    r = await hub.actions.cal_find("", "2026-12-14", 3)
+    r = await hub.actions.cal_find("", "2026-12-14", 3, past=True)
     assert r.ok and "[e2]" in r.reply and "connecting again" in r.reply and hub.actions.gmail.connected
 
 

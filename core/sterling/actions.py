@@ -105,18 +105,40 @@ def fmt_event(room) -> str:
     return f"{room.next_event}, {label}." if label else f"{room.next_event}."
 
 
-def fmt_cal(e: dict) -> str:
-    """One calendar event for Claude, e.g. "Mon 14 Dec 09:00-10:00: Dentist", "Mon 14 Dec-Wed 16 Dec: Trip (all day)"."""
+def cal_past(e: dict, now: dt.datetime) -> bool:
+    """Whether a calendar event has ended. One with no end is over once it has started (all day: once its day is)."""
     try:
-        t = dt.datetime.fromisoformat(e["start"])
-        when = t.strftime("%a %d %b") + ("" if e.get("all_day") else t.astimezone().strftime(" %H:%M"))
+        if e.get("all_day"):   # Google's all-day end is the day after
+            end = dt.date.fromisoformat(e["end"][:10]) if e.get("end") else dt.date.fromisoformat(e["start"][:10]) + dt.timedelta(days=1)
+            return end <= now.date()
+        return dt.datetime.fromisoformat(e.get("end") or e["start"]).astimezone() <= now
+    except (ValueError, KeyError):
+        return False
+
+
+def cal_label(e: dict, day: dt.date, now: dt.datetime) -> str:
+    """How far off an event starting on that day is, in words: "today", "in 3 days", "2 days ago, past"."""
+    n = (day - now.date()).days
+    label = {0: "today", 1: "tomorrow", -1: "yesterday"}.get(n) or (f"in {n} days" if n > 0 else f"{-n} days ago")
+    if cal_past(e, now):
+        return f"{label}, past"
+    return f"started {label}, still on" if n < 0 else label
+
+
+def fmt_cal(e: dict, now: dt.datetime | None = None) -> str:
+    """One calendar event for Claude, e.g. "Mon 14 Dec 09:00-10:00: Dentist", "Mon 14 Dec-Wed 16 Dec: Trip (all day)".
+    With now, the dates are in full and labelled: "Monday 14 December 2026 (tomorrow) 09:00-10:00: Dentist"."""
+    day = "%A %d %B %Y" if now else "%a %d %b"
+    try:
+        t = dt.datetime.fromisoformat(e["start"]).astimezone()
+        when = t.strftime(day) + (f" ({cal_label(e, t.date(), now)})" if now else "") + ("" if e.get("all_day") else t.strftime(" %H:%M"))
         if e.get("end") and e.get("all_day"):
             last = dt.date.fromisoformat(e["end"][:10]) - dt.timedelta(days=1)  # Google's all-day end is the day after
             if last > t.date():
-                when += last.strftime("-%a %d %b")
+                when += last.strftime(f"-{day}")
         elif e.get("end"):
             u = dt.datetime.fromisoformat(e["end"]).astimezone()
-            when += u.strftime("-%H:%M" if u.date() == t.astimezone().date() else "-%a %d %b %H:%M")
+            when += u.strftime("-%H:%M" if u.date() == t.date() else f"-{day} %H:%M")
     except (ValueError, KeyError):
         when = e.get("start", "")
     return f"{when}: {KEPT if e.get('kept') else e.get('summary', '')}" + (" (all day)" if e.get("all_day") else "")
@@ -1404,8 +1426,9 @@ class Actions:
         kind = NEEDS.get(intent)
         return kind is None or bool(self.room.of(kind))
 
-    async def calendar_events(self, start: str | None = None, days: int = 1, quiet: bool = False) -> Result:
-        """Claude's calendar tool: every event in a range, read live from Home Assistant."""
+    async def calendar_events(self, start: str | None = None, days: int = 1, quiet: bool = False, past: bool = False) -> Result:
+        """Claude's calendar tool: every event in a range, read live from Home Assistant. Ones that are over only with past."""
+        now = dt.datetime.now().astimezone()
         if not self.room.calendar:
             return fail("No calendar is connected.")
         try:
@@ -1417,11 +1440,10 @@ class Actions:
             events = await self.home.events(days, begin)
         except HomeError:
             return fail("I couldn't read the calendar just now.", CAL)
-        shown = self._events(events, quiet)
-        left = self._left(events, shown)
+        shown, left = self._found(events, "", quiet, now, past)
         if not shown:
             return Result(f"Nothing{' to list here' if left else ''} in the calendar from {begin:%a %d %b} for {days} day{'s' if days > 1 else ''}.{left}", CAL)
-        return Result("\n".join(fmt_cal(e) for e in shown) + left, CAL, card=self._cal_card(shown))
+        return Result("\n".join(fmt_cal(e, now) for e in shown) + left, CAL, card=self._cal_card(shown))
 
     def _cal_card(self, evs: list[dict]) -> dict:
         """Exactly the events this answer was given, for the screen, marked with what the room may see of each."""
@@ -1434,14 +1456,18 @@ class Actions:
     def _events(self, evs: list[dict], quiet: bool = False) -> list[dict]:
         return self.mem.events_for(evs, **(self.asked if quiet else self.offered))
 
-    def _found(self, evs: list[dict], query: str, quiet: bool) -> tuple[list[dict], str]:
+    def _found(self, evs: list[dict], query: str, quiet: bool, now: dt.datetime, past: bool = False) -> tuple[list[dict], str]:
         """What a search of the calendar may show, and the line about what it doesn't. He's named what he's after, so quiet
-        ones have their words. The line is the same whatever he searched for, or it would say whether a private one matched."""
+        ones have their words. The line is the same whatever he searched for, or it would say whether a private one matched.
+        Events that are over are left out unless past, and only ones he may see here are counted as such."""
+        over = "" if past else self._events([e for e in evs if cal_past(e, now)])
+        evs = evs if past else [e for e in evs if not cal_past(e, now)]
+        over = f" ({len(over)} already over, left out: past true shows them.)" if over else ""
         shown = self._events(evs, quiet or bool(query.strip()))
         if not query.strip():
-            return shown, self._left(evs, shown)
-        return shown, "" if self.offered["include_private"] or not self.mem.has_private_events() else \
-            " (Entries he made in a private chat aren't searched here: he can ask in one, on his phone.)"
+            return shown, self._left(evs, shown) + over
+        return shown, over if self.offered["include_private"] or not self.mem.has_private_events() else \
+            " (Entries he made in a private chat aren't searched here: he can ask in one, on his phone.)" + over
 
     def _on_wall(self, e: dict) -> str:
         """What the wall makes of an entry, if it isn't simply shown there."""
@@ -1625,16 +1651,17 @@ class Actions:
     def _google_cal(self) -> bool:
         return self.gmail is not None and self.gmail.connected
 
-    async def _ha_find(self, query: str, t0: dt.datetime, t1: dt.datetime, quiet: bool = False) -> Result:
+    async def _ha_find(self, query: str, t0: dt.datetime, t1: dt.datetime, now: dt.datetime, quiet: bool = False, past: bool = False) -> Result:
         try:
             evs = await self.home.events((t1 - t0).total_seconds() / 86400, t0)
         except HomeError as e:
             return fail(f"I couldn't read the calendar ({e}).")
         words = [w for w in query.lower().split() if w]
-        evs, left = self._found([e for e in evs if all(w in (e["summary"] + " " + e.get("location", "")).lower() for w in words)], query, quiet)
+        evs, left = self._found([e for e in evs if all(w in (e["summary"] + " " + e.get("location", "")).lower() for w in words)],
+                                query, quiet, now, past)
         if not evs:
             return Result("No events found." + left, [HA])
-        lines = [f"- [{e.get('uid', '')}{'::' + e['recurrence_id'] if e.get('recurrence_id') else ''}] {fmt_cal(e)}"
+        lines = [f"- [{e.get('uid', '')}{'::' + e['recurrence_id'] if e.get('recurrence_id') else ''}] {fmt_cal(e, now)}"
                  + (" (repeating)" if e.get("recurrence_id") else "") for e in evs]
         return Result("His calendar (event ids in brackets, for deleting):\n" + "\n".join(lines) + left, [HA], card=self._cal_card(evs))
 
@@ -1700,7 +1727,7 @@ class Actions:
         return self._plus(end, True, dt.timedelta(days=1)) if all_day else end
 
     async def cal_find(self, query: str = "", start: str | None = None, days: int = 7, calendar: str | None = None,
-                       quiet: bool = False) -> Result:
+                       quiet: bool = False, past: bool = False) -> Result:
         now = dt.datetime.now().astimezone()
         try:
             t0 = dt.datetime.fromisoformat(start).astimezone() if start and "T" in start else \
@@ -1709,7 +1736,7 @@ class Actions:
             return fail("I couldn't read that date. Use YYYY-MM-DD.")
         t1 = t0 + dt.timedelta(days=max(1, min(366, int(days or 7))))
         if not self._google_cal():
-            return await self._ha_find(query, t0, t1, quiet)
+            return await self._ha_find(query, t0, t1, now, quiet, past)
         async def work():
             note = ""
             if calendar:
@@ -1723,11 +1750,11 @@ class Actions:
             return await self.gmail.events(t0.isoformat(), t1.isoformat(), query, 50, cals), note
 
         def show(found):
-            evs, left = self._found(found[0], query, quiet)
+            evs, left = self._found(found[0], query, quiet, now, past)
             note = left + found[1]
             if not evs:
                 return Result("No events found." + note, ["Google Calendar"])
-            lines = [f"- [{e['id']}] {fmt_cal(e)}" + (f" @ {e['location']}" if e['location'] else "") + (" (repeating)" if e['repeating'] else "")
+            lines = [f"- [{e['id']}] {fmt_cal(e, now)}" + (f" @ {e['location']}" if e['location'] else "") + (" (repeating)" if e['repeating'] else "")
                      + (f" in \"{e['calendar_name']}\"" if e['calendar_name'] else "") for e in evs]
             return Result("His calendar (event ids in brackets, for changes):\n" + "\n".join(lines) + note, ["Google Calendar"], card=self._cal_card(evs))
         return await self._gmail(work, show)
