@@ -199,7 +199,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "remember": "Saving to memory", "update_memory": "Updating memory", "forget": "Forgetting that", "system_status": "Checking my systems",
          "system_restart": "Restarting a service", "request_change": "Writing up an upgrade", "upgrade_status": "Checking upgrades",
          "upgrade_ideas": "Thinking up upgrade ideas in Deep Think",
-         "set_alarm": "Setting an alarm", "list_alarms": "Checking alarms", "cancel_alarm": "Cancelling an alarm"}
+         "set_alarm": "Setting an alarm", "list_alarms": "Checking alarms", "change_alarm": "Changing an alarm", "cancel_alarm": "Cancelling an alarm"}
 
 
 @dataclass
@@ -468,6 +468,17 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "required": ["time"]}})
         tools.append({"name": "list_alarms", "description": "List George's alarms, numbered soonest first.",
                       "input_schema": {"type": "object", "properties": {}}})
+        tools.append({"name": "change_alarm", "description": "Change an alarm George already has, instead of setting a new one. Give only what changes: the rest stays as it was. "
+                      "Days make it repeat; a date makes it a one-off, so a repeating alarm stops repeating. If more than one matches, nothing changes: ask him which. "
+                      "Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
+                      "input_schema": {"type": "object", "properties": {
+                          "alarm": {"type": "string", "description": "Which one: its number from list_alarms or its time now, e.g. '2' or '07:00'."},
+                          "time": {"type": "string", "description": "The new time, HH:MM (24-hour)."},
+                          "date": {"type": "string", "description": "YYYY-MM-DD, for a one-off alarm on a set day."},
+                          "days": {"type": "array", "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+                                   "description": "All the days it should repeat on, not just the added ones."},
+                          "music": {"type": "string", "description": "A Spotify song or playlist to wake to."}},
+                          "required": ["alarm"]}})
         tools.append({"name": "cancel_alarm", "description": "Cancel one alarm, by its number from list_alarms or its time, or 'all'.",
                       "input_schema": {"type": "object", "properties": {"alarm": {"type": "string", "description": "E.g. '2', '07:00' or 'all'."}},
                                        "required": ["alarm"]}})
@@ -776,6 +787,10 @@ class Brain:
                                     args.get("music"), args.get("default") is True)
         if name == "list_alarms":
             return self.a.list_alarms()
+        if name == "change_alarm":
+            days = args.get("days")
+            return self.a.change_alarm(args.get("alarm", ""), args.get("time"), args.get("date") or None,
+                                       days if isinstance(days, list) else None, args.get("music"))
         if name == "cancel_alarm":
             return self.a.cancel_alarm(args.get("alarm", ""))
         if name == "stop_alarm":

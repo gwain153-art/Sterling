@@ -1403,8 +1403,56 @@ class Actions:
                 t += dt.timedelta(days=1)
             a["at"] = t.timestamp()
         self._save_alarms(alarms + [a])
-        return Result(f"Alarm set for {self._alarm_when(a)}: {self._alarm_does(music or self.alarm_music())}.",
+        return self._alarm_saved(a)
+
+    def _alarm_saved(self, a: dict) -> Result:
+        return Result(f"Alarm set for {self._alarm_when(a)}: {self._alarm_does(a.get('music') or self.alarm_music())}.",
                       ["Alarm"], changed=True)
+
+    def change_alarm(self, which: str, when: str | None = None, date: str | None = None, days: list | None = None,
+                     music: str | None = None, now: dt.datetime | None = None) -> Result:
+        """Change one alarm in place, by its number in list_alarms or its time (HH:MM). What isn't given stays as it was."""
+        now = now or dt.datetime.now().astimezone()
+        a = self._pick_alarm(which, now)
+        if isinstance(a, Result):
+            return a
+        when, music = str(when or "").strip(), " ".join(str(music or "").split())[:200]
+        if not (when or date or days or music):
+            return fail("What should change: the time, days, date or music?")
+        if date and days:
+            return fail("Give either a date or days, not both.")
+        if when or date or days:
+            old = self._next_ring(a, now)
+            h, mins = old.hour, old.minute
+            if when:
+                m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", when)
+                if not m or int(m[1]) > 23 or int(m[2]) > 59:
+                    return fail("Give the alarm time as HH:MM, e.g. 07:00.")
+                h, mins = int(m[1]), int(m[2])
+            try:
+                idx = sorted({DAYS.index(str(x).strip().lower()[:3]) for x in days or []})
+            except ValueError:
+                return fail("Give the days as mon, tue, wed, thu, fri, sat or sun.")
+            if not idx and not date:
+                idx = a.get("days", [])   # still repeating, or still one-off
+            for k in ("at", "time", "days", "last", "snooze"):
+                a.pop(k, None)
+            if idx:
+                a["time"], a["days"] = f"{h:02d}:{mins:02d}", idx
+                if now.replace(hour=h, minute=mins, second=0, microsecond=0) <= now:
+                    a["last"] = now.date().isoformat()   # today's has passed: don't go off straight away
+            else:
+                try:
+                    t = dt.datetime.combine(dt.date.fromisoformat(date) if date else old.date(), dt.time(h, mins)).astimezone()
+                except ValueError:
+                    return fail("Give the date as YYYY-MM-DD.")
+                if t <= now:
+                    return fail("That time has already gone.")
+                a["at"] = t.timestamp()
+        if music:
+            a["music"] = music
+        self._save_alarms([a if x["id"] == a["id"] else x for x in self.alarms()])
+        return self._alarm_saved(a)
 
     def list_alarms(self, now: dt.datetime | None = None) -> Result:
         """George's alarms, numbered soonest first."""
@@ -1430,16 +1478,12 @@ class Actions:
         self._save_alarms([x for x in self.alarms() if x["id"] != aid])
         return Result(f"Cancelled the alarm for {self._alarm_when(a)}.", ["Alarm"], changed=True)
 
-    def cancel_alarm(self, which: str, now: dt.datetime | None = None) -> Result:
-        """Cancel one alarm by its number in list_alarms or its time (HH:MM), or "all"."""
-        now = now or dt.datetime.now().astimezone()
+    def _pick_alarm(self, which: str, now: dt.datetime) -> dict | Result:
+        """The one alarm with this number in list_alarms or this time (HH:MM), or what to say if there isn't just one."""
         which = str(which or "").strip().rstrip(".").lower()
         alarms = sorted(self.alarms(), key=lambda a: self._next_ring(a, now))
         if not which:
             return fail("Which alarm? Give its number or time.")
-        if which == "all":
-            self._save_alarms([])
-            return Result(f"Cancelled all {len(alarms)} alarms." if alarms else "There were no alarms set.", ["Alarm"], changed=bool(alarms))
         if which.isdigit():
             n = int(which)
             if not 1 <= n <= len(alarms):
@@ -1453,8 +1497,19 @@ class Actions:
             return fail(f"There's no alarm at {which}.")
         if len(hits) > 1:
             return fail("More than one alarm matches: " + "; ".join(self._alarm_when(a) for a in hits) + ". Which one?")
-        self._save_alarms([a for a in self.alarms() if a["id"] != hits[0]["id"]])
-        return Result(f"Cancelled the alarm for {self._alarm_when(hits[0])}.", ["Alarm"], changed=True)
+        return hits[0]
+
+    def cancel_alarm(self, which: str, now: dt.datetime | None = None) -> Result:
+        """Cancel one alarm by its number in list_alarms or its time (HH:MM), or "all"."""
+        alarms = self.alarms()
+        if str(which or "").strip().rstrip(".").lower() == "all":
+            self._save_alarms([])
+            return Result(f"Cancelled all {len(alarms)} alarms." if alarms else "There were no alarms set.", ["Alarm"], changed=bool(alarms))
+        a = self._pick_alarm(which, now or dt.datetime.now().astimezone())
+        if isinstance(a, Result):
+            return a
+        self._save_alarms([x for x in alarms if x["id"] != a["id"]])
+        return Result(f"Cancelled the alarm for {self._alarm_when(a)}.", ["Alarm"], changed=True)
 
     def due_alarms(self, now: dt.datetime) -> list[dict]:
         """The alarms going off now, each once. One-off alarms are removed when they go off, or once missed."""

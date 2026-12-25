@@ -57,6 +57,78 @@ def test_repeating_alarm_list_and_cancel():
     assert a.cancel_alarm("all").ok and a.list_alarms().reply == "No alarms set."
 
 
+WEEKDAYS = ["mon", "tue", "wed", "thu", "fri"]
+
+
+def test_change_a_repeating_alarms_time_keeps_its_days():
+    a = make().actions
+    a.set_alarm("06:30", days=WEEKDAYS, music="Gym")
+    before = a.alarms()[0]
+    r = a.change_alarm("06:30", when="6:00")
+    assert r.ok and r.changed
+    assert r.reply == "Alarm set for 06:00 every weekday: Demo lamp fades up and Gym plays on Demo speaker."
+    assert len(a.alarms()) == 1   # the same alarm, not a copy
+    after = a.alarms()[0]
+    assert (after["id"], after["time"], after["days"], after["music"]) == (before["id"], "06:00", [0, 1, 2, 3, 4], "Gym")
+    assert a.list_alarms().reply == "1. 06:00 every weekday, playing Gym"
+
+
+def test_change_only_the_music_leaves_the_time_alone():
+    a = make().actions
+    a.set_alarm("07:00", now=at(22, 0))
+    before = a.alarms()[0]
+    r = a.change_alarm("1", music="Gym", now=at(22, 0))
+    assert "Alarm set for 07:00" in r.reply and "Gym plays" in r.reply
+    assert a.alarms() == [{**before, "music": "Gym"}]
+
+
+def test_change_a_one_off_keeps_its_date_and_can_start_or_stop_repeating():
+    a, now = make().actions, at(22, 0)
+    a.set_alarm("07:00", date=at(7, 0, 3).date().isoformat(), now=now)
+    assert a.change_alarm("1", when="08:15", now=now).ok
+    assert a.alarms()[0]["at"] == at(8, 15, 3).timestamp()
+    assert "08:15 every weekend day" in a.change_alarm("08:15", days=["sat", "sun"], now=now).reply
+    assert "at" not in a.alarms()[0]
+    assert a.change_alarm("1", date=at(0, 0, 2).date().isoformat(), now=now).ok
+    assert a.alarms() == [{"id": 1, "music": "", "at": at(8, 15, 2).timestamp()}]
+
+
+def test_change_that_cant_be_made_changes_nothing():
+    a, now = make().actions, at(12, 0)
+    assert a.change_alarm("1", when="06:00").reply == "There's no alarm 1. There are no alarms set."
+    a.set_alarm("07:00", days=WEEKDAYS, now=now)
+    a.set_alarm("07:00", days=["sat", "sun"], now=now)
+    before = a.alarms()
+    r = a.change_alarm("07:00", when="06:00", now=now)
+    assert not r.ok and "07:00 every weekday" in r.reply and "07:00 every weekend day" in r.reply and "Which one?" in r.reply
+    r = a.change_alarm("5", when="06:00", now=now)
+    assert not r.ok and r.reply == "There's no alarm 5."
+    for bad in ({}, {"when": "25:00"}, {"days": ["someday"]}, {"date": "soon"}, {"date": "2020-01-01"},
+                {"date": "2020-01-01", "days": ["mon"]}):
+        assert not a.change_alarm("1", music="Gym" if bad else None, now=now, **bad).ok
+    assert a.alarms() == before
+
+
+@pytest.mark.asyncio
+async def test_a_changed_alarm_goes_off_later_today_but_not_straight_away():
+    hub = make()
+    a = hub.actions
+    a.set_alarm("07:00", days=WEEKDAYS + ["sat", "sun"], now=at(6, 0))
+    assert await hub.check_alarms(at(7, 0))
+    a.change_alarm("1", when="07:58", now=at(8, 0))   # just gone: not until tomorrow
+    assert not await hub.check_alarms(at(8, 0))
+    a.change_alarm("1", when="09:00", now=at(8, 0))   # it rang at 7, but the new time is still to come
+    assert await hub.check_alarms(at(9, 0))
+
+
+@pytest.mark.asyncio
+async def test_change_alarm_tool():
+    hub = make()
+    hub.actions.set_alarm("06:30", days=WEEKDAYS)
+    r = await hub.brain._tool("change_alarm", {"alarm": "06:30", "time": "06:00"})
+    assert r.ok and "06:00 every weekday" in r.reply and len(hub.actions.alarms()) == 1
+
+
 def test_alarms_last_through_a_restart(tmp_path):
     db = str(tmp_path / "s.db")
     make(Memory(db)).actions.set_alarm("07:00")
@@ -135,7 +207,7 @@ async def test_snooze_without_an_alarm():
 def test_alarm_tools_need_a_light_or_speaker():
     hub = make()
     names = [t["name"] for t in tools_for(hub.home.room)]
-    assert {"set_alarm", "list_alarms", "cancel_alarm", "stop_alarm"} <= set(names)
+    assert {"set_alarm", "list_alarms", "change_alarm", "cancel_alarm", "stop_alarm"} <= set(names)
     hub.home.room.devices = [d for d in hub.home.room.devices if d.kind == "heating"]
     assert "set_alarm" not in [t["name"] for t in tools_for(hub.home.room)]
     assert not hub.actions.set_alarm("07:00").ok
