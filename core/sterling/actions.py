@@ -12,10 +12,11 @@ import json
 import logging
 import re
 from difflib import SequenceMatcher
+from email.utils import parseaddr
 import time
 from dataclasses import dataclass, field
 
-from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, NoCalendarList, valid_addresses
+from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, NoCalendarList, reply_line, valid_addresses
 from .gmail import fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list
 from . import audience
 from .audience import KEPT, quiet_topic
@@ -1574,7 +1575,7 @@ class Actions:
         If a similar one is already open, done or turned down, it isn't proposed unless anyway; either way the reply says so.
         resent: the id of the rejected one this is, so it isn't called similar to itself."""
         title = title.strip().rstrip(".")[:120]
-        details = details.strip()
+        details = details.strip()[:8000]   # what he's shown is what's built
         if not title or not details:
             return fail("I need a title and the full details of the change.")
         similar = self.similar_upgrades(title, details, resent)
@@ -1582,7 +1583,7 @@ class Actions:
             return fail(f"Not proposed yet, because there's already a similar upgrade: {similar}. Tell George, and ask whether to "
                         "leave it at that, change the one that's there, bring back a rejected one (resend_upgrade), or propose "
                         "this as well (anyway true).")
-        self._approval(f"Upgrade: {title}", details[:4000], {"kind": "upgrade", "title": title, "details": details[:8000]})
+        self._approval(f"Upgrade: {title}", details, {"kind": "upgrade", "title": title, "details": details})
         return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there."
                       + (f" There's already a similar one: {similar}." if similar else "")
                       + (" It stays off the wall, but once it's built, its title and what changed go into the code's history on "
@@ -1767,7 +1768,7 @@ class Actions:
         if not self.mem.withdraw_approval(item["id"]):
             return fail(f"Upgrade \"{old}\" isn't waiting for approval any more, so I haven't changed it.")
         marks = {k: v or bool(item[k]) for k, v in self.marks(f"{title}\n{details}").items()}
-        aid = self.mem.add_approval(f"Upgrade: {title}", details[:4000], {"kind": "upgrade", "title": title, "details": details}, **marks)
+        aid = self.mem.add_approval(f"Upgrade: {title}", details, {"kind": "upgrade", "title": title, "details": details}, **marks)
         return Result(f"Reworded upgrade \"{old}\"" + (f", now \"{title}\"" if title != old else "") + f" (A{aid}). The new version "
                       "has replaced it in the inbox and still needs approving.", ["Claude Code", "Phone"], changed=True)
 
@@ -1820,9 +1821,20 @@ class Actions:
             return err
         if not reply_to and not valid_addresses(to):
             return fail(f"\"{to}\" isn't an email address I can send to.")
-        what = f"reply to message {reply_to}" if reply_to else "new email"
-        detail = f"To: {to or '(the sender of the email being replied to)'}\nSubject: {subject or '(Re: the original)'}\n({what})\n\n{body}"
-        where = self._approval(f"Send email to {to or 'reply'}: {subject or 'reply'}"[:120], detail[:4000],
+        what, careful = f"reply to message {reply_to}" if reply_to else "new email", ""
+        if reply_to and not to:   # he approves the address it really goes to, so it's looked up now and kept
+            read: list[dict] = []
+            r = await self._gmail(lambda: self.gmail.read(reply_to), lambda m: read.append(m) or Result("Read.", ["Gmail"]))
+            if not r.ok:
+                return r
+            to, sender = reply_line(read[0]), parseaddr(read[0]["from"])[1]
+            if not valid_addresses(to):
+                return fail(f"\"{to}\" isn't an email address I can send to.")
+            if [a.lower() for a in valid_addresses(to)] != [sender.lower()]:
+                careful = f"\nCareful: that isn't the address it came from ({sender or 'unknown'}). The email asked for replies to go there."
+        # All of it, however long: what he's shown is what's sent.
+        detail = f"To: {to}{careful}\nSubject: {subject or '(Re: the original)'}\n({what})\n\n{body}"
+        where = self._approval(f"Send email to {', '.join(valid_addresses(to))}: {subject or 'reply'}"[:120], detail,
                                {"kind": "email", "to": to, "subject": subject, "body": body, "reply_to": reply_to or None})
         return Result(f"Waiting for George's OK: the email is in his approvals ({where}). It hasn't been sent.",
                       ["Gmail", "Approvals"], changed=True)

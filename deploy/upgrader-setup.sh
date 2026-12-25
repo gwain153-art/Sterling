@@ -32,7 +32,8 @@ fi
 
 say "3/5  Job folder"
 mkdir -p data/upgrades
-chmod 755 data/upgrades
+# Sterling (root, in Docker) made it if an upgrade was approved before this was run: then it's already open to this runner.
+if [ -O data/upgrades ]; then chmod 755 data/upgrades; fi
 echo "$repo/data/upgrades"
 
 say "4/5  Service"

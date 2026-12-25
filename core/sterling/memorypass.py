@@ -28,6 +28,7 @@ from .privacy import looks_secret
 log = logging.getLogger("sterling.memorypass")
 
 QUIET = 600                 # seconds without a message before the pass runs
+RETRY_MOST = 6 * 3600       # the longest wait between tries when it keeps failing
 COMPACT_AT = 0.8            # fold older chat into the summary once history passes this share of its budget
 KEEP_AFTER = 0.4            # ...keeping about this share as recent history
 
@@ -107,6 +108,7 @@ class MemoryPass:
     def __init__(self, memory, brain, settings):
         self.mem, self.brain, self.s = memory, brain, settings
         self.busy = False
+        self._failures, self._retry_at = 0, 0.0
 
     def _since_cursor(self) -> list[dict]:
         return self.mem.messages_since(int(self.mem.get("facts_cursor", "0") or 0))
@@ -134,6 +136,8 @@ class MemoryPass:
 
     def due(self, now: float | None = None) -> bool:
         if self.busy or not self.brain.available or self.mem.tokens_this_month() >= self.s.monthly_token_cap:
+            return False
+        if (now or time.time()) < self._retry_at:
             return False
         last = self.mem.last_message()
         if not last or (now or time.time()) - last["ts"] < QUIET:
@@ -180,10 +184,14 @@ class MemoryPass:
                 self.mem.set("history_from", cut)
             if new:
                 self.mem.set("facts_cursor", new[-1]["id"])
+            self._failures, self._retry_at = 0, 0.0
             log.info("memory pass: %s", changed)
             return changed
-        except Exception as e:  # network, bad JSON: try again next quiet spell
-            log.warning("memory pass failed: %s", e)
+        except Exception as e:  # network, bad JSON: try again, but not at once. Each try may cost money, so the wait doubles.
+            self._failures += 1
+            wait = min(QUIET * 2 ** min(self._failures, 10), RETRY_MOST)
+            self._retry_at = time.time() + wait
+            log.warning("memory pass failed, trying again in %d min: %s", wait // 60, e)
             return {"facts": 0, "rules": 0, "summary": False}
         finally:
             self.busy = False

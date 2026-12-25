@@ -387,3 +387,10 @@ def test_a_press_from_a_while_ago_is_forgotten():
     svc.pressed = time.monotonic() - 10
     listen(svc, [SPEECH] * 20 + [QUIET] * 40)
     assert sent == []
+
+
+def test_a_voice_that_doesnt_exist_falls_back_to_the_usual_one():
+    from sterling_voice.engines import DEFAULT_VOICE, pick_voice
+    voices = ["bf_emma", DEFAULT_VOICE]
+    assert pick_voice("bf_emma", voices) == "bf_emma"
+    assert pick_voice("bf_sarah", voices) == pick_voice("", voices) == DEFAULT_VOICE

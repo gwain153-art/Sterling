@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from . import costs
 from .actions import Actions, Result, fmt_time
 from .audience import ALOUD, QUIET_TOPICS, in_room, quiet_topic
-from .fastlane import parse_when
+from .fastlane import due_at
 from .host import SERVICES, SETTINGS
 from .memory import DEFAULT_CHAT
 from .privacy import looks_secret
@@ -471,7 +471,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                                        "required": ["alarm"]}})
         tools.append({"name": "stop_alarm", "description": "Stop the alarm that's going off now, or snooze it for nine minutes.",
                       "input_schema": {"type": "object", "properties": {"snooze": {"type": "boolean"}}}})
-    tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional plain English like 'in 20 minutes', 'at 6pm', 'tomorrow at 9'. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
+    tools.append({"name": "add_reminder", "description": "Save a reminder. 'when' is optional: 'in 20 minutes', 'at 6pm', 'tomorrow at 9', 'Friday at 18:00', or for anything else the exact date and time as YYYY-MM-DDTHH:MM. Tell George the saved time exactly as the result gives it, so he can spot a wrong one.",
                   "input_schema": {"type": "object", "properties": {
                       "text": {"type": "string"}, "when": {"type": "string"},
                       "topic": {"type": "string", "enum": list(QUIET_TOPICS), "description": "Only if it's about one of these."},
@@ -806,7 +806,10 @@ class Brain:
         if name == "add_reminder":
             text, due = args.get("text", ""), None
             if args.get("when"):
-                _, due = parse_when(args["when"], dt.datetime.now().astimezone())
+                due = due_at(str(args["when"]), dt.datetime.now())
+                if due is None:   # never saved without its time: it would look set and never go off
+                    return Result("Not saved: I couldn't work out when that is, or it has already passed. Give 'when' as a date and time, "
+                                  "YYYY-MM-DDTHH:MM, working the date out from the one you've been given.", ok=False)
             return await self.a.remind(text, due, private=args.get("private") is True, topic=str(args.get("topic") or ""))
         if name == "list_reminders":
             return self.a.list_reminders(quiet)
@@ -914,12 +917,8 @@ class Brain:
                         if m["role"] == "user" and m["text"] != text]
                 if prev:
                     query = prev[-1]["text"] + " " + text
-            if chat == DEFAULT_CHAT:
-                after = int(self.mem.get("history_from", "0") or 0)
-                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, after + 1, BAND, **may)
-            else:
-                shown = {str(m["id"]) for m in self._window(chat)}
-                hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, None, BAND, shown, **may)
+            shown = {str(m["id"]) for m in self._window(chat)}   # by id, not by age: newer messages in his other chats still count
+            hits = await asyncio.to_thread(r.search, query, TOP_K, MIN_SCORE, None, BAND, shown, **may)
         except Exception:
             log.exception("recall failed")
             return ""

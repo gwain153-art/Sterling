@@ -131,6 +131,47 @@ def parse_when(body: str, now: dt.datetime) -> tuple[str, float | None]:
     return body, None
 
 
+_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAY = re.compile(r"\b(?:on )?(mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b")
+_CLOCK = re.compile(r"(?<![\w:.])(?:at )?(\d{1,2})(?:[:.](\d{2}) ?(am|pm)?| ?(am|pm))(?![\w:])")
+
+
+def due_at(when: str, now: dt.datetime) -> float | None:
+    """The timestamp Claude's 'when' means, or None if any of it isn't understood or it has passed: a guess here is a
+    reminder at the wrong time. An exact date and time, or the everyday ways of saying one. now: local, no timezone."""
+    t = re.sub(r"\s+", " ", when.strip().lower()).strip(" .,")
+    if re.match(r"\d{4}-\d\d-\d\d", t):
+        try:
+            due = dt.datetime.fromisoformat(t.upper())
+        except ValueError:
+            return None
+        if len(t) == 10:
+            due = due.replace(hour=9)   # a day with no time: in the morning, as for "tomorrow"
+        due = due.astimezone().timestamp()   # no timezone given: the clock on the wall that day
+        return due if due > now.timestamp() else None
+    if _IN.fullmatch(t):
+        return parse_when(t, now.astimezone())[1]
+    this_day = re.search(r"\b(?:today|tonight)\b", t)
+    t = re.sub(r"\btoday\b", "", t).strip(" ,")
+    # "8pm" and "20:00" need no "at" when Claude writes them
+    t = re.sub(r"\s+", " ", _CLOCK.sub(lambda m: f" at {m[1]}:{m[2] or '00'}{m[3] or m[4] or ''} ", t)).strip(" ,")
+    if (d := _DAY.search(t)) and not re.search(r"\b(?:next|last|tomorrow|tonight)\b", t):
+        at = _AT.fullmatch((t[:d.start()] + " " + t[d.end():]).strip(" ,"))
+        if not at:
+            return None
+        h, mins, ampm = int(at[2]), int(at[3] or 0), at[4]
+        if h > 23 or mins > 59 or (ampm and not 1 <= h <= 12) or (not ampm and not at[3] and h <= 12):
+            return None   # "Friday at 6": morning or evening?
+        h = h % 12 + 12 if ampm == "pm" else h % 12 if ampm == "am" else h
+        ahead = (next(i for i, x in enumerate(_DAYS) if x.startswith(d[1][:3])) - now.weekday()) % 7
+        due = (now + dt.timedelta(days=ahead)).replace(hour=h, minute=mins, second=0, microsecond=0)
+        return (due if due > now else due + dt.timedelta(days=7)).timestamp()
+    left, due = parse_when(t, now)
+    if left or due is None or (this_day and dt.datetime.fromtimestamp(due).date() != now.date()):
+        return None
+    return due
+
+
 def _strip(body: str, m: re.Match) -> str:
     out = (body[: m.start()] + body[m.end():]).strip()
     out = re.sub(r"^(?:to |about )", "", out)

@@ -113,6 +113,17 @@ async def allowed(url: str) -> str:
     return url
 
 
+async def readable(url: str) -> bool:
+    """May this frame's words be read? A page can put one from the home network inside itself."""
+    if url == "" or url.startswith(("about:", "data:", "blob:")):   # made by the page around it
+        return True
+    try:
+        await allowed(url)
+    except BrowserError:
+        return False
+    return True
+
+
 def needs_yes(item: dict) -> bool:
     """Does this click have to wait for George's tap? When in doubt, yes."""
     name = item.get("name", "")
@@ -207,7 +218,12 @@ class Browser:
         items, texts, n = [], [], 0
         for f in page.frames:
             try:
+                before = f.url
+                if not await readable(before):
+                    continue
                 r = await asyncio.wait_for(f.evaluate(SCAN, n), 5)
+                if f.url != before and not await readable(f.url):   # it moved on while it was being read
+                    continue
             except Exception:   # a frame that's still loading or has gone
                 continue
             items += r["items"]
@@ -312,6 +328,8 @@ class Browser:
                 fields = "\n".join(f"{k}: {v or '(empty)'}" for k, v in form_state(items) if v and v != "not ticked")
                 return "", {"url": page.url, "site": urlsplit(page.url).hostname, "page": (await page.title())[:120], "label": it["name"],
                             "kind": it["kind"], "enter": enter, "print": fingerprint(page.url, items, it), "fields": fields}
+            if it["kind"] == "link" and not enter:
+                await allowed(it["href"])   # before going there, not after
             await self._do(page, it, enter)
             return await self._report(page, f"{'Pressed Enter in' if enter else 'Clicked'} \"{it['name']}\".\n"), None
 

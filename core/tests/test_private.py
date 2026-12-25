@@ -461,7 +461,7 @@ async def test_nothing_is_filed_until_both_halves_came_back(tmp_path):
     hub.brain.client = FakeClaude([good, RuntimeError("no network")])
     mp = MemoryPass(hub.mem, hub.brain, hub.s)
     await mp.run()
-    assert hub.mem.facts() == [] and mp.due()        # all of it is tried again in the next quiet spell
+    assert hub.mem.facts() == [] and not mp.due() and mp.due(time.time() + 3600)   # all of it is tried again, after a wait
 
 
 # ---------- money, health and quiet notes ----------

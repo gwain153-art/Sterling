@@ -26,7 +26,8 @@ PIN = {"x-sterling-pin": "4321"}
 
 def client(tmp_path, at="testclient", **kw):
     s = settings(**{"pin": "4321", "data_dir": tmp_path, **kw})
-    return TestClient(create_app(s, memory=Memory(":memory:"), background=False), client=(at, 50000))
+    return TestClient(create_app(s, memory=Memory(":memory:"), background=False), client=(at, 50000),
+                      base_url="http://localhost:8000" if at == "127.0.0.1" else "http://testserver")
 
 
 def furnish(tmp_path):

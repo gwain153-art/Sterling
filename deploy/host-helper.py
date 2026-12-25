@@ -58,6 +58,11 @@ def clock(v):
     return v if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v) else None
 
 
+# Kokoro's English voices: b British, a American; then f or m, a woman's or a man's.
+VOICES = ("bm_daniel", "bm_fable", "bm_george", "bm_lewis", "bf_alice", "bf_emma", "bf_isabella", "bf_lily",
+          "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck", "am_santa",
+          "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky")
+
 # key -> (what it is, what's allowed, the check, the services that read it). Secrets are never listed here.
 SETTINGS = {
     "STERLING_EFFORT": ("how hard Sterling thinks", "low, medium or high", one_of("low", "medium", "high"), ("sterling",)),
@@ -69,7 +74,7 @@ SETTINGS = {
     "IDEAS_AUTO": ("thinks up upgrade ideas by itself", "on or off", one_of("on", "off"), ("sterling",)),
     "WEB_SEARCH": ("web search", "on or off", one_of("on", "off"), ("sterling",)),
     "VOICE_OUT": ("where Sterling's voice comes out", "jabra or soundbar", one_of("jabra", "soundbar"), ("voice",)),
-    "VOICE_NAME": ("Sterling's voice", "a Kokoro voice, e.g. bm_daniel", lambda v: v if re.fullmatch(r"[a-z]{2}_[a-z]{2,20}", v) else None, ("voice",)),
+    "VOICE_NAME": ("Sterling's voice", "one of " + ", ".join(VOICES), one_of(*VOICES), ("voice",)),
     "VOICE_SPEED": ("how fast Sterling speaks", "0.7 to 1.5", number(0.7, 1.5), ("voice",)),
     # These two are safety limits: Sterling only changes them after George taps Approve (core/sterling/actions.py).
     "HEATING_MAX": ("heating above this needs approval, in °C", "15 to 28", number(15, 28), ("sterling",)),

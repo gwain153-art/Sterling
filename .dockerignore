@@ -5,3 +5,7 @@ homeassistant
 **/__pycache__
 **/.pytest_cache
 tailscale
+music-assistant
+**/.env
+**/.env.*
+.claude

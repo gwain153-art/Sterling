@@ -72,7 +72,9 @@ CASES = {".env": True, "./.env": True, ".env.local": True, ".env.example": False
          "docker-compose.override.yml": True, "compose.yaml": True, ".claude/settings.json": True,
          ".git/hooks/pre-commit": True, "homeassistant/configuration.yaml": True, "CLAUDE.md": True,
          "README.md": False, "core/sterling/data.py": False, "web/wall/wall.js": False, "Dockerfile": False,
-         "core/tests/test_x.py": False, ".gitignore": False, "web/compose.yml": False}
+         "core/tests/test_x.py": False, ".gitignore": False, "web/compose.yml": False,
+         "core/CLAUDE.md": True, "CLAUDE.local.md": True, "web/claude.md": True, "core/.claude/skills/x/SKILL.md": True, ".dockerignore": True,
+         "Dockerfile.dockerignore": True, "tailscale/x": True, "music-assistant/x": True, "deploy/café.sh": True}
 
 
 @pytest.mark.parametrize("path,bad", CASES.items())
@@ -82,7 +84,7 @@ def test_forbidden_paths(path, bad):
 
 def test_runner_has_the_same_rules(tmp_path, monkeypatch):
     r = load_runner(tmp_path, monkeypatch)
-    assert r.FORBIDDEN == up.FORBIDDEN and r.COMPOSE_FILE.pattern == up.COMPOSE_FILE.pattern
+    assert r.FORBIDDEN == up.FORBIDDEN and r.ANYWHERE == up.ANYWHERE and r.COMPOSE_FILE.pattern == up.COMPOSE_FILE.pattern
     assert all(r.forbidden(p) is bad for p, bad in CASES.items())
 
 
