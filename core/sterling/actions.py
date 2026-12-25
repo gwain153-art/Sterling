@@ -1549,8 +1549,37 @@ class Actions:
             return None, "More than one upgrade matches: " + "; ".join(f"\"{j.get('title', '')}\" {j['status']}" for j in hits) + ". Which one?"
         return hits[0], ""
 
+    def _find_waiting(self, which: str) -> tuple[dict | None, str]:
+        """One upgrade still waiting for his approval, by its title (numbers are for the upgrade list). Neither it nor an
+        error: look in the list. Where one there has the same title, the waiting one comes first: the other has a number."""
+        which = str(which or "").strip().strip('"').rstrip(".").lower().removeprefix("upgrade: ")
+        if self.upgrades is None or not which or which.isdigit():
+            return None, ""
+        waiting = self.mem.waiting_upgrades(**self.asked)
+        listed = [j.get("title", "") for j in self._upgrades(quiet=True)[0]]
+        hits, others = [w for w in waiting if w["title"].lower() == which], []
+        if not hits and which not in [t.lower() for t in listed]:
+            hits = [w for w in waiting if which in w["title"].lower()]
+            same = [w["title"].lower() for w in hits]
+            others = [t for t in listed if which in t.lower() and t.lower() not in same]
+        if not hits:
+            return None, ""
+        if len(hits) + len(others) > 1:
+            return None, "More than one upgrade matches: " + "; ".join(
+                [f"\"{w['title']}\" waiting for approval" for w in hits] + [f"\"{t}\" in the upgrade list" for t in others]) + ". Which one?"
+        return hits[0], ""
+
     def remove_upgrade(self, which: str, confirm: bool = False) -> Result:
-        """Delete one entry from the upgrade list. One still in progress, or the record of a rejected one, needs George's clear yes first."""
+        """Withdraw one still waiting for his approval, or delete one entry from the upgrade list. One still in progress, or
+        the record of a rejected one, needs George's clear yes first."""
+        item, err = self._find_waiting(which)
+        if err:
+            return fail(err)
+        if item is not None:
+            if not self.mem.withdraw_approval(item["id"]):
+                return fail(f"Upgrade \"{item['title']}\" isn't waiting for approval any more, so I haven't withdrawn it.")
+            return Result(f"Withdrew upgrade \"{item['title']}\" from the inbox. It was still waiting for approval, so it was never "
+                          "built and now can't be.", ["Claude Code", "Phone"], changed=True)
         job, err = self._find_upgrade(which)
         if job is None:
             return fail(err)

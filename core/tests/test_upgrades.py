@@ -203,6 +203,55 @@ def test_in_progress_upgrade_needs_a_clear_yes_to_remove(tmp_path):
     assert r.ok and r.reply.startswith('Removed upgrade "Bigger clock" (waiting)') and len(u.jobs()) == 2
 
 
+@pytest.mark.asyncio
+async def test_an_upgrade_waiting_for_approval_can_be_withdrawn(tmp_path):
+    s = settings(data_dir=tmp_path)
+    hub = Hub(s, FakeHome(s), Memory(":memory:"))
+    phone = Client(FakeWS(), "phone"); await hub.join(phone)
+    a = hub.actions
+    a.request_change("Upgrade history memory with dates", "x")
+    a.request_change("Bigger clock", "y")
+    hub.mem.add_approval("Bedroom to 25°", "Above your limit", {"kind": "heating", "value": 25})
+    aid = hub.mem.approvals()[0]["id"]
+    b = Brain(a, hub.mem, s, client=object())
+    b._from_george = False
+    assert not (await b._tool("remove_upgrade", {"upgrade": "history memory"})).ok and len(hub.mem.approvals()) == 3
+    b._from_george = True
+    r = await b._tool("remove_upgrade", {"upgrade": "history memory"})
+    assert r.ok and r.changed and r.reply.startswith('Withdrew upgrade "Upgrade history memory with dates" from the inbox.')
+    assert [x["title"] for x in hub.snapshot()["approvals"]] == ["Upgrade: Bigger clock", "Bedroom to 25°"]
+    await hub.approve(phone, aid, True)                               # a late tap on it does nothing
+    assert hub.upgrades.jobs() == [] and not hub.mem.withdraw_approval(aid)
+    assert not a.remove_upgrade("history memory").ok
+    assert not a.remove_upgrade("Bedroom to 25°").ok                  # only upgrades
+    assert a.remove_upgrade("Upgrade: Bigger clock").ok               # as the inbox shows it
+    assert [x["title"] for x in hub.mem.approvals()] == ["Bedroom to 25°"]
+
+
+def test_withdrawing_never_guesses_between_upgrades(tmp_path):
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    a.request_change("Clock colours", "x")
+    r = a.remove_upgrade("clock")                                     # one waiting, one in the list
+    assert not r.ok and '"Clock colours" waiting for approval; "Bigger clock" in the upgrade list' in r.reply
+    a.request_change("Weather tile on the wall", "x")
+    assert a.remove_upgrade("Weather tile").reply == 'Removed upgrade "Weather tile" (done) from the list.'
+    a.request_change("Bigger clock", "x")
+    assert a.remove_upgrade("Bigger clock").reply.startswith("Withdrew")   # the same title: the waiting one first
+    assert not a.remove_upgrade("Bigger clock").ok and len(u.jobs()) == 2  # the queued one still needs his yes
+    assert [x["title"] for x in a.mem.approvals()] == ["Upgrade: Clock colours", "Upgrade: Weather tile on the wall"]
+
+
+@pytest.mark.asyncio
+async def test_a_private_one_is_only_withdrawn_from_a_private_chat(tmp_path):   # async: who's asking is kept to this test
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    a.asker = ("phone", True, False)
+    a.request_change("Secret", "x")
+    a.asker = ("phone", False, False)
+    assert a.remove_upgrade("Secret").reply == "There's no upgrade matching 'Secret'." and len(a.mem.approvals()) == 1
+    a.asker = ("phone", True, False)
+    assert a.remove_upgrade("Secret").ok and a.mem.approvals() == []
+
+
 def test_edit_upgrade_title_and_details(tmp_path):
     a, u, spotify, tile, busy = _list_with(tmp_path)
     r = a.edit_upgrade("3", title="Spotify (old try)", details="Superseded by Music Assistant")

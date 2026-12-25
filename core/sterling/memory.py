@@ -361,6 +361,17 @@ class Memory:
         self._q("update approvals set status=? where id=?", ("approved" if ok else "rejected", aid))
         return {"id": aid, "ts": row["ts"], "title": row["title"], "action": json.loads(row["action"]), "private": bool(row["private"]), "quiet": bool(row["quiet"])}
 
+    def waiting_upgrades(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
+        """The upgrades among the approvals still waiting, by the title they were proposed with."""
+        rows = self._q("select id,action,private,quiet from approvals where status='waiting' order by id").fetchall()
+        items = [(r, json.loads(r["action"])) for r in rows]
+        return allowed([{"id": r["id"], "title": a.get("title", ""), "private": r["private"], "quiet": r["quiet"]}
+                        for r, a in items if a.get("kind") in ("upgrade", "change")], include_private, include_quiet)
+
+    def withdraw_approval(self, aid: int) -> bool:
+        """Take back one that's still waiting, so it can't be approved any more. False if it has already been answered."""
+        return self._q("update approvals set status='withdrawn' where id=? and status='waiting'", (aid,)).rowcount > 0
+
     # ---------- upgrade outcomes already announced (so a restart doesn't repeat them) ----------
     def announced(self, job: str, status: str) -> bool:
         return self._q("select 1 from upgrade_notices where job=? and status=?", (job, status)).fetchone() is not None
