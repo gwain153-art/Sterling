@@ -11,9 +11,9 @@ phone inbox. For each job this runner:
      git, docker, installs or network. Turn limit + 30 minute timeout.
   4. a usage limit puts the job in "waiting" and it is retried later
   5. rejects any change to .env, data/, deploy/ (this runner, its service and setup), compose files,
-     .claude/ and .git/
+     .dockerignore, .claude/, CLAUDE.md and .git/
   6. runs the full test suite in Docker (no network); failing tests, fewer tests or an empty diff fail it
-  7. fast-forwards main, rebuilds with docker compose, waits for /api/health. Healthy: push, "done".
+  7. fast-forwards main, rebuilds with docker compose, waits for /api/health (and for a rebuilt voice or soundbar to stay up). Healthy: push, "done".
      Unhealthy: reset to the old commit, rebuild, "rolled_back".
 Every job gets data/upgrades/<id>.log and a plain-English summary in its job file.
 
@@ -57,6 +57,7 @@ TIMEOUT = int(os.environ.get("UPGRADER_TIMEOUT", str(30 * 60)))
 TEST_TIMEOUT = int(os.environ.get("UPGRADER_TEST_TIMEOUT", "900"))
 HEALTH_URL = os.environ.get("UPGRADER_HEALTH_URL", "http://127.0.0.1:8000/api/health")
 HEALTH_WAIT = int(os.environ.get("UPGRADER_HEALTH_WAIT", "150"))
+STEADY_WAIT = int(os.environ.get("UPGRADER_STEADY_WAIT", "60"))
 COMPOSE_ARGS = shlex.split(os.environ.get("UPGRADER_COMPOSE_ARGS", ""))
 POLL = float(os.environ.get("UPGRADER_POLL", "10"))
 PUSH = os.environ.get("UPGRADER_PUSH", "1") != "0"
@@ -66,7 +67,9 @@ STATUSES = ("queued", "running", "testing", "deploying", "done", "failed", "roll
 
 # What an upgrade may never touch. This is this runner's own copy on purpose: Sterling's code is
 # exactly what an upgrade can change, so the guard can't live there.
-FORBIDDEN = (".env", "data/", "deploy/", ".git/", "homeassistant/", ".claude/", ".mcp.json", "CLAUDE.md")
+FORBIDDEN = (".env", "data/", "deploy/", ".git/", "homeassistant/", "tailscale/", "music-assistant/")
+# Nor these, in any folder: instructions and settings Claude Code picks up by itself, and what's kept out of the containers.
+ANYWHERE = (".claude", ".mcp.json", "claude.md", "claude.local.md")
 COMPOSE_FILE = re.compile(r"^(docker-)?compose(\.[\w.-]+)?\.ya?ml$")
 
 # Environment variables that would make Claude Code use something other than George's subscription.
@@ -86,6 +89,9 @@ def forbidden(path: str) -> bool:
         return True
     if "/" not in p and COMPOSE_FILE.match(p):
         return True  # compose decides mounts and privileges: an upgrade could hand Sterling the host
+    parts = p.lower().split("/")
+    if any(x in ANYWHERE for x in parts) or parts[-1].endswith(".dockerignore"):
+        return True
     for f in FORBIDDEN:
         if f.endswith("/") and (p.startswith(f) or p == f[:-1]):
             return True
@@ -116,7 +122,8 @@ def run(cmd: list[str], log=None, cwd: Path | None = None, timeout: int = 600, e
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as e:
-        r = subprocess.CompletedProcess(cmd, 124, e.stdout or "", (e.stderr or "") + f"\n(timed out after {timeout}s)")
+        out, err = (x.decode("utf-8", "replace") if isinstance(x, bytes) else x or "" for x in (e.stdout, e.stderr))   # bytes, even with text=True
+        r = subprocess.CompletedProcess(cmd, 124, out, err + f"\n(timed out after {timeout}s)")
     if log:
         out = (r.stdout + r.stderr).strip()
         if out:
@@ -231,7 +238,7 @@ GUARDRAILS = """You are upgrading Sterling, George's home assistant, unattended.
 Rules:
 - Make only the change described. Keep it small and in the style of the existing code.
 - Use the run_tests tool to run the test suite. Add or update tests for what you change. All tests must pass.
-- Never touch .env, data/, deploy/, docker-compose.yml, .claude/ or CLAUDE.md. Changes there are rejected automatically.
+- Never touch .env, data/, deploy/, docker-compose.yml, .dockerignore, .claude/ or any CLAUDE.md. Changes there are rejected automatically.
 - You have no shell, network or git. Don't try to commit: the runner commits, deploys and rolls back for you.
 - If the request can't be done safely, change nothing and say why.
 - Finish with two or three plain-English sentences for George saying what you changed (no markdown)."""
@@ -447,7 +454,7 @@ def services_for(files: list[str]) -> list[str]:
 
 
 def changed_between(a: str, b: str) -> list[str]:
-    return [f for f in git("diff", "--name-only", "--no-renames", a, b, check=False).splitlines() if f]
+    return [f for f in git("diff", "--name-only", "--no-renames", "-z", a, b, check=False).split("\0") if f]
 
 
 def compose(log, version: str, services: list[str] | tuple[str, ...] = ("sterling",)) -> bool:
@@ -473,6 +480,33 @@ def health(log, version: str) -> bool:
         time.sleep(3)
     log(f"not healthy after {HEALTH_WAIT}s: {last}")
     return False
+
+
+def steady(log, services: list[str]) -> bool:
+    """The voice and the soundbar have no health page, and Docker calls a container that dies at once "started". So watch the
+    ones that were rebuilt for STEADY_WAIT: still running, and not restarted."""
+    watch = [s for s in services if s != "sterling"]
+
+    def look(service: str) -> str:
+        """'true 0': running, restarted no times. '' if Docker didn't say."""
+        c = run(["docker", "compose", *COMPOSE_ARGS, "ps", "--all", "--quiet", service], cwd=REPO, timeout=60).stdout.split()
+        r = run(["docker", "inspect", "--format", "{{.State.Running}} {{.RestartCount}}", c[0]], timeout=60) if c else None
+        return r.stdout.strip() if r and r.returncode == 0 else ""
+
+    first, deadline = {s: look(s) for s in watch}, now() + STEADY_WAIT
+    while watch:
+        seen = {s: look(s) for s in watch}
+        for s in watch:
+            first[s] = first[s] or seen[s]
+            if seen[s] and (not seen[s].startswith("true") or seen[s] != first[s]):
+                log(f"{s} isn't staying up (running, restarts: {seen[s]})")
+                return False
+        if now() >= deadline:
+            missing = [s for s in watch if not seen[s]]
+            log(f"no sign of {', '.join(missing)}" if missing else f"staying up: {', '.join(watch)}")
+            return not missing
+        time.sleep(5)
+    return True
 
 
 def push(log) -> str:
@@ -530,9 +564,10 @@ def process(data: dict) -> None:
         summary = run_claude(job, wt)
 
         git("add", "-A", cwd=wt)
-        files = [f for f in git("diff", "--cached", "--name-only", "--no-renames", base, cwd=wt).splitlines() if f]
+        # -z: names exactly as they are. Without it git puts quotes round an unusual one, and forbidden() wouldn't know it.
+        files = [f for f in git("diff", "--cached", "--name-only", "--no-renames", "-z", base, cwd=wt).split("\0") if f]
         # Files git ignores (.env, data/...) never show in a diff, so look for them separately.
-        ignored = [l[3:].rstrip("/") for l in git("status", "--porcelain", "--ignored", "--untracked-files=all", cwd=wt).splitlines()
+        ignored = [l[3:].rstrip("/") for l in git("status", "--porcelain", "--ignored", "--untracked-files=all", "-z", cwd=wt).split("\0")
                    if l.startswith("!! ")]
         job.log("changed files: " + (", ".join(files) or "none") + (f"; ignored files created: {', '.join(ignored)}" if ignored else ""))
         bad = [f for f in files + ignored if forbidden(f)]
@@ -570,7 +605,7 @@ def process(data: dict) -> None:
         r = run(["git", "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", branch], log=job.log, cwd=REPO)
         if r.returncode != 0 or git("rev-parse", "HEAD") != new:
             raise Failed("main moved on while this was being built, so nothing was deployed; ask again")
-        if compose(job.log, new[:7], services) and health(job.log, new[:7]):
+        if compose(job.log, new[:7], services) and health(job.log, new[:7]) and steady(job.log, services):
             note = push(job.log)
             git("branch", "-D", branch, check=False)
             plain = summary.replace("\n", " ").strip()
@@ -611,7 +646,8 @@ def recover() -> None:
         elif d["status"] == "deploying":
             job = Job(d)
             new, base = d.get("commit", ""), d.get("base", "")
-            if new and git("rev-parse", "HEAD", check=False) == new and health(job.log, new[:7]):
+            if new and git("rev-parse", "HEAD", check=False) == new and health(job.log, new[:7]) \
+                    and steady(job.log, services_for(changed_between(base, new)) if base else []):
                 job.set("done", summary=(d.get("summary") or "Deployed.") + " " + push(job.log))
             elif base:
                 services = services_for(changed_between(base, new)) if new else ["sterling"]

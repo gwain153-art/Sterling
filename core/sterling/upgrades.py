@@ -28,7 +28,9 @@ WORDS = {"queued": "is queued", "running": "is being built by Claude Code", "tes
 
 # An upgrade may never touch these. The runner (deploy/upgrader.py) has its own copy and is what
 # actually enforces it, since this file is exactly what an upgrade can change. A test keeps them equal.
-FORBIDDEN = (".env", "data/", "deploy/", ".git/", "homeassistant/", ".claude/", ".mcp.json", "CLAUDE.md")
+FORBIDDEN = (".env", "data/", "deploy/", ".git/", "homeassistant/", "tailscale/", "music-assistant/")
+# Nor these, in any folder: instructions and settings Claude Code picks up by itself, and what's kept out of the containers.
+ANYWHERE = (".claude", ".mcp.json", "claude.md", "claude.local.md")
 COMPOSE_FILE = re.compile(r"^(docker-)?compose(\.[\w.-]+)?\.ya?ml$")
 
 
@@ -40,6 +42,9 @@ def forbidden(path: str) -> bool:
     if p == ".env" or (p.startswith(".env.") and p != ".env.example"):
         return True
     if "/" not in p and COMPOSE_FILE.match(p):
+        return True
+    parts = p.lower().split("/")
+    if any(x in ANYWHERE for x in parts) or parts[-1].endswith(".dockerignore"):
         return True
     for f in FORBIDDEN:
         if f.endswith("/") and (p.startswith(f) or p == f[:-1]):

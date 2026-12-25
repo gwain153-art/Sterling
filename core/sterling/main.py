@@ -7,9 +7,12 @@ import hashlib
 import hmac
 import html
 import logging
+import ipaddress
 import os
+import time
 from pathlib import Path
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
@@ -26,6 +29,56 @@ LOCAL = {"127.0.0.1", "::1", "localhost"}
 ROOM_FILES = {"room.json": "application/json", "room.glb": "model/gltf-binary", "light_lamp.png": "image/png", "light_rest.png": "image/png"}
 PRIVATE = {"Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"}   # for his own files
 PROXY_HEADERS = ("x-forwarded-for", "forwarded", "cf-connecting-ip", "x-real-ip", "tailscale-user-login")
+
+
+WRONG_PINS, LOCK_FOR, LOCK_MOST = 10, 15 * 60, 24 * 3600
+
+
+class Guesses:
+    """Wrong PINs from each address. After WRONG_PINS different ones it's locked out for a while, longer each time, so
+    trying them all takes years. The same wrong one again doesn't count: that's a phone with an old PIN, not somebody guessing."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self._by = clock, {}
+
+    @staticmethod
+    def _who(host: str | None) -> str:
+        try:
+            ip = ipaddress.ip_address((host or "").split("%")[0])
+        except ValueError:
+            return host or ""
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False)) if ip.version == 6 else str(ip)   # one device can have many IPv6 addresses
+
+    def locked(self, host: str | None) -> bool:
+        return self.clock() < self._by.get(self._who(host), {}).get("until", 0)
+
+    def wrong(self, host: str | None, pin: str) -> None:
+        if len(self._by) > 1000:
+            self._by = {k: v for k, v in self._by.items() if v["locks"]}
+        g = self._by.setdefault(self._who(host), {"pins": set(), "locks": 0, "until": 0})
+        g["pins"].add(hashlib.sha256(pin.encode()).digest())
+        if len(g["pins"]) >= WRONG_PINS:
+            g["until"] = self.clock() + min(LOCK_FOR * 2 ** g["locks"], LOCK_MOST)
+            g["locks"] = min(g["locks"] + 1, 20)
+            g["pins"] = set()
+            logging.getLogger("sterling").warning("too many wrong PINs from %s: locked out for a while", host)
+
+    def right(self, host: str | None) -> None:
+        self._by.pop(self._who(host), None)
+
+
+def own_page(headers) -> bool:
+    """Is this from the box's own screen or voice, not a website open in a browser on the box? A browser says which page is
+    asking (Origin), and the address it thinks it's talking to (Host): a website can't fake either as localhost."""
+    try:
+        names = [urlsplit(f"//{headers.get('host', '')}").hostname]
+        if "origin" in headers:
+            names.append(urlsplit(headers["origin"]).hostname)
+            if urlsplit(headers["origin"]).netloc != headers.get("host", ""):
+                return False
+    except ValueError:
+        return False
+    return all(n in LOCAL for n in names)
 
 
 def page(title: str, text: str) -> str:
@@ -73,16 +126,27 @@ def create_app(settings=None, home=None, memory=None, brain=None, background: bo
         resp.headers["Cache-Control"] = "no-cache"
         return resp
 
+    guesses = Guesses()
+
     def allowed(socket: WebSocket | Request, device: str, token: str) -> bool:
         """Phones always need the PIN. Only the wall screen and the voice service on the box itself get in
-        without it, and never through a proxy or tunnel (those add forwarding headers)."""
-        if not s.pin or hmac.compare_digest(token or "", s.pin):
+        without it, never through a proxy or tunnel (those add forwarding headers), and never for another website's page."""
+        if not s.pin:
             return True
         host = socket.client.host if socket.client else None
         if host and host.startswith("::ffff:"):  # IPv4 arriving on the IPv6 socket, e.g. ::ffff:127.0.0.1
             host = host[7:]
         proxied = any(h in socket.headers for h in PROXY_HEADERS)
-        return device in ("wall", "voice") and host in LOCAL and not proxied
+        if device in ("wall", "voice") and host in LOCAL and not proxied and own_page(socket.headers):
+            return True
+        if guesses.locked(host):   # even the right PIN: otherwise a guesser would still find out which it is
+            return False
+        if hmac.compare_digest((token or "").encode(), s.pin.encode()):
+            guesses.right(host)
+            return True
+        if token:
+            guesses.wrong(host, token)
+        return False
 
     @app.get("/")
     def root():

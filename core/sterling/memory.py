@@ -361,6 +361,10 @@ class Memory:
         self._q("update approvals set status=? where id=?", ("approved" if ok else "rejected", aid))
         return {"id": aid, "ts": row["ts"], "title": row["title"], "action": json.loads(row["action"]), "private": bool(row["private"]), "quiet": bool(row["quiet"])}
 
+    def reopen_approval(self, aid: int) -> None:
+        """He said yes but it couldn't be done: it waits for him again."""
+        self._q("update approvals set status='waiting' where id=? and status='approved'", (aid,))
+
     def waiting_upgrades(self, include_private: bool = True, include_quiet: bool = True) -> list[dict]:
         """The upgrades among the approvals still waiting, by the title they were proposed with."""
         rows = self._q("select id,action,private,quiet from approvals where status='waiting' order by id").fetchall()

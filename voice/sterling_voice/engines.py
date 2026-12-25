@@ -12,6 +12,7 @@ import numpy as np
 
 log = logging.getLogger("voice.engines")
 MODELS = os.getenv("VOICE_MODELS", "/models")
+DEFAULT_VOICE = "bm_daniel"
 
 
 class Wake:
@@ -67,6 +68,13 @@ class Hearing:
         return text
 
 
+def pick_voice(name: str, voices: list[str]) -> str:
+    """The voice asked for, or the usual one if there's no such voice: a wrong name must never leave Sterling with none."""
+    if name and name not in voices:
+        log.warning("there's no voice called %r, so I'm using %s", name, DEFAULT_VOICE)
+    return name if name in voices else DEFAULT_VOICE
+
+
 class Voice:
     """Kokoro text-to-speech. VOICE_NAME picks the voice (British ones start bm_ or bf_)."""
 
@@ -74,7 +82,7 @@ class Voice:
         from kokoro_onnx import Kokoro
         self.tts = Kokoro(os.path.join(MODELS, "kokoro", "kokoro-v1.0.int8.onnx"),
                           os.path.join(MODELS, "kokoro", "voices-v1.0.bin"))
-        self.name = os.getenv("VOICE_NAME", "bm_daniel")
+        self.name = pick_voice(os.getenv("VOICE_NAME", ""), self.tts.get_voices())
         self.speed = float(os.getenv("VOICE_SPEED", "1.05"))
 
     def say(self, text: str) -> tuple[np.ndarray, int]:

@@ -243,13 +243,13 @@ class Proactive:
         except Exception as e:
             log.warning("heads-up calendar: %s", e)
             return
-        told = set(json.loads(self.mem.get("events_told", "[]") or "[]"))
+        told = json.loads(self.mem.get("events_told", "[]") or "[]")   # oldest first, so it's the old ones that are dropped
         for e in evs:
             key = f"{e['summary']}|{e['start']}"
             if e.get("all_day") or key in told:
                 continue
-            told.add(key)
-            self.mem.set("events_told", json.dumps(sorted(told)[-50:]))
+            told.append(key)
+            self.mem.set("events_told", json.dumps(told[-50:]))
             out = await self._ask(f"Now: {self.clock():%H:%M}. Coming up in George's calendar: {fmt_cal(e)}.\n"
                                   "Give him a one-sentence heads-up, or an empty message if his rules say not to.", SAY_SCHEMA)
             if out.get("say", "").strip():

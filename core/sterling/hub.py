@@ -47,6 +47,7 @@ WAKE_WINDOW = 600           # the wake-up light still comes on this long after t
 AWAY_AFTER = 600            # George has to be out this long without a break before the lights dim (GPS drifts),
 AWAY_DIM, AWAY_FADE = 10, 30   # to this percent, over this many seconds,
 AWAY_OFF = 60               # and they go off this long after that
+LIGHT_TRIES = 3              # a light that doesn't answer is tried this many times, then left: the others don't wait for it
 BED_OFF = 300                # at bedtime the lights go off this long after dimming: time to say otherwise
 BED_UNTIL = dt.time(4)      # after this, the Sleep Focus coming on isn't George going to bed
 SKIP_LOCK = 1.2            # seconds after a skip finishes that further skip presses are ignored (one press, one song)
@@ -934,6 +935,9 @@ class Hub:
             result = await self.actions.run_approved(item["action"], aid, item["private"], item["quiet"])
             await self.tell({"t": "route", "labels": ["Claude"] + result.route}, kept)
             text = result.reply
+            if not result.ok and item["action"].get("kind") == "email":   # not lost: he can approve it again
+                self.mem.reopen_approval(aid)
+                text += " It's back in your approvals."
         else:
             self.actions.keep_rejected(item)
             text = f"Cancelled: {item['title']}."
@@ -1158,6 +1162,21 @@ class Hub:
         before, self.screen_away = self.screen_away, self._out_since is not None and now - self._out_since >= AWAY_AFTER
         return self.screen_away != before
 
+    async def _each_light(self, lights: list, w: dict, change) -> bool:
+        """change(light) for every light, whatever happens to the others. True once each has worked or had LIGHT_TRIES goes;
+        until then, call it again next tick for the rest. w: the plan it's part of; w["ok"] is the ids that worked."""
+        for d in lights:
+            if d.id in w["ok"] or w["tries"].get(d.id, 0) >= LIGHT_TRIES:
+                continue
+            w["commands"] += 1
+            r = await change(d)
+            if r.ok:
+                w["ok"].append(d.id)
+            else:
+                w["tries"][d.id] = w["tries"].get(d.id, 0) + 1
+                log.warning("%s: %s", d.name, r.reply)
+        return all(d.id in w["ok"] or w["tries"].get(d.id, 0) >= LIGHT_TRIES for d in lights)
+
     async def check_away(self, now: float | None = None) -> bool:
         """Lights left on when George goes out: dimmed once his phone has said he's away for AWAY_AFTER, then off.
         Once per trip, never on again by itself, and not at all if a light was changed since he left."""
@@ -1175,32 +1194,37 @@ class Hub:
             self._away = None   # an unknown location counts as neither: the wait starts again
             return False
         if self._away is None:
-            self._away = {"since": now, "commands": a.light_commands, "levels": {d.id: d.brightness for d in lights}, "dimmed": []}
+            self._away = {"since": now, "commands": a.light_commands, "levels": {d.id: d.brightness for d in lights}, "dimmed": [], "ok": [], "tries": {}, "off": []}
             return False
         w = self._away
         if now - w["since"] < (AWAY_OFF if w["dimmed"] else AWAY_AFTER) or a.alarm_ringing():
             return False
-        on = [d for d in lights if d.on and (not w["dimmed"] or d.id in w["dimmed"])]
+        on = [d for d in lights if (d.on or d.id in w["off"]) and (not w["dimmed"] or d.id in w["dimmed"])]
         # A command through Sterling, or a light now brighter than it was (the bulb's own app, a wall switch): someone wants it.
-        if not on or a.light_commands != w["commands"] or any(d.brightness > w["levels"].get(d.id, 0) + 5 for d in on):
+        if not any(d.on for d in on) and not w["off"] or a.light_commands != w["commands"] \
+                or any(d.on and d.brightness > w["levels"].get(d.id, 0) + 5 for d in on):
             self.mem.set("away_done", "1")
             self._away = None
             return False
-        for d in on:
-            w["commands"] += 1
-            r = await (a.lights(False, target=d.id) if w["dimmed"] else
-                       a.lights(True, min(d.brightness, AWAY_DIM), target=d.id, transition=AWAY_FADE))
-            if not r.ok:
-                log.warning("away lights: %s", r.reply)
-                return False   # tried again next tick
+        if w["dimmed"]:
+            w["off"] = [d.id for d in on]   # these are being turned off, so one that's off already is one of them, not a change
+        if not await self._each_light(on, w, lambda d: a.lights(False, target=d.id) if w["dimmed"] else
+                                      a.lights(True, min(d.brightness, AWAY_DIM), target=d.id, transition=AWAY_FADE)):
+            return bool(w["ok"])   # the rest are tried again next tick
         if not w["dimmed"]:
             w["since"], w["dimmed"] = now, [d.id for d in on]
-            w["levels"] = {d.id: AWAY_DIM if d.dims else 100 for d in on}
+            w["levels"] = {d.id: AWAY_DIM if d.dims and d.id in w["ok"] else 100 for d in on}
+            w["ok"], w["tries"] = [], {}
             return True
+        missed = [d for d in on if d.id not in w["ok"]]
+        on = [d for d in on if d.id in w["ok"]]
         self.mem.set("away_done", "1")   # kept through a restart, so a light he turns on from afar stays on
         self._away = None
-        self.mem.set("away_note", json.dumps({"ids": [d.id for d in on], "text": f"Turned off at {dt.datetime.now():%H:%M}, you were out"}))
-        await self._tell_away(f"You've been out for over 10 minutes, so I dimmed {names(on)} and then turned {'it' if len(on) == 1 else 'them'} off.", on)
+        if on:
+            self.mem.set("away_note", json.dumps({"ids": [d.id for d in on], "text": f"Turned off at {dt.datetime.now():%H:%M}, you were out"}))
+        said = [f"You've been out for over 10 minutes, so I dimmed {names(on)} and then turned {'it' if len(on) == 1 else 'them'} off."] if on else []
+        said += [f"I couldn't turn {names(missed)} off while you were out: no answer from {'it' if len(missed) == 1 else 'them'}."] if missed else []
+        await self._tell_away(" ".join(said), on + missed)
         return True
 
     async def check_bed(self, now: dt.datetime | None = None) -> bool:
@@ -1221,12 +1245,8 @@ class Hub:
                 return False
             if now < b["off_at"]:
                 return False
-            for d in [d for d in lights if d.id in b["ids"]]:
-                b["commands"] += 1
-                r = await a.lights(False, target=d.id)
-                if not r.ok:
-                    log.warning("bedtime lights: %s", r.reply)
-                    return False   # tried again next tick
+            if not await self._each_light([d for d in lights if d.id in b["ids"]], b, lambda d: a.lights(False, target=d.id)):
+                return bool(b["ok"])   # the rest are tried again next tick
             self._bed = None
             return True
         went = phone.get("sleep") and before.get("sleep") is False   # never charging: he plugs it in all the time
@@ -1235,14 +1255,17 @@ class Hub:
                 or getattr(room, "presence", "") == "away" or not lights or any(d.playing for d in room.of("media")) \
                 or self.mem.get("bed_done", "") == night:
             return False
-        for d in lights:
+        dimmed = []
+        for d in lights:   # one that doesn't answer doesn't keep the others on, and still gets turned off with them
             r = await a.lights(True, min(d.brightness or 100, AWAY_DIM), target=d.id, transition=AWAY_FADE)
-            if not r.ok:
+            if r.ok:
+                dimmed.append(d)
+            else:
                 log.warning("bedtime lights: %s", r.reply)
-                return False
         self.mem.set("bed_done", night)
-        self._bed = {"off_at": now + dt.timedelta(seconds=BED_OFF), "commands": a.light_commands, "ids": [d.id for d in lights]}
-        text = f"Dimming {names(lights)} for bed, and off in five minutes. Change the light if you're staying up."
+        self._bed = {"off_at": now + dt.timedelta(seconds=BED_OFF), "commands": a.light_commands, "ids": [d.id for d in lights], "ok": [], "tries": {}}
+        text = (f"Dimming {names(dimmed)} for bed, and off in five minutes." if dimmed else f"I'll turn {names(lights)} off for bed in five minutes.") \
+            + " Change the light if you're staying up."
         self.mem.log("sterling", "sterling", text, kind="notice")
         await self.to("phone", {"t": "proactive", "label": "Bedtime", "text": text, "route": [HA] + [d.name for d in lights], "speak": False})
         return True

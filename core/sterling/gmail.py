@@ -53,6 +53,10 @@ class NeedsSignIn(GmailError):
     pass
 
 
+class MaybeSent(GmailError):
+    """The connection went while an email was being sent: it may have gone, or not."""
+
+
 class NoCalendarList(GmailError):
     """The sign-in predates the calendar-list permission: only his main calendar can be seen until he reconnects."""
 
@@ -110,6 +114,11 @@ def valid_addresses(to: str) -> list[str]:
     return ok if ok and len(ok) == len(found) else []
 
 
+def reply_line(orig: dict) -> str:
+    """Who a reply to this email goes to: its Reply-To where it has one, which whoever sent it can set to anything."""
+    return " ".join((orig["reply_to"] or orig["from"]).split())
+
+
 class Gmail:
     def __init__(self, data_dir: Path, transport: httpx.AsyncBaseTransport | None = None, clock=time.time):
         self.dir = Path(data_dir)
@@ -148,6 +157,27 @@ class Gmail:
     def _http(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=20, transport=self.transport)
 
+    async def _ask(self, method: str, url: str, **kw) -> httpx.Response:
+        """One request to Google. A network failure is a GmailError like any other, so whoever asked can say so."""
+        try:
+            async with self._http() as h:
+                return await h.request(method, url, **kw)
+        except httpx.HTTPError as e:
+            log.warning("google: %r", e)
+            raise GmailError("I couldn't reach Google just now.") from e
+
+    @staticmethod
+    def _json(r: httpx.Response) -> dict:
+        try:
+            d = r.json() if r.content else {}
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            if r.status_code < 400:
+                raise GmailError("Google sent back something I couldn't read.")
+            return {}   # an error page: its number says enough
+        return d
+
     def auth_url(self, redirect: str) -> str:
         c = self.client()
         if c is None:
@@ -165,10 +195,9 @@ class Gmail:
         if not state or self._states.pop(state, None) is None:
             raise GmailError("That sign-in link is out of date. Start again.")
         c = self.client()
-        async with self._http() as h:
-            r = await h.post(TOKEN_URL, data={"code": code, "client_id": c["client_id"], "client_secret": c["client_secret"],
-                                              "redirect_uri": redirect, "grant_type": "authorization_code"})
-        d = r.json() if r.content else {}
+        r = await self._ask("POST", TOKEN_URL, data={"code": code, "client_id": c["client_id"], "client_secret": c["client_secret"],
+                                                     "redirect_uri": redirect, "grant_type": "authorization_code"})
+        d = self._json(r)
         if r.status_code != 200 or not d.get("refresh_token"):
             raise GmailError(f"Google didn't give a sign-in: {d.get('error_description') or d.get('error') or r.status_code}")
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -190,10 +219,9 @@ class Gmail:
             refresh = json.loads(self.token_file.read_text())["refresh_token"]
         except (OSError, ValueError, KeyError):
             raise NeedsSignIn("Gmail isn't connected yet.")
-        async with self._http() as h:
-            r = await h.post(TOKEN_URL, data={"client_id": c["client_id"], "client_secret": c["client_secret"],
-                                              "refresh_token": refresh, "grant_type": "refresh_token"})
-        d = r.json() if r.content else {}
+        r = await self._ask("POST", TOKEN_URL, data={"client_id": c["client_id"], "client_secret": c["client_secret"],
+                                                     "refresh_token": refresh, "grant_type": "refresh_token"})
+        d = self._json(r)
         if r.status_code in (400, 401) and d.get("error") in ("invalid_grant", "unauthorized_client"):
             self.expired = True
             raise NeedsSignIn("Google has ended Gmail's sign-in (it does every 7 days while the app is in Testing).")
@@ -205,8 +233,7 @@ class Gmail:
 
     async def _api(self, method: str, path: str, base: str = API, **kw) -> dict:
         tok = await self._token()
-        async with self._http() as h:
-            r = await h.request(method, base + path, headers={"Authorization": f"Bearer {tok}"}, **kw)
+        r = await self._ask(method, base + path, headers={"Authorization": f"Bearer {tok}"}, **kw)
         if r.status_code == 401:
             self._access = None
             raise GmailError("Google refused the request; try again.")
@@ -216,12 +243,10 @@ class Gmail:
             self.expired = True
             raise NeedsSignIn("Sterling's Google sign-in doesn't include the calendar yet.")
         if r.status_code >= 400:
-            try:
-                why = r.json().get("error", {}).get("message", "")
-            except ValueError:
-                why = ""
+            err = self._json(r).get("error")
+            why = err.get("message", "") if isinstance(err, dict) else ""
             raise GmailError(f"Google said no ({r.status_code}{': ' + why if why else ''}).")
-        return r.json() if r.content else {}
+        return self._json(r)
 
     async def search(self, query: str, limit: int = 10) -> list[dict]:
         """Gmail search syntax (from:, subject:, is:unread, newer_than:2d ...), newest first."""
@@ -253,7 +278,7 @@ class Gmail:
         if reply_to:
             orig = await self.read(reply_to)
             thread = orig["thread"]
-            to = to or orig["reply_to"] or orig["from"]
+            to = to or reply_line(orig)
             if not subject:
                 subject = orig["subject"] if orig["subject"].lower().startswith("re:") else f"Re: {orig['subject']}"
             if orig["message_id"]:
@@ -274,7 +299,14 @@ class Gmail:
 
     async def send(self, to: str, subject: str, body: str, reply_to: str | None = None) -> str:
         message, to = await self._compose(to, subject, body, reply_to)
-        await self._api("POST", "/messages/send", json=message)
+        await self._token()   # signed in first, so a failure after this is the sending itself
+        try:
+            await self._api("POST", "/messages/send", json=message)
+        except GmailError as e:
+            if isinstance(e.__cause__, httpx.HTTPError) and not isinstance(e.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)):
+                raise MaybeSent("The connection dropped while the email was sending, so I can't tell whether it went. "
+                                "Check your Sent folder before approving it again.") from e
+            raise
         return to
 
 

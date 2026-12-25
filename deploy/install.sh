@@ -15,7 +15,7 @@ sudo usermod -aG docker "$USER" || true
 say "2/4  Settings"
 if [ ! -f .env ]; then
   cp .env.example .env
-  pin=$(shuf -i 1000-9999 -n 1)
+  pin=$(shuf -i 100000-999999 -n 1)
   sed -i "s/^STERLING_PIN=.*/STERLING_PIN=$pin/" .env
   echo "Created .env with a new phone PIN."
 else

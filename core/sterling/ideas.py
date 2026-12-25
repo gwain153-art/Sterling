@@ -108,6 +108,8 @@ class Ideas:
         if not self.available or self.busy:
             return False
         now = now or time.time()
+        if now - float(self.mem.get("ideas_failed", "0") or 0) < RETRY_GAP:
+            return False   # the last try came to nothing: not again every time his phone connects
         last = self.mem.last_ideas_batch()
         if last is None:
             return True
@@ -189,8 +191,10 @@ class Ideas:
                     self.mem.replace_ideas(ideas)
                     return Result(f"{len(ideas)} new upgrade ideas in your inbox.", changed=True)
                 log.warning("ideas attempt %d: only %d of %d passed the checks: %.500s", attempt, len(ideas), len(raw) if isinstance(raw, list) else 0, text)
+            self.mem.set("ideas_failed", time.time())
             return fail("I couldn't come up with good ideas just now. Try again in a bit.")
         except Exception as e:  # network, auth
+            self.mem.set("ideas_failed", time.time())
             log.warning("idea generation failed: %s", e)
             return fail("I couldn't reach Claude for ideas just now.")
         finally:
