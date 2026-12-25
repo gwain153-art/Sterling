@@ -32,7 +32,7 @@ One row per work order. States: not started, building, waiting for approval, liv
 | 26 | Guitar rig | not started | | |
 | 27 | Prove it | not started | | |
 | 28 | A proper https address (only if something needs it) | not started | | |
-| 29 | The new look | live | 3c5d2f2 | On the real wall at 1920x1080: 60 frames a second gliding and talking, none drawn at rest or on the dashboard. Speech into words: 1.89 s with the old look showing, 1.40 s with this one (1.39 s with no page at all). Making a sentence of Sterling's voice: 1.64 s before, 1.31 s now while it moves (1.08 s when it doesn't). The page at rest: 36% of a core before, under 1% now. Core tests 536 to 600, all passing. Every prompt is about 250 tokens longer |
+| 29 | The new look | live | 3c5d2f2, a3d2ca2 | On the real wall at 1920x1080: 60 frames a second gliding and talking, none drawn at rest or on the dashboard. Speech into words: 1.89 s with the old look showing, 1.40 s with this one (1.39 s with no page at all). Making a sentence of Sterling's voice: 1.64 s before, 1.31 s now while it moves (1.08 s when it doesn't). The page at rest: 36% of a core before, under 1% now. Core tests 536 to 600, all passing. Every prompt is about 250 tokens longer |
 
 ## Notes for the next session
 
@@ -92,5 +92,9 @@ One row per work order. States: not started, building, waiting for approval, liv
 - **Rehearsing on a copy of the data:** mount the vault and pass `VAULT_QUIET`. Without them the recall index drops the vault's notes, or loses the marks on the quiet ones. Use `--network none`, so nothing it does reaches the room or his phone.
 - **The repo guard** (`test_look.py`) fails if a 3D model, a room file, or a `room.json` with sizes in it is ever committed. The test image includes `room/`, `docs/` and `.gitignore` so it can look at them.
 - **Deployed** with `deploy/update.sh` in 18 s, with Sterling out for 14 s of it. The wall loaded the new page and the room by itself.
+- **A second update the same night** (a3d2ca2): Upgrades stays on the dashboard, and the notes above about "what's next" and a phone that can't hold the picture. It took 9 s, with Sterling out for 3 s; the voice service didn't restart. Checked on the real wall: the latest three show, and the column fits its height exactly (776 of 776). One typed question was answered in 5.0 s, not aloud, and five minutes of logs had nothing new in them.
+- **To undo the second update alone,** revert a3d2ca2. To undo the whole order, revert that first and then 3c5d2f2, which stops on this file: keep the current one. Both were tried on a copy, and the code comes out the same as it was.
 - **Checked live:** every view with the real devices, no frames drawn at rest, one typed question answered with its card and not aloud, and five minutes of logs.
+- **Seen on the way, and left:** the screens show when an upgrade finished, but Sterling can't say. The list `upgrade_status` gives it has no dates.
+- **The phone page as an iPhone app** is on the branch `iphone-app`, in `ios/`: read `ios/README.md`. It's a web view, so an upgrade to the page needs nothing doing to the app. GitHub's Macs build it when that branch is pushed.
 - **Not checked yet:** a real iPhone (its keyboard, dictation, and dropping the 3D in the background are only imitated), him talking to it in the room, and a night of running.
