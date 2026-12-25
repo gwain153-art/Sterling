@@ -1,5 +1,15 @@
 // Shared formatting for the phone and the wall.
 const DAY = 86400000;
+/** With a capital first: names come as he typed them in Home Assistant, and the weather comes in small letters. */
+export const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+// Upgrades Sterling has built on itself: the same words, in the same order, on the phone and the wall.
+const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", deploying: "Deploying", done: "Done",
+  failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked"};
+export const upBusy = (u) => ["queued", "running", "testing", "deploying", "waiting"].includes(u.status);
+export const upLine = (u) => (UP_STATUS[u.status] || u.status) + (u.when ? `, ${u.when}` : "");
+/** Any being built first, then the latest, however long ago that was. */
+export const upFirst = (list) => [...list.filter(upBusy), ...list.filter((u) => !upBusy(u))];
 
 export function when(iso) {
   if (!iso) return "";
@@ -16,7 +26,7 @@ export function when(iso) {
 // Weather (the same on the phone and the wall): Home Assistant's daily forecast, [{date, condition, high, low, rain_mm}].
 export const wxCond = (c) => {
   const t = String(c || "").replace("partlycloudy", "partly cloudy").replace("clear-night", "clear").replace(/-/g, " ");
-  return t.charAt(0).toUpperCase() + t.slice(1);
+  return cap(t);
 };
 export const wxDay = (date) => { const w = when(date); return w.length > 9 ? w.slice(0, 3) : w; };  // "Today", "Tomorrow", "Fri"
 export const wxTemps = (d) => `${d.high == null ? "–" : Math.round(d.high)}° / ${d.low == null ? "–" : Math.round(d.low)}°`;

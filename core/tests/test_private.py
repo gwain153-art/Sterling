@@ -381,7 +381,7 @@ async def test_he_can_open_a_private_fact_up_and_close_it_again(tmp_path):
     hub = make(tmp_path)
     phone, voice = await join(hub, "phone", "voice")
     await say(hub, phone, "remember this", ("remember", {"kind": "fact", "text": "Rowan's party is on Friday.", "topic": "people"}), private=True)
-    assert "Friday" not in await say(hub, voice, "hello there")
+    assert "Rowan's party" not in await say(hub, voice, "hello there")      # not "Friday": the turn note says what day it is
     await say(hub, phone, "that one's not private", ("update_memory", {"kind": "fact", "id": 1, "private": False}), private=True)
     assert "Rowan's party is on Friday." in await say(hub, voice, "hello there")
     await say(hub, phone, "keep it quiet after all", ("update_memory", {"kind": "fact", "id": 1, "private": True}))

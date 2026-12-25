@@ -128,7 +128,10 @@ button.nudge{border:0}
 .tile:active{background:var(--raised)}
 .tile small{font-size:15px;color:var(--quiet);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile[data-id] small{padding-right:30px}                              /* clear of its arrow */
-.tile strong{display:flex;align-items:center;gap:9px;font-size:19px;line-height:1.25;font-weight:var(--light);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile strong{display:block;font-size:19px;line-height:1.25;font-weight:var(--light);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile strong .sw{display:inline-block;margin-right:9px;vertical-align:-1px}
+#upWrap{scroll-margin-top:20px}
+.tile[data-cal] strong,.tile[data-up] strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
 .tile.on strong{font-weight:var(--firm)}
 .tile em{font-style:normal;font-size:15px;color:var(--quiet);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile.red strong,.tile.red small{color:var(--alert)}
