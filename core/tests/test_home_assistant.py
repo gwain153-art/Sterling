@@ -183,3 +183,17 @@ async def test_music_assistant_search_library_queue_and_like_calls():
                           ("/api/services/media_player/volume_set", {"entity_id": "media_player.pod", "volume_level": 0.35}),
                           ("/api/services/media_player/media_seek", {"entity_id": "media_player.pod", "seek_position": 61}),
                           ("/api/services/music_assistant/play_media", {"entity_id": "media_player.pod", "media_id": "AM", "enqueue": "add", "media_type": "album"})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, tracks, ready", [
+    (200, [{"uri": "library://track/1"}, {"uri": "spotify--ab12://track/5"}], True),
+    (200, [{"uri": "library://track/1"}], False),   # only his saved songs: Spotify isn't connected
+    (200, [], False),
+    (500, [], False),                               # Music Assistant itself isn't back yet
+])
+async def test_spotify_is_ready_once_a_search_finds_something_on_it(status, tracks, ready):
+    def handler(req):
+        assert req.url.path == "/api/services/music_assistant/search" and json.loads(req.content)["config_entry_id"] == "E1"
+        return httpx.Response(status, json={"service_response": {"tracks": tracks}})
+    assert await ha(settings(ha_url="http://ha", ha_token="tok"), handler).spotify_ready("E1") is ready

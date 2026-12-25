@@ -226,6 +226,7 @@ def sort_devices(devs: list[Device]) -> list[Device]:
 # old stream to let go before it answers, so play and skip can take far longer than a light switch.
 PLAY_TIMEOUT = 90     # starting music runs in the background, and Music Assistant retries by itself when Spotify limits it
 MUSIC_TIMEOUT = 30
+SPOTIFY_PROBE = "Beethoven Symphony No. 5"   # searched for to see if Spotify is connected (always the same, so it's cheap to repeat)
 
 
 class HomeError(Exception):
@@ -531,6 +532,15 @@ class HomeAssistant:
             data["media_type"] = [media_type]
         return await self._call_response("music_assistant", "search", data)
 
+    async def spotify_ready(self, entry: str) -> bool:
+        """Is Music Assistant's Spotify provider available? Home Assistant doesn't say, but Music Assistant leaves a provider
+        that isn't connected out of its searches, so look for something Spotify always has. Not ready if it can't be asked."""
+        try:
+            res = await self.music_search(entry, SPOTIFY_PROBE, "track", limit=10)
+        except HomeError:
+            return False
+        return any(str(x.get("uri") or "").startswith("spotify") for x in (res or {}).get("tracks") or [] if isinstance(x, dict))
+
     async def todo(self) -> list[dict]:
         """The open items on the synced reminders list: [{"summary", "due", "description"}]."""
         e = self.room.todo_entity
@@ -596,6 +606,7 @@ class FakeHome:
         self.notifications: list[str] = []
         self.calls: list[tuple] = []
         self.stalled: set[str] = set()   # speakers that accept play but stay silent (tests)
+        self.spotify_up = True           # False: Music Assistant's Spotify is still reconnecting (tests)
         self.pictures: dict[str, tuple[bytes, str]] = {}   # art name -> picture (tests)
 
     async def refresh(self) -> Room:
@@ -692,6 +703,9 @@ class FakeHome:
         return {"artists": art, "albums": [{"name": "Demo Album", "artists": art}],
                 "tracks": [{"name": f"{query.title()} (song)", "artists": art, "album": {"name": "Demo Album"}, "uri": "spotify://track/demo"}],
                 "playlists": [{"name": f"{query.title()} Mix", "owner": "Spotify"}], "radio": []}
+
+    async def spotify_ready(self, entry: str) -> bool:
+        return self.spotify_up
 
     async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
         self.calls.append(("music_library", entry, media_type, search, favorite))

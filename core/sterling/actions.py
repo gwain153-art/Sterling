@@ -45,6 +45,8 @@ AUTO_MUSIC = (3, 600)   # watch_music restarts a stopped speaker at most this ma
 MA_RESTART_GAP = 150    # music failing restarts Music Assistant at most once in this many seconds
 MA_RECONNECT = (60, 3)  # after that restart, wait up to this many seconds for it to answer, checking this often
 RESTARTED = "(still failing after restarting Music Assistant)"
+SPOTIFY_WAIT = (30, 3)  # before playing, wait up to this many seconds for Spotify to be connected, checking this often
+NOT_READY = "Spotify is still reconnecting"
 CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
 PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
 TITLE_CLOSE = 0.85      # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
@@ -291,6 +293,8 @@ def spotify_busy(err: str) -> bool:
 def music_failure(err: str) -> str:
     """What to tell George when the music didn't do what he asked. Home Assistant itself was fine: the music side
     (Music Assistant, Spotify) is what fails, so say that rather than blaming Home Assistant."""
+    if NOT_READY in err:
+        return f"{NOT_READY}, so the music didn't start."
     if RESTARTED in err:
         return ("The music didn't work, and it still didn't after I restarted Music Assistant to clear Spotify. "
                 "Give it a few minutes before trying again.")
@@ -729,6 +733,8 @@ class Actions:
         if media_type != "track" and await self._own_playlist(d, query):
             return await self.play_music(query, None, target, radio, enqueue)
         route = [HA, "Spotify"]
+        if not await self._spotify_ready(d, media_type):
+            return self._not_ready(d, query)
         res, err = await self._ask(self.home.music_search(d.ma_entry, query, "track", limit=SONG_CHOICES), route)
         if err:
             return err
@@ -788,6 +794,8 @@ class Actions:
     async def _play_queued(self, d, query, kind, radio, enqueue, before: asyncio.Task | None, label: str = "") -> Result:
         if before is not None and not before.done():
             await asyncio.wait({before})   # the song it goes after is still loading
+        if not await self._spotify_ready(d, kind):
+            return self._not_ready(d, label or query)
         media_id, kind, name = await self._resolve(d, query, kind)
         name = label or name
         msg = f"{name} will play next on {d.name}." if enqueue == "next" else f"Added {name} to the queue on {d.name}."
@@ -795,10 +803,14 @@ class Actions:
 
     async def _play_now(self, d, query: str, kind: str | None, radio: bool, label: str = "") -> Result:
         """Start the music. A single song starts on its own, quickly; similar songs are queued once it's playing."""
+        if not await self._spotify_ready(d, kind):
+            return self._not_ready(d, label or query)
         media_id, kind, name = await self._resolve(d, query, kind)
         name = label or name
         msg = f"Playing {name} on {d.name}."
         r = await self._do([self._play(d, media_id, kind, radio, restart=True)], [HA, d.name], msg, music=True)
+        if not r.ok and NOT_READY in r.reply:   # it didn't come back after a restart
+            return self._not_ready(d, name)
         if not r.ok and radio and not self._spotify_stuck():   # the radio failed: the music alone
             r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
         if r.ok and not await self._confirm_playing(d):
@@ -845,6 +857,29 @@ class Actions:
     def _spotify_stuck(self) -> bool:
         return time.time() < self._busy_until
 
+    async def _spotify_ready(self, d, kind: str | None) -> bool:
+        """Is Spotify connected in Music Assistant? After a restart it takes a while to sign back in, and a song asked for
+        before then fails, so wait up to SPOTIFY_WAIT for it. Radio stations don't need it, and during a hold it's left alone."""
+        if kind == "radio" or not d.ma_entry or self._spotify_stuck():
+            return True
+        (wait, every), start = SPOTIFY_WAIT, time.monotonic()
+        for i in range(int(wait // every) + 1):
+            if i:
+                await self._sleep(every)
+            if await self.home.spotify_ready(d.ma_entry):
+                return True
+            if time.monotonic() - start >= wait:   # the checks themselves can be slow
+                break
+        return False
+
+    def _not_ready(self, d, name: str) -> Result:
+        """Spotify didn't come back in time: note what he wanted as unfinished (once), and say it needs another go."""
+        text = " ".join(f"Play {name} on {d.name}: {NOT_READY}".split())[:300]
+        pid = next((x["id"] for x in self.mem.pending(**self.asked) if x["text"] == text), None) \
+            or self.mem.add_pending(text, **self.marks(text))
+        return fail(f"{NOT_READY}, so {name} didn't start on {d.name}. It will need another go in a minute or two. "
+                    f"I've noted it as unfinished (#{pid}).", [HA, d.name])
+
     async def _restart_music(self, d, e: Exception) -> bool:
         """Spotify allows one stream at a time and Music Assistant can leave an old one hanging, which only restarting
         it clears. On a timeout or a stuck stream: restart music-assistant, wait till it answers again, and say to try
@@ -887,6 +922,8 @@ class Actions:
         except HomeError as e:
             if not (restart and await self._restart_music(d, e)):
                 raise
+            if not await self._spotify_ready(d, kind):
+                raise HomeError(NOT_READY) from e
             try:
                 await self._play_once(d, query, kind, radio, enqueue)
             except HomeError as again:
