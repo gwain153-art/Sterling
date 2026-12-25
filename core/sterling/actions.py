@@ -1245,6 +1245,10 @@ class Actions:
         marks = self.marks(text, topic)
         marks["private"] = marks["private"] or private
         self.mem.add_reminder(text, due, **marks)
+        return self._reminder_saved(text, due, marks)
+
+    @staticmethod
+    def _reminder_saved(text: str, due: float | None, marks: dict) -> Result:
         when = f" at {fmt_due(due)}" if due else ""
         return Result(f"Saved: {text}{when}." + (" It comes up on his phone, not in the room." if any(marks.values()) else ""), REMIND, changed=True)
 
@@ -1623,8 +1627,8 @@ class Actions:
                                   + (f": {i['description'][:200]}" if i.get("description") else "") for i in items[:100]), route,
                       card={"kind": "reminders", "items": [{"title": i["summary"], "when": "", "day": i.get("due") or "", "quiet": bool(i.get("quiet"))} for i in items]})
 
-    def cancel_reminder(self, which: str) -> Result:
-        """Cancel one reminder by its number in list_reminders or by its text."""
+    def _find_reminders(self, which: str) -> list[dict] | Result:
+        """The reminders with this number in list_reminders or this text (at least one), or what to say if there are none."""
         which = str(which or "").strip().rstrip(".")
         rems, left = self._reminders(quiet=True)   # he's named one, or gives its number
         if not which:
@@ -1633,12 +1637,35 @@ class Actions:
             n = int(which)
             if not 1 <= n <= len(rems):
                 return fail(f"There's no reminder {n}." + (left or ("" if rems else " There are no reminders saved.")))
-            hits = [rems[n - 1]]
-        else:
-            hits = [r for r in rems if r["text"].lower() == which.lower()] or \
-                   [r for r in rems if which.lower() in r["text"].lower()]
-        if not hits:
-            return fail(f"There's no reminder matching '{which}'.{left}")
+            return [rems[n - 1]]
+        hits = [r for r in rems if r["text"].lower() == which.lower()] or \
+               [r for r in rems if which.lower() in r["text"].lower()]
+        return hits or fail(f"There's no reminder matching '{which}'.{left}")
+
+    def update_reminder(self, which: str, text: str = "", due: float | None = None, topic: str = "") -> Result:
+        """Change one reminder in place, by its number in list_reminders or its text. What isn't given stays as it was."""
+        hits = self._find_reminders(which)
+        if isinstance(hits, Result):
+            return hits
+        if len(hits) > 1:
+            return fail("Nothing changed: more than one reminder matches: " + "; ".join(
+                f"{r['text']} ({fmt_due(r['due']) if r['due'] else 'no time set'})" for r in hits) + ". Which one?")
+        text = text.strip().rstrip(".")
+        if not (text or due or topic in audience.QUIET_TOPICS):
+            return fail("What should change: the time, the wording or the topic?")
+        r = hits[0]
+        marks = {"private": bool(r["private"]), "quiet": bool(r["quiet"]) or topic in audience.QUIET_TOPICS}
+        if text:   # new words bring their own marks, and never take one off
+            marks = {k: marks[k] or v for k, v in self.marks(text, topic).items()}
+        text, due = text or r["text"], due or r["due"]
+        self.mem.update_reminder(r["id"], text, due, **marks)
+        return self._reminder_saved(text, due, marks)
+
+    def cancel_reminder(self, which: str) -> Result:
+        """Cancel one reminder by its number in list_reminders or by its text."""
+        hits = self._find_reminders(which)
+        if isinstance(hits, Result):
+            return hits
         if len(hits) > 1:
             return fail("More than one reminder matches: " + "; ".join(r["text"] for r in hits) + ". Which one?")
         r = hits[0]

@@ -192,7 +192,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "calendar_add": "Adding to the calendar", "calendar_change": "Changing the calendar", "calendar_delete": "Deleting from the calendar",
          "email_search": "Searching email", "email_read": "Reading an email", "email_draft": "Writing a draft", "email_send": "Writing an email for your OK",
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
-         "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
+         "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
          "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library",
          "music_queue": "Checking what's playing", "music": "Controlling the music", "browser_open": "Opening a page", "browser_look": "Reading the page",
          "browser_fill": "Filling in the page", "browser_click": "Clicking on the page", "browser_go": "Moving between pages",
@@ -507,6 +507,14 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "text": {"type": "string", "description": "save: what he wanted and what stopped it."},
                       "which": {"type": "string", "description": "clear: its number, e.g. '3', or words from it."}, **_QUIET},
                       "required": ["action"]}})
+    tools.append({"name": "update_reminder", "description": "Move, reword or re-file a reminder George already has, instead of cancelling it and adding another. Give only what changes: the rest stays as it was. "
+                  "If more than one matches, nothing changes: ask him which. Tell George the wording and saved time exactly as the result gives them, so he can spot a wrong one.",
+                  "input_schema": {"type": "object", "properties": {
+                      "reminder": {"type": "string", "description": "Which one: its number from list_reminders or its text now, e.g. '2' or 'call mum'."},
+                      "when": {"type": "string", "description": "The new time, as for add_reminder: 'in 20 minutes', 'at 6pm', 'tomorrow at 9', or YYYY-MM-DDTHH:MM."},
+                      "text": {"type": "string", "description": "The new wording."},
+                      "topic": {"type": "string", "enum": list(QUIET_TOPICS), "description": "Only if it's about one of these. It then comes up on his phone, not in the room."}},
+                      "required": ["reminder"]}})
     tools.append({"name": "cancel_reminder", "description": "Cancel one saved reminder, by its number from list_reminders or by its text.",
                   "input_schema": {"type": "object", "properties": {"reminder": {"type": "string", "description": "E.g. '2' or 'call mum'."}},
                                    "required": ["reminder"]}})
@@ -847,6 +855,14 @@ class Brain:
             return await self.a.iphone_reminders(quiet)
         if name == "pending_request":
             return self.a.pending_request(args.get("action", "list"), args.get("text", ""), args.get("which", ""), quiet)
+        if name == "update_reminder":
+            due = None
+            if args.get("when"):
+                due = due_at(str(args["when"]), dt.datetime.now())
+                if due is None:
+                    return Result("Nothing changed: I couldn't work out when that is, or it has already passed. Give 'when' as a date and time, "
+                                  "YYYY-MM-DDTHH:MM, working the date out from the one you've been given.", ok=False)
+            return self.a.update_reminder(args.get("reminder", ""), str(args.get("text") or ""), due, str(args.get("topic") or ""))
         if name == "cancel_reminder":
             return self.a.cancel_reminder(args.get("reminder", ""))
         if name == "calendar":

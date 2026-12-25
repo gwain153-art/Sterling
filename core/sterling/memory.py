@@ -341,6 +341,11 @@ class Memory:
     def mark_notified(self, rid: int) -> None:
         self._q("update reminders set notified=1 where id=?", (rid,))
 
+    def update_reminder(self, rid: int, text: str, due: float | None, private: bool, quiet: bool) -> None:
+        """One that's given a new time goes off then, even if it already has at the old one."""
+        self._q("update reminders set text=?, notified=case when due is ? then notified else 0 end, due=?, private=?, quiet=? where id=?",
+                (text, due, due, int(private), int(quiet), rid))
+
     def finish_reminder(self, rid: int) -> None:
         self._q("update reminders set done=1 where id=?", (rid,))
 
