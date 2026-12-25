@@ -24,6 +24,17 @@ final class SterlingUITests: XCTestCase {
         field.typeText(address)
     }
 
+    /// Changes the pretend Sterling part-way through: see look_core.py.
+    private func poke(_ json: String) {
+        var r = URLRequest(url: URL(string: "http://\(here)/p")!)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = Data(json.utf8)
+        let done = expectation(description: "poked")
+        URLSession.shared.dataTask(with: r) { _, _, _ in done.fulfill() }.resume()
+        wait(for: [done], timeout: 20)
+    }
+
     private func says(_ words: String, within seconds: TimeInterval = 15) -> Bool {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch.waitForExistence(timeout: seconds)
     }
@@ -100,5 +111,22 @@ final class SterlingUITests: XCTestCase {
         page.buttons["Send"].firstMatch.tap()
         XCTAssertTrue(says("Hello there."), "and it still answers")
         shot("9 back again")
+    }
+
+    /// A page that's busy, as it is while it first draws the room, mustn't lose a tap.
+    func test5_aBusyPage() {
+        poke("[[\"busy\", 1500]]")
+        defer { poke("[[\"busy\", 0]]") }
+        app.launch()
+        XCTAssertTrue(talk.waitForExistence(timeout: 30))
+        sleep(4)
+        page.buttons["Dashboard"].tap()
+        XCTAssertTrue(page.buttons["Inbox"].waitForExistence(timeout: 10), "a tap while it's busy still counts")
+        sleep(3)
+        page.buttons["Back to the room"].tap()
+        sleep(3)
+        talk.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "and still brings the keyboard up")
+        shot("10 a busy page")
     }
 }

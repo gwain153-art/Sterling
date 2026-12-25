@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from fastapi import Request
+from fastapi.responses import HTMLResponse
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[i]) for i in (0, 1, 2)]   # here, helpers, sterling
 import invented_room  # noqa: E402
@@ -55,6 +56,16 @@ def get_app():
     hub.brain.client = Asked()
     hub.think_up_ideas = lambda *a: None
 
+    busy = {"ms": 0}
+
+    @app.get("/phone")
+    def phone():
+        """The real page. With ["busy", ms], one that stops for that long under every finger, as a phone does while it draws the room."""
+        page = (s.web_dir / "phone/index.html").read_text()
+        stop = "addEventListener('pointerdown', () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < %d); }, 30), true)" % busy["ms"]
+        return HTMLResponse(page.replace("<head>", f"<head><script>{stop}</script>", 1) if busy["ms"] else page)
+    app.router.routes.insert(0, app.router.routes.pop())          # ahead of the one it stands in for
+
     @app.post("/p")
     async def poke(request: Request):
         for what, *a in await request.json():
@@ -80,6 +91,8 @@ def get_app():
                 for title, status, ago in a[0]:
                     then = time.time() - ago * 3600
                     hub.upgrades.save(hub.upgrades.queue(title, "") | {"status": status, "created": then, "updated": then, "summary": f"It's in: {title}."})
+            elif what == "busy":
+                busy["ms"] = a[0]
             elif what == "feeds":                                 # the calendar and the weather, which nothing looks up by itself here
                 await hub.refresh_feeds()
             elif what == "deep":
