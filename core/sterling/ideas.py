@@ -148,7 +148,7 @@ class Ideas:
         lines += [f"- {d.name} ({d.kind})" for d in room.devices] or ["- no devices"]
         lines.append(f"- calendar: {'yes' if room.calendar else 'no'}")
         lines.append("\nWhat Sterling can do now (its tools for Claude):")
-        for t in tools_for(room, upgrades=False):
+        for t in tools_for(room, upgrades=False, gmail=self.a.gmail is not None and self.a.gmail.connected):
             opts = [f"{k}: {'/'.join(map(str, v['enum']))}" for k, v in t["input_schema"].get("properties", {}).items() if "enum" in v]
             lines.append(f"- {t['name']}: {t['description']}" + (f" Options: {'; '.join(opts)}." if opts else ""))
         lines.append("\n" + APP)

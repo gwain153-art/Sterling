@@ -100,6 +100,36 @@ async def test_a_loose_date_moves_nothing_until_the_full_one_is_agreed(tmp_path)
     assert "Saturday 06 March 2027" in heard and "Sunday 07 March 2027" in heard      # the final dates, to read out
 
 
+@pytest.mark.asyncio
+async def test_claude_is_given_calendar_change_and_it_edits_in_place(tmp_path):
+    hub = make(tmp_path)
+    hub.actions.gmail, google = connected(tmp_path, GoogleCal())
+    phone, = await join(hub, "phone")
+    google.events = {"trip": {"id": "trip", "summary": "Dad visiting", "start": {"date": "2027-03-06"}, "end": {"date": "2027-03-07"}}}
+    heard = result(await say(hub, phone, "make it Saturday 13 to Sunday 14 March and call it Mum and Dad visiting",
+                             ("calendar_change", {"id": "trip", "title": "Mum and Dad visiting", "start": "2027-03-13", "end": "2027-03-14"})))
+    names = [t.get("name") for t in hub.brain.client.calls[-1]["tools"]]
+    assert {"calendar_find", "calendar_change"} <= set(names)
+    assert google.events == {"trip": {"id": "trip", "summary": "Mum and Dad visiting",
+                                      "start": {"date": "2027-03-13"}, "end": {"date": "2027-03-15"}}}   # Google's end is the day after
+    assert [c[0] for c in google.calls if c[0] != "GET"] == ["PATCH"]      # nothing deleted or added
+    assert "Saturday 13 March 2027" in heard and "Sunday 14 March 2027" in heard and "Mum and Dad visiting" in heard
+
+
+def test_calendar_find_only_mentions_changing_when_it_can():
+    from types import SimpleNamespace as NS
+    room = NS(of=lambda k: [], calendar=True, weather_entity="")
+    find = lambda **k: next(t for t in tools_for(room, **k) if t["name"] == "calendar_find")["description"]
+    assert "calendar_change" in find(gmail=True) and "calendar_change" not in find()
+
+
+def test_upgrade_ideas_know_events_can_be_changed(tmp_path):
+    hub = make(tmp_path)
+    assert "- calendar_change:" not in hub.ideas.facts()
+    hub.actions.gmail, _ = connected(tmp_path, GoogleCal())
+    assert "- calendar_change:" in hub.ideas.facts()
+
+
 SAT, SUN = dt.date(2027, 3, 6), dt.date(2027, 3, 7)
 
 

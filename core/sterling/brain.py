@@ -526,8 +526,9 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                               "the list). Only people George named himself. No invitation emails are sent."},
                 "calendar": {"type": "string", "description": "Which of his calendars, by name. Leave out for his main one."}})
         tools.append({"name": "calendar_find", "description": "George's Google Calendar: events from a day for a number of days, "
-                      "optionally matching words, across all his calendars. Gives each event's id, which calendar_change and "
-                      "calendar_delete need, and its full date with a label (today, tomorrow, 3 days ago). Events that are over are "
+                      "optionally matching words, across all his calendars. Gives each event's id, which "
+                      + ("calendar_change and calendar_delete need" if gmail else "calendar_delete needs (events can't be changed "
+                         "until his Google account is connected)") + ", and its full date with a label (today, tomorrow, 3 days ago). Events that are over are "
                       "left out unless past is true.",
                       "input_schema": {"type": "object", "properties": {
                           "query": {"type": "string", "description": "Words in the event, e.g. 'dentist'. Leave out for everything."},
