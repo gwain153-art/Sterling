@@ -690,7 +690,7 @@ class FakeHome:
         self.calls.append(("music_search", entry, query, media_type))
         art = [{"name": "Demo Band"}]
         return {"artists": art, "albums": [{"name": "Demo Album", "artists": art}],
-                "tracks": [{"name": f"{query.title()} (song)", "artists": art, "album": {"name": "Demo Album"}}],
+                "tracks": [{"name": f"{query.title()} (song)", "artists": art, "album": {"name": "Demo Album"}, "uri": "spotify://track/demo"}],
                 "playlists": [{"name": f"{query.title()} Mix", "owner": "Spotify"}], "radio": []}
 
     async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:

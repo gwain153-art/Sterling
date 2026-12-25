@@ -402,12 +402,16 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "album, artist or playlist. Use it for any 'play X'; the music tool only resumes, pauses and skips. "
                       "When he names one of his own playlists, pass his words as he said them: his playlists are matched "
                       "first. Never swap in a different one ('favourite songs' is not Liked Songs); if unsure which he means, "
-                      "music_library with search lists his closest playlists. A reply that it's playing comes only after "
+                      "music_library with search lists his closest playlists. A song takes two calls: the first plays nothing "
+                      "and lists the versions on Spotify; pick the original studio recording by the best-known artist (or the one "
+                      "he named) and call again with its uri, or ask him briefly if two are equally likely. Then tell him the "
+                      "artist and album the result says. A reply that it's playing comes only after "
                       "the speaker was checked, so if it says it isn't playing, tell him that. "
                       "Speakers that can: " + ", ".join(d.name for d in able) + ".",
                       "input_schema": {"type": "object", "properties": {
                           "query": {"type": "string", "description": "What to search for, e.g. 'Arctic Monkeys', 'Mr Brightside by The Killers', 'Discover Weekly', 'chill lo-fi'."},
-                          "media_type": {"type": "string", "enum": ["track", "album", "artist", "playlist", "radio"], "description": "Leave out if unsure."},
+                          "media_type": {"type": "string", "enum": ["track", "album", "artist", "playlist", "radio"], "description": "track for a song. Leave out if unsure."},
+                          "uri": {"type": "string", "description": "Songs only: the chosen version's uri, exactly as the first call listed it."},
                           "radio": {"type": "boolean", "description": "Keep playing similar music after it ends."},
                           "enqueue": {"type": "string", "enum": ["replace", "next", "add"],
                                       "description": "replace (default): play it now. next: play it after the current song. add: put it at the end of the queue."},
@@ -767,8 +771,8 @@ class Brain:
             sh = args.get("shuffle")
             return await self.a.shuffle_repeat(sh if isinstance(sh, bool) else None, args.get("repeat"), target=dev)
         if name == "play_music":
-            return await self.a.play_music(args.get("query", ""), args.get("media_type"), target=dev, radio=bool(args.get("radio")),
-                                           enqueue=args.get("enqueue") or "replace")
+            return await self.a.choose_music(args.get("query", ""), args.get("media_type"), target=dev, radio=bool(args.get("radio")),
+                                             enqueue=args.get("enqueue") or "replace", uri=str(args.get("uri") or ""))
         if name == "music_search":
             return await self.a.music_search(args.get("query", ""), args.get("media_type"))
         if name == "music_library":
@@ -1069,7 +1073,7 @@ class Brain:
                 if results:
                     results[-1] = {**results[-1], "cache_control": CACHE}
                     for m in messages:  # keep at most one moving breakpoint in the tool loop
-                        if m["role"] == "user" and isinstance(m["content"], list) and m is not history[-2]:
+                        if m["role"] == "user" and isinstance(m["content"], list) and not any(m is h for h in history[-2:-1]):
                             m["content"] = [{k: v for k, v in c.items() if k != "cache_control"} if c.get("type") == "tool_result" else c
                                             for c in m["content"]]
                     messages.append({"role": "user", "content": results + (await added(turn) if turn.inbox else [])})

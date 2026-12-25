@@ -46,6 +46,7 @@ MA_RECONNECT = (60, 3)  # after that restart, wait up to this many seconds for i
 RESTARTED = "(still failing after restarting Music Assistant)"
 CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
 PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
+SONG_CHOICES = 8        # how many versions of a song Claude is given to pick from
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
@@ -277,6 +278,33 @@ def _item(x: dict) -> str:
     return s
 
 
+# Signs that a song isn't the original studio recording. "live" only counts outside the title proper ("Live Forever").
+_LIVE = re.compile(r"\blive (?:at|in|from|on)\b|[(\[-]\s*live\b|\blive$|unplugged|in concert", re.I)
+_REMASTER = re.compile(r"remaster", re.I)
+_COVER = re.compile(r"\bcovers?\b|\btribute\b|originally performed|made famous|in the style of", re.I)
+_KARAOKE = re.compile(r"karaoke|backing track|instrumental|sing.?along", re.I)
+
+
+def song_marks(x: dict) -> list[str]:
+    """Which of live, remastered, cover and karaoke a Spotify song looks like, going by its wording."""
+    title, album = x.get("name") or "", (x.get("album") or {}).get("name") or ""
+    extra = " ".join([x.get("version") or ""] + re.findall(r"[(\[][^)\]]*[)\]]| - .*", title))   # "(Live)", " - 2011 Remaster"
+    every = f"{extra} | {album} | {_artists(x)}"
+    return [mark for mark, yes in (("live", re.search(r"\blive\b", extra, re.I) or _LIVE.search(extra) or _LIVE.search(album)),
+                                   ("remastered", _REMASTER.search(f"{extra} | {album}")),
+                                   ("cover", _COVER.search(every)), ("karaoke", _KARAOKE.search(every))) if yes]
+
+
+def song_label(x: dict) -> str:
+    """A song with its artist, album and year: "Hallelujah by Leonard Cohen, from the album Various Positions (1984)"."""
+    title, version, album = x.get("name") or "?", x.get("version") or "", x.get("album") or {}
+    if version and version.lower() not in title.lower():
+        title += f" ({version})"
+    year = next((str(v)[:4] for s in (album, x) for v in (s.get("year"), s.get("release_date")) if v), "")
+    return (f"{title} by {_artists(x) or 'an unnamed artist'}"
+            + (f", from the album {album['name']}" if album.get("name") else ", album not given") + (f" ({year})" if year else ""))
+
+
 def _mmss(s) -> str:
     s = int(s or 0)
     return f"{s // 60}:{s % 60:02d}"
@@ -335,6 +363,7 @@ class Actions:
         self._music_job: asyncio.Task | None = None   # the play request under way (it may outlive the reply)
         self._music_key: tuple | None = None          # what it's playing, so asking again doesn't start it again
         self._follow: asyncio.Task | None = None      # queueing similar songs after a single one
+        self._songs: dict[str, str] = {}   # uri -> label of the songs choose_music has offered Claude, in memory only
         self.on_music_late = None          # async (text, asker): music failed after the reply had gone, set by the hub
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
@@ -616,9 +645,44 @@ class Actions:
                 t.cancel()
         self._music_job = self._follow = self._music_key = None
 
+    async def choose_music(self, query: str, media_type: str | None = None, target: str | None = None,
+                           radio: bool = False, enqueue: str = "replace", uri: str = "") -> Result:
+        """Claude's play_music. A song isn't played by name, as Spotify's first match can be a cover: Claude is given the
+        versions found, and calls again with the uri of the one to play. Anything else plays straight away."""
+        if uri:
+            if uri not in self._songs:
+                return fail("Nothing was played: that uri isn't from a play_music search. Leave uri out to search again.")
+            return await self.play_music(uri, "track", target, radio, enqueue, name=self._songs[uri])
+        query = " ".join(str(query or "").split())[:200]
+        if not query or media_type in ("album", "artist", "playlist", "radio"):
+            return await self.play_music(query, media_type, target, radio, enqueue)
+        d, err = self._music_player(target)
+        if err:
+            return err
+        if media_type != "track" and await self._own_playlist(d, query):
+            return await self.play_music(query, None, target, radio, enqueue)
+        route = [HA, "Spotify"]
+        res, err = await self._ask(self.home.music_search(d.ma_entry, query, "track", limit=SONG_CHOICES), route)
+        if err:
+            return err
+        found = [x for x in (res or {}).get("tracks") or [] if isinstance(x, dict) and x.get("uri")][:SONG_CHOICES]
+        other = "If he meant an artist, album or playlist, call play_music again with that media_type."
+        if not found:
+            return fail(f"Nothing was played: Spotify has no song matching '{query}'. {other}", route)
+        if len(self._songs) > 200:
+            self._songs.clear()
+        self._songs.update({x["uri"]: song_label(x) for x in found})
+        lines = [f"- {song_label(x)}" + (f" [looks {', '.join(m)}]" if (m := song_marks(x)) else "") + f" uri={x['uri']}" for x in found]
+        return Result(f"Nothing is playing yet. Songs on Spotify for '{query}':\n" + "\n".join(lines) + "\n"
+                      "Call play_music again with the uri of the original studio recording by the best-known artist, or of the artist or "
+                      "version he named. An unmarked one can still be a cover, so go by the artist. A remaster of the original is fine if "
+                      "the original isn't listed. If only covers are listed, search again with the original artist's name. If two are "
+                      f"equally likely, don't play either: ask him briefly which. {other}",
+                      route, actions=[{"r": f"Searched Spotify for '{query}'.", "ok": True}])
+
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
-                         radio: bool = False, enqueue: str = "replace") -> Result:
-        """Play something by name (Spotify through Music Assistant) on one speaker."""
+                         radio: bool = False, enqueue: str = "replace", name: str = "") -> Result:
+        """Play something by name (Spotify through Music Assistant) on one speaker. name: what to call it, if query is a uri."""
         query = " ".join(str(query or "").split())[:200]
         if not query:
             return fail("What should I play?")
@@ -635,17 +699,17 @@ class Actions:
         kind = media_type if media_type in ("track", "album", "artist", "playlist", "radio") else None
         enqueue = enqueue if enqueue in ("replace", "next", "add") else "replace"
         route = [HA, d.name]
-        pending = f"Loading {query} on {d.name}. It hasn't started yet; I'll say if it doesn't."
+        pending = f"Loading {name or query} on {d.name}. It hasn't started yet; I'll say if it doesn't."
         key = (d.id, query.lower(), kind, radio, enqueue)
         if enqueue == "replace":
             if self.music_loading() and self._music_key == key:
                 return Result(pending, route)   # asked again while it loads: more requests only slow Spotify down
             self.cancel_music()
             self._auto_music.pop(d.id, None)   # George asked: watch_music may help this speaker again
-            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio))
+            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio, name))
             self._music_key = key
         else:
-            task = asyncio.create_task(self._play_queued(d, query, kind, radio, enqueue, self._music_job))
+            task = asyncio.create_task(self._play_queued(d, query, kind, radio, enqueue, self._music_job, name))
         return await self._within_grace(task, pending, route)
 
     async def _resolve(self, d, query: str, kind: str | None) -> tuple[str, str | None, str]:
@@ -654,22 +718,24 @@ class Actions:
             return mine["uri"], "playlist", mine["name"]
         return query, kind, query
 
-    async def _play_queued(self, d, query, kind, radio, enqueue, before: asyncio.Task | None) -> Result:
+    async def _play_queued(self, d, query, kind, radio, enqueue, before: asyncio.Task | None, label: str = "") -> Result:
         if before is not None and not before.done():
             await asyncio.wait({before})   # the song it goes after is still loading
         media_id, kind, name = await self._resolve(d, query, kind)
+        name = label or name
         msg = f"{name} will play next on {d.name}." if enqueue == "next" else f"Added {name} to the queue on {d.name}."
         return await self._do([self._play(d, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
 
-    async def _play_now(self, d, query: str, kind: str | None, radio: bool) -> Result:
+    async def _play_now(self, d, query: str, kind: str | None, radio: bool, label: str = "") -> Result:
         """Start the music. A single song starts on its own, quickly; similar songs are queued once it's playing."""
         media_id, kind, name = await self._resolve(d, query, kind)
+        name = label or name
         msg = f"Playing {name} on {d.name}."
         r = await self._do([self._play(d, media_id, kind, radio, restart=True)], [HA, d.name], msg, music=True)
         if not r.ok and radio and not self._spotify_stuck():   # the radio failed: the music alone
             r = await self._do([self._play(d, media_id, kind)], [HA, d.name], msg, music=True)
         if r.ok and not await self._confirm_playing(d):
-            r = self._unconfirmed(d, name, query)
+            r = self._unconfirmed(d, name, label or query)
         if r.ok:
             self.last_music[d.id] = ("play", time.time())
 

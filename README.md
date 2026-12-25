@@ -158,7 +158,7 @@ The HomePod can't be a Spotify Connect speaker, so **Music Assistant** (the `mus
 3. **Settings > Players**: the HomePod shows up by itself (AirPlay). If it asks for a code, in the Home app set the HomePod's **Allow Speaker & TV Access** to *Everyone on the same network*.
 4. In Home Assistant: **Settings > Devices & services**: add **Music Assistant** (it's usually discovered already; the address is `http://localhost:8095`). Give its HomePod player the **Bedroom** area.
 
-Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play_music` tool: "play Arctic Monkeys", "play my Discover Weekly", "play something chilled and keep going" (radio). Play, pause and skip still run instantly.
+Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play_music` tool: "play Arctic Monkeys", "play my Discover Weekly", "play something chilled and keep going" (radio). For a song, Claude first sees the versions on Spotify and picks the original (or asks), so it doesn't play a random cover. Play, pause and skip still run instantly.
 
 ---
 
