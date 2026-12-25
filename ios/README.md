@@ -6,10 +6,10 @@ at once. The app only has to be built again when something in this folder change
 
 ## Building it
 
-Push to the `iphone-app` branch. One of GitHub's Macs builds it, taps through it in a simulated iPhone against a pretend
-Sterling, and keeps two things: `Sterling` (the app, `Sterling.ipa`) and `tried` (pictures and logs).
+Push to the `iphone-app` branch. GitHub's Macs build it and tap through it in simulated iPhones on iOS 18, 26 and 27, against
+a pretend Sterling. Each keeps two things: `Sterling-26.2` (the app, `Sterling.ipa`) and `tried-26.2` (pictures and logs).
 
-    gh run download --name Sterling --dir /tmp/app
+    gh run download --name Sterling-26.2 --dir /tmp/app
     python3 ios/my-copy.py /tmp/app/Sterling.ipa http://ADDRESS:8000 ~/Downloads/Sterling.ipa
 
 The second line is optional. It puts the address in, so it needn't be typed on the phone. Don't commit that copy.

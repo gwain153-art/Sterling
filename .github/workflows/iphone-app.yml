@@ -1,5 +1,5 @@
-# Builds the iPhone app (ios/) on one of GitHub's Macs, which are free for public repos, and tries it out in a simulated
-# iPhone against a pretend Sterling with an invented room. Nothing here knows where the real one is, and nothing is signed:
+# Builds the iPhone app (ios/) on GitHub's Macs, which are free for public repos, and tries it out in simulated iPhones, one
+# on each iOS people have, against a pretend Sterling with an invented room. Nothing here knows where the real one is, and nothing is signed:
 # whoever installs it does that with their own Apple account (ios/README.md).
 name: iPhone app
 on:
@@ -15,10 +15,20 @@ concurrency:
 
 jobs:
   app:
-    runs-on: macos-26
+    name: iOS ${{ matrix.ios }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {ios: "18.6", phone: iPhone 16, mac: macos-15, xcode: "26.3"}
+          - {ios: "26.2", phone: iPhone 17, mac: macos-15, xcode: "26.3"}
+          - {ios: "27.2", phone: iPhone 17, mac: xcode-27, xcode: "27.2"}
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 45
     env:
-      PHONE: iPhone 17
+      PHONE: ${{ matrix.phone }}
+      IOS: ${{ matrix.ios }}
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v7
@@ -28,7 +38,7 @@ jobs:
       - name: Make the project
         run: |
           brew install --quiet xcodegen
-          cd ios && xcodegen --quiet
+          cd ios && xcodegen generate --quiet
 
       - name: Build it for a real iPhone
         run: |
@@ -41,15 +51,14 @@ jobs:
           ls -l out; lipo -info build/Payload/Sterling.app/Sterling; plutil -p build/Payload/Sterling.app/Info.plist
 
       - uses: actions/upload-artifact@v7
-        with: {name: Sterling, path: ios/out/Sterling.ipa, if-no-files-found: error}
+        with: {name: "Sterling-${{ matrix.ios }}", path: ios/out/Sterling.ipa, if-no-files-found: error}
 
       - name: Start the pretend Sterling and the simulated iPhone
         run: |
           export UDID=$(xcrun simctl list devices available -j | python -c "
           import json, os, sys
           kinds = json.load(sys.stdin)['devices']
-          newest = sorted(k for k in kinds if '.iOS-' in k and any(p['name'] == os.environ['PHONE'] for p in kinds[k]))[-1]
-          print(next(p['udid'] for p in kinds[newest] if p['name'] == os.environ['PHONE']))")
+          print(next(p['udid'] for k in kinds if k.endswith('.iOS-' + os.environ['IOS'].replace('.', '-')) for p in kinds[k] if p['name'] == os.environ['PHONE']))")
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID" &
           pip install --quiet -r core/requirements.txt
@@ -86,4 +95,4 @@ jobs:
           xcrun xcresulttool export attachments --path ios/build/tried.xcresult --output-path /tmp/tried/pictures || true
       - uses: actions/upload-artifact@v7
         if: always()
-        with: {name: tried, path: /tmp/tried}
+        with: {name: "tried-${{ matrix.ios }}", path: /tmp/tried}
