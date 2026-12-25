@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 
 from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, NoCalendarList, reply_line, valid_addresses
-from .gmail import fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list
+from .gmail import TIDY, TIDY_MAX, fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list, fmt_tidy as gmail_fmt_tidy
 from . import audience
 from .audience import KEPT, quiet_topic
 from .browser import Browser, BrowserError
@@ -1978,6 +1978,26 @@ class Actions:
     async def email_read(self, msg_id: str) -> Result:
         return await self._gmail(lambda: self.gmail.read(str(msg_id)), lambda m: Result(UNTRUSTED + "\n" + gmail_fmt_email(m), ["Gmail"]))
 
+    async def email_tidy(self, ids, action: str) -> Result:
+        """Mark read or unread, archive, move to the inbox, star or unstar. Never deletes or sends."""
+        ids = list(dict.fromkeys(str(i).strip() for i in (ids if isinstance(ids, list) else [ids]) if str(i or "").strip()))
+        if action not in TIDY:
+            return fail(f"Nothing was changed: the action has to be one of {', '.join(TIDY)}.")
+        if not ids:
+            return fail("Nothing was changed: which emails? Give their ids from email_search.")
+        if len(ids) > TIDY_MAX:
+            return fail(f"Nothing was changed: that's {len(ids)} emails, and I can do {TIDY_MAX} at a time.")
+
+        def show(items: list[dict]) -> Result:
+            state, changed, bad = TIDY[action][2], sum(m["changed"] for m in items), sum(not m["ok"] for m in items)
+            same = len(items) - changed - bad
+            # The record of the turn is counts only: senders and subjects are words from outside.
+            acts = [{"r": f"Emails now {state}: {changed}." + (f" Already {state}: {same}." if same else ""), "ok": True}] if changed or same else []
+            acts += [{"r": f"Emails that couldn't be changed ({action}): {bad}.", "ok": False, "tool": "email_tidy"}] if bad else []
+            return Result(UNTRUSTED + "\nRead back from Gmail:\n" + gmail_fmt_tidy(items, action), ["Gmail"], changed=changed > 0,
+                          ok=bad < len(items), actions=acts)
+        return await self._gmail(lambda: self.gmail.tidy(ids, action), show)
+
     async def email_draft(self, to: str, subject: str, body: str, reply_to: str | None = None) -> Result:
         return await self._gmail(lambda: self.gmail.draft(to, subject, body, reply_to or None),
                                  lambda to_: Result(f"Draft saved in Gmail Drafts, to {to_}: \"{subject or 'reply'}\". Nothing was sent.",
@@ -2441,7 +2461,7 @@ class Actions:
             parts.append(f"Your speaking voice volume: {self.voice_volume()}% (separate from the music volume).")
         if self.gmail is not None and self.gmail.configured:
             st = self.gmail.status()
-            parts.append("George's Google account: connected. Gmail (search, read, draft; sending needs his approval) and his "
+            parts.append("George's Google account: connected. Gmail (search, read, tidy, draft; sending needs his approval) and his "
                          "Google Calendar (find, add, change, delete)." if st == "connected"
                          else f"George's Google account (Gmail and calendar editing) needs connecting again: http://localhost:8000{CONNECT_PATH} on the box."
                          " Until then you can only read his calendar.")

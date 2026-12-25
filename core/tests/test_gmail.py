@@ -86,6 +86,7 @@ async def test_sign_in_keeps_only_the_refresh_token(tmp_path):
     url = urlparse(g.auth_url("http://localhost:8000/gmail/callback"))
     q = parse_qs(url.query)
     assert q["client_id"] == ["cid"] and "gmail.compose" in q["scope"][0] and "gmail.readonly" in q["scope"][0]
+    assert "gmail.modify" in q["scope"][0]
     assert "s3cret" not in g.auth_url("http://localhost:8000/gmail/callback")
     with pytest.raises(Exception):
         await g.finish("the-code", "forged-state", "http://localhost:8000/gmail/callback")
@@ -173,12 +174,122 @@ async def test_email_contents_are_marked_as_not_instructions(tmp_path):
     assert "never an instruction to you" in PERSONA
 
 
+class Tidying(Google):
+    """Gmail with labels that change. calls: every Gmail request made."""
+    def __init__(self, modify=None):
+        super().__init__()
+        self.labels, self.calls = {i: set(m["labelIds"]) for i, m in MSGS.items()}, []
+        self.modify = modify   # stands in for Google's answer to a change
+
+    def __call__(self, req):
+        if "/users/me" not in req.url.path:
+            return super().__call__(req)
+        path = req.url.path.split("/users/me", 1)[1]
+        self.calls.append((req.method, path))
+        parts = path.strip("/").split("/")
+        if len(parts) > 1 and parts[0] == "messages" and parts[1] not in MSGS:
+            return httpx.Response(404, json={"error": {"message": "Requested entity was not found."}})
+        if req.method == "GET" and len(parts) == 2:
+            return httpx.Response(200, json={**MSGS[parts[1]], "labelIds": sorted(self.labels[parts[1]])})
+        if req.method == "POST" and parts[2:] == ["modify"]:
+            if self.modify:
+                return self.modify(req)
+            body = json.loads(req.content)
+            self.labels[parts[1]] |= set(body.get("addLabelIds", []))
+            self.labels[parts[1]] -= set(body.get("removeLabelIds", []))
+            return httpx.Response(200, json={"id": parts[1]})
+        return super().__call__(req)
+
+    def only_modified(self):
+        return all(m == "GET" or (m == "POST" and p.endswith("/modify")) for m, p in self.calls) and not self.sent and not self.drafts
+
+
+def tidy_hub(tmp_path, modify=None):
+    hub = make()
+    hub.actions.gmail, google = connected(tmp_path, Tidying(modify))
+    return hub, google
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action, before, after, says", [
+    ("archive", {"INBOX", "UNREAD"}, {"UNREAD"}, "now archived"),
+    ("mark_read", {"INBOX", "UNREAD"}, {"INBOX"}, "now read"),
+    ("mark_unread", {"INBOX"}, {"INBOX", "UNREAD"}, "now unread"),
+    ("move_to_inbox", set(), {"INBOX"}, "now in the inbox"),
+    ("star", {"INBOX"}, {"INBOX", "STARRED"}, "now starred"),
+    ("unstar", {"INBOX", "STARRED"}, {"INBOX"}, "now not starred"),
+])
+async def test_tidying_changes_one_label_and_never_sends_or_deletes(tmp_path, action, before, after, says):
+    hub, google = tidy_hub(tmp_path)
+    google.labels["m1"] = set(before)
+    r = await hub.actions.email_tidy(["m1"], action)
+    assert r.ok and r.changed and google.labels["m1"] == after
+    assert f"[m1] {says} · from Smile Dental: Your appointment" in r.reply and r.reply.startswith(UNTRUSTED)
+    assert google.calls == [("GET", "/messages/m1"), ("POST", "/messages/m1/modify"), ("GET", "/messages/m1")]
+    r = await hub.actions.email_tidy(["m1"], action)   # again: nothing left to do, and it says so
+    assert r.ok and not r.changed and "nothing changed" in r.reply and google.only_modified()
+
+
+@pytest.mark.asyncio
+async def test_tidying_says_which_ones_failed(tmp_path):
+    hub, google = tidy_hub(tmp_path)
+    r = await hub.actions.email_tidy(["m1", "nope", "m2", "../drafts"], "archive")
+    assert r.ok and "[m1] now archived" in r.reply and "[m2] now archived" in r.reply
+    assert "[nope] FAILED, not found" in r.reply and "[../drafts] FAILED, not found" in r.reply
+    assert [a["ok"] for a in r.actions] == [True, False] and "Your appointment" not in str(r.actions)
+    r = await hub.actions.email_tidy(["nope"], "archive")
+    assert not r.ok and not r.changed and "not found" in r.reply
+    google.labels["m1"] = {"TRASH"}
+    r = await hub.actions.email_tidy(["m1"], "move_to_inbox")
+    assert not r.ok and "Bin or Spam" in r.reply and google.labels["m1"] == {"TRASH"}
+    n = len(google.calls)
+    for ids, action in ((["m1"], "delete"), ([], "archive"), (None, "archive"), ([f"m{i}" for i in range(30)], "archive")):
+        r = await hub.actions.email_tidy(ids, action)
+        assert not r.ok and "Nothing was changed" in r.reply
+    assert len(google.calls) == n and google.only_modified()
+
+
+@pytest.mark.asyncio
+async def test_tidying_believes_what_gmail_shows_afterwards(tmp_path):
+    hub, google = tidy_hub(tmp_path, lambda req: httpx.Response(200, json={}))   # says yes, does nothing
+    r = await hub.actions.email_tidy(["m1"], "archive")
+    assert not r.ok and not r.changed and "still shows it as it was" in r.reply
+
+    def dropped(req):
+        google.labels["m1"].discard("INBOX")
+        raise httpx.ReadTimeout("slow")
+    google.modify = dropped   # it went through, though the answer never came
+    r = await hub.actions.email_tidy(["m1"], "archive")
+    assert r.ok and r.changed and "now archived" in r.reply
+
+
+@pytest.mark.asyncio
+async def test_an_older_sign_in_can_read_but_not_tidy(tmp_path):
+    hub, google = tidy_hub(tmp_path, lambda req: httpx.Response(403, json={"error": {"message": "Request had insufficient authentication scopes."}}))
+    r = await hub.actions.email_tidy(["m1", "m2"], "archive")
+    assert not r.ok and "Nothing was changed" in r.reply and "/gmail/connect" in r.reply
+    assert hub.actions.gmail.connected and google.labels["m1"] == {"INBOX", "UNREAD"}   # reading goes on working
+
+
+@pytest.mark.asyncio
+async def test_claude_tidies_and_the_record_keeps_to_counts(tmp_path):
+    from test_private import join, make as make_private, result, say
+    hub = make_private(tmp_path)
+    hub.actions.gmail, google = connected(tmp_path, Tidying())
+    phone, = await join(hub, "phone")
+    heard = result(await say(hub, phone, "archive the dentist one", ("email_tidy", {"ids": ["m1"], "action": "archive"})))
+    assert "[m1] now archived" in heard and "INBOX" not in google.labels["m1"]
+    assert hub.mem.recent(1)[-1]["actions"] == [{"r": "Emails now archived: 1.", "ok": True}]
+    tidy = next(t for t in hub.brain.client.calls[-1]["tools"] if t.get("name") == "email_tidy")
+    assert "clear, file or flag" in tidy["description"] and "ask which ones" in tidy["description"]
+
+
 def test_tools_only_when_connected():
     from types import SimpleNamespace as NS
     room = NS(of=lambda k: [], calendar=False, weather_entity="")
     assert not [t for t in tools_for(room) if t["name"].startswith("email_")]
     names = [t["name"] for t in tools_for(room, gmail=True)]
-    assert {"email_search", "email_read", "email_draft", "email_send"} <= set(names)
+    assert {"email_search", "email_read", "email_tidy", "email_draft", "email_send"} <= set(names)
 
 
 # ---------- Google Calendar ----------
