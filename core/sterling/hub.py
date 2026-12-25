@@ -47,7 +47,8 @@ WAKE_WINDOW = 600           # the wake-up light still comes on this long after t
 AWAY_AFTER = 600            # George has to be out this long without a break before the lights dim (GPS drifts),
 AWAY_DIM, AWAY_FADE = 10, 30   # to this percent, over this many seconds,
 AWAY_OFF = 60               # and they go off this long after that
-LIGHT_TRIES = 3              # a light that doesn't answer is tried this many times, then left: the others don't wait for it
+DIM_TRIES, OFF_TRIES = 3, 30   # goes at a light that doesn't answer, 10 s apart. Dimming holds the others up, so it's short; off
+                             # is long enough for Home Assistant to restart
 BED_OFF = 300                # at bedtime the lights go off this long after dimming: time to say otherwise
 BED_UNTIL = dt.time(4)      # after this, the Sleep Focus coming on isn't George going to bed
 SKIP_LOCK = 1.2            # seconds after a skip finishes that further skip presses are ignored (one press, one song)
@@ -1162,11 +1163,11 @@ class Hub:
         before, self.screen_away = self.screen_away, self._out_since is not None and now - self._out_since >= AWAY_AFTER
         return self.screen_away != before
 
-    async def _each_light(self, lights: list, w: dict, change) -> bool:
-        """change(light) for every light, whatever happens to the others. True once each has worked or had LIGHT_TRIES goes;
+    async def _each_light(self, lights: list, w: dict, goes: int, change) -> bool:
+        """change(light) for every light, whatever happens to the others. True once each has worked or had that many goes;
         until then, call it again next tick for the rest. w: the plan it's part of; w["ok"] is the ids that worked."""
         for d in lights:
-            if d.id in w["ok"] or w["tries"].get(d.id, 0) >= LIGHT_TRIES:
+            if d.id in w["ok"] or w["tries"].get(d.id, 0) >= goes:
                 continue
             w["commands"] += 1
             r = await change(d)
@@ -1175,7 +1176,7 @@ class Hub:
             else:
                 w["tries"][d.id] = w["tries"].get(d.id, 0) + 1
                 log.warning("%s: %s", d.name, r.reply)
-        return all(d.id in w["ok"] or w["tries"].get(d.id, 0) >= LIGHT_TRIES for d in lights)
+        return all(d.id in w["ok"] or w["tries"].get(d.id, 0) >= goes for d in lights)
 
     async def check_away(self, now: float | None = None) -> bool:
         """Lights left on when George goes out: dimmed once his phone has said he's away for AWAY_AFTER, then off.
@@ -1208,7 +1209,7 @@ class Hub:
             return False
         if w["dimmed"]:
             w["off"] = [d.id for d in on]   # these are being turned off, so one that's off already is one of them, not a change
-        if not await self._each_light(on, w, lambda d: a.lights(False, target=d.id) if w["dimmed"] else
+        if not await self._each_light(on, w, OFF_TRIES if w["dimmed"] else DIM_TRIES, lambda d: a.lights(False, target=d.id) if w["dimmed"] else
                                       a.lights(True, min(d.brightness, AWAY_DIM), target=d.id, transition=AWAY_FADE)):
             return bool(w["ok"])   # the rest are tried again next tick
         if not w["dimmed"]:
@@ -1245,7 +1246,7 @@ class Hub:
                 return False
             if now < b["off_at"]:
                 return False
-            if not await self._each_light([d for d in lights if d.id in b["ids"]], b, lambda d: a.lights(False, target=d.id)):
+            if not await self._each_light([d for d in lights if d.id in b["ids"]], b, OFF_TRIES, lambda d: a.lights(False, target=d.id)):
                 return bool(b["ok"])   # the rest are tried again next tick
             self._bed = None
             return True

@@ -16,7 +16,7 @@ from sterling.actions import Actions
 from sterling.brain import Brain
 from sterling.fastlane import due_at
 from sterling.home import Device, FakeHome, HomeError
-from sterling.hub import Client, Hub
+from sterling.hub import DIM_TRIES, OFF_TRIES, Client, Hub
 from sterling.main import LOCK_FOR, WRONG_PINS, Guesses, create_app
 from sterling.memory import Memory
 from sterling.memorypass import RETRY_MOST, MemoryPass
@@ -228,10 +228,12 @@ async def test_one_dead_light_doesnt_keep_the_others_on_when_hes_out():
     hub, tried = two_lights()
     phone = Client(FakeWS(), "phone"); hub.clients.append(phone)
     hub.home.room.presence = "away"
-    for t in (0, 600, 610, 620, 630, 690, 700, 710, 720, 730, 740, 5000):
+    for t in (0, 600, 610, 620, 680):
         await hub.check_away(t)
-    a, b = hub.home.room.devices
-    assert not b.on and tried.count("light.b") == 2 and tried.count("light.a") == 6   # dimmed, off; three goes at each for the dead one
+    assert not hub.home.room.devices[1].on                 # the good one is off without waiting for the other
+    for t in range(690, 1400, 10):
+        await hub.check_away(t)
+    assert tried.count("light.b") == 2 and tried.count("light.a") == DIM_TRIES + OFF_TRIES   # then the dead one is left alone
     said = phone.ws.of("proactive")
     assert len(said) == 1 and "Lamp B" in said[0]["text"] and "couldn't turn Lamp A off" in said[0]["text"]
 
@@ -244,9 +246,38 @@ async def test_one_dead_light_doesnt_keep_the_others_on_at_bedtime():
     night = dt.datetime(2026, 12, 18, 23, 0)
     hub.home.room.phone = {"sleep": False}; await hub.check_bed(night)
     hub.home.room.phone = {"sleep": True}; await hub.check_bed(night)
-    for i in range(6):
+    await hub.check_bed(night + dt.timedelta(minutes=5))
+    assert not hub.home.room.devices[1].on
+    for i in range(1, 60):
         await hub.check_bed(night + dt.timedelta(minutes=5, seconds=10 * i))
-    assert not hub.home.room.devices[1].on and tried.count("light.a") == 4 and hub._bed is None
+    assert tried.count("light.a") == 1 + OFF_TRIES and hub._bed is None
+
+
+@aio
+@pytest.mark.parametrize("how", ["away", "bed"])
+async def test_the_light_still_goes_off_if_home_assistant_is_down_for_a_few_minutes(how):
+    hub, _ = two_lights()
+    hub.home.room.devices = hub.home.room.devices[:1]
+    lamp = hub.home.room.devices[0]
+    async def back(eid, on, *a, **k): lamp.on = on
+    night = dt.datetime(2026, 12, 18, 23, 0)
+    if how == "away":
+        hub.home.room.presence = "away"
+        step = lambda sec: hub.check_away(sec)
+        await step(0)
+    else:
+        for d in hub.home.room.of("media"):
+            d.playing = False
+        step = lambda sec: hub.check_bed(night + dt.timedelta(seconds=sec))
+        hub.home.room.phone = {"sleep": False}; await step(0)
+        hub.home.room.phone = {"sleep": True}
+    for sec in range(600, 860, 10):
+        await step(sec)
+    assert lamp.on
+    hub.home.set_light = back
+    for sec in range(860, 1300, 10):
+        await step(sec)
+    assert not lamp.on
 
 
 # ---------- who gets in ----------
