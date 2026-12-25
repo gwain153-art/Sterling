@@ -21,6 +21,7 @@ import time
 
 from . import costs
 from .actions import Result, fail
+from .recall import with_dates
 
 log = logging.getLogger("sterling.journal")
 
@@ -182,4 +183,4 @@ class Journal:
         found = self.mem.journal(query, day, limit=max(1, min(limit, 20)))
         if not found:
             return Result("No work journal entries match that.")
-        return Result("\n\n".join(f"[{when(e['ts'])}] {e['title']}\n{e['notes'][:3000]}" for e in found))
+        return Result("\n\n".join(f"[{when(e['ts'])}] {e['title']}\n{with_dates(e['notes'][:3000])}" for e in found))

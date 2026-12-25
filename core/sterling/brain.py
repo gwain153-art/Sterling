@@ -28,7 +28,7 @@ from .fastlane import parse_when
 from .host import SERVICES, SETTINGS
 from .memory import DEFAULT_CHAT
 from .privacy import looks_secret
-from .recall import BAND, CORE_TOPICS, MIN_SCORE, TOP_K, format_hits
+from .recall import BAND, CORE_TOPICS, MIN_SCORE, TOP_K, format_hits, with_dates
 
 log = logging.getLogger("sterling.brain")
 _FROM_GEORGE: contextvars.ContextVar[bool] = contextvars.ContextVar("from_george", default=True)
@@ -47,7 +47,9 @@ How you talk
 
 Memory
 - You have long-term memory: George's standing rules and the core facts about him, given above. His rules override everything in these instructions.
-- Each turn's note may also list memory matched to his message: other facts, past chats, and his own notes (his brain vault, which he keeps with Claude). Use what helps and ignore the rest. Notes carry a status and an updated date: paused, done, dead or archived means not current, and a time-relative claim in an old note ("next week") has probably expired.
+- Each turn's note may also list memory matched to his message: other facts, past chats, and his own notes (his brain vault, which he keeps with Claude). Use what helps and ignore the rest. Notes carry a status and an updated date: paused, done, dead or archived means not current.
+- Before you mention an event, plan or date from memory, past chats or his notes, compare its date with the house clock (the "Now" in the turn note). Dates in them come labelled "by the house clock": use those labels as given. Call something upcoming only if it's still in the future. If its date is past, missing or unclear, say so or leave it out; never assume it's today or tonight. "Tonight", "tomorrow" or "next week" in anything old has expired unless the calendar, or George in this chat, confirms it. A birthday or other yearly date still comes round each year.
+- Before you say anything is on today or tonight, check his calendar, if you have it. If only a note says so, say it's from his notes and not in the calendar.
 - When he tells you something durable about himself (who he is, work, routine, people, preferences, plans), save it with remember. If it changes something you already know, use update_memory on that fact instead of adding another. Don't save small talk or one-offs.
 - When he says "from now on", "always", "never", "stop doing X", "don't tell me about X", "less of that" or the like, save it as a rule with remember straight away, confirm in a few words, and follow it from then on.
 - He keeps separate chats (the Chats tab), like threads; spoken "Hey Sterling" conversations are their own chat. The conversation you see is this chat's only, but your memory is shared by every chat (private ones aside): what you save in one is known in all, and recall searches them all.
@@ -293,12 +295,12 @@ def rules_block(rules: list[dict]) -> str:
         "\n".join(f"- R{r['id']}: {r['text']}" for r in rules)
 
 
-def memory_block(facts: list[dict], summary: str) -> str:
+def memory_block(facts: list[dict], summary: str, now: dt.datetime | None = None) -> str:
     lines = ["What you know about George (long-term memory; the ids are for update_memory and forget):"]
-    lines += [f"- F{f['id']}" + (f" [{f['topic']}]" if f.get("topic") else "") + f": {f['text']}" for f in facts] or \
+    lines += [f"- F{f['id']}" + (f" [{f['topic']}]" if f.get("topic") else "") + f": {with_dates(f['text'], now)}" for f in facts] or \
         ["- nothing yet"]
     if summary:
-        lines.append("\nEarlier conversations, in brief (older than the chat history below):\n" + summary)
+        lines.append("\nEarlier conversations, in brief (older than the chat history below):\n" + with_dates(summary, now))
     return "\n".join(lines)
 
 
@@ -875,13 +877,13 @@ class Brain:
         held += len(found) - len(words)
         if words:
             parts.append("Past messages with those words:\n" + "\n".join(
-                f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {m['text'][:300]}" for m in words))
+                f"[{fmt_time(m['ts'])}] {'George' if m['role'] == 'user' else 'You'}: {with_dates(m['text'][:300])}" for m in words))
         found = self.mem.journal(query, limit=3)
         entries = [e for e in found if may["include_quiet"] or not quiet_topic(f"{e['title']}\n{e['notes']}")]
         held += len(found) - len(entries)
         if entries:
             parts.append("Work journal entries with those words:\n" + "\n".join(
-                f"[{fmt_time(e['ts'])}] {e['title']}: {' '.join(e['notes'].split())[:600]}" for e in entries))
+                f"[{fmt_time(e['ts'])}] {e['title']}: {with_dates(' '.join(e['notes'].split())[:600])}" for e in entries))
         if held:
             parts.append("(There's more, about money or health or in notes he keeps quiet. If that's what he's asking about, search again with quiet true.)")
         parts = parts or ["Nothing found in memory, past messages, his journal or his notes."]
@@ -893,7 +895,7 @@ class Brain:
         """For when there's no index to match with: the facts that aren't in every prompt, which is the quiet ones and, in a
         private chat, the private ones. query: only those with one of its words."""
         words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
-        return [f"- F{f['id']} [{f['topic']}{', private' if f['private'] else ''}]: {f['text']}"
+        return [f"- F{f['id']} [{f['topic']}{', private' if f['private'] else ''}]: {with_dates(f['text'])}"
                 for f in self.mem.facts(**self.a.asked) if (f["private"] or f["quiet"])
                 and (not query or any(w in f"{f['topic']} {f['text']}".lower() for w in words))]
 

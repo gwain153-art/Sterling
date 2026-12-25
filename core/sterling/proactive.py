@@ -42,6 +42,9 @@ warm, dry and British, like a first-rate butler. Each message is spoken aloud in
 and natural to hear: no lists, no links, numbers said the way you'd say them.
 George's standing rules below override everything; if a rule says not to mention something, leave it out,
 and if nothing worth saying is left, return an empty message. Never invent facts: use only what you're given.
+Dates in what you know about him are labelled by the house clock: call an event or plan from there upcoming only if
+its label says it's still ahead. If its date is past, missing or unclear, leave it out. "Tonight", "tomorrow" or
+"next week" in a fact has expired. Say something is on today or tonight only if the calendar you're given has it.
 Never suggest that you did or will do anything to the room by yourself."""
 
 BRIEFING_SCHEMA = {
@@ -162,7 +165,7 @@ class Proactive:
 
     def _system(self) -> list[dict]:
         return [{"type": "text", "text": rules_block(self.mem.rules())}, {"type": "text", "text": WRITER},
-                {"type": "text", "text": memory_block(self.mem.facts(**ALOUD), "")}]
+                {"type": "text", "text": memory_block(self.mem.facts(**ALOUD), "", self.clock().astimezone())}]
 
     async def _ask(self, prompt: str, schema: dict) -> dict:
         resp = await self.hub.brain.client.messages.create(
