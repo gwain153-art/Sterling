@@ -169,7 +169,7 @@ async def test_a_failing_memory_pass_waits_longer_each_time():
     for _ in range(8):
         await mp.run()
         assert not mp.due()
-        waits.append(mp._retry_at - time.time())
+        waits.append(round(mp._retry_at - time.time()))
         assert mp.due(mp._retry_at + 1)
     assert waits[0] > 1000 and waits == sorted(waits) and waits[-1] <= RETRY_MOST
 
