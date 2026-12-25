@@ -233,7 +233,7 @@ def test_withdrawing_never_guesses_between_upgrades(tmp_path):
     a.request_change("Clock colours", "x")
     r = a.remove_upgrade("clock")                                     # one waiting, one in the list
     assert not r.ok and '"Clock colours" waiting for approval (A1); "Bigger clock" in the upgrade list' in r.reply
-    a.request_change("Weather tile on the wall", "x")
+    a.request_change("Weather tile on the wall", "x", anyway=True)
     assert a.remove_upgrade("Weather tile").reply == 'Removed upgrade "Weather tile" (done) from the list.'
     a.request_change("Bigger clock", "x", anyway=True)
     assert a.remove_upgrade("Bigger clock").reply.startswith("Withdrew")   # the same title: the waiting one first
@@ -313,6 +313,22 @@ async def test_a_near_duplicate_is_flagged_before_its_proposed(tmp_path):
     a.request_change("Secret button", "x")
     a.asker = ("phone", False, False)
     assert "similar" not in a.request_change("Secret button", "x").reply                         # never given away
+
+
+def test_done_rejected_and_dropped_ones_arent_proposed_again(tmp_path):
+    a, u, spotify, tile, busy = _list_with(tmp_path)
+    what = "Dim the lamp slowly over twenty minutes once he says goodnight, then switch it off completely."
+    u.reject("Sleep fade", what, time.time())
+    assert '"Weather tile" is done and live' in a.request_change("Add a weather tile", "x").reply
+    r = a.request_change("Goodnight dimming", what.replace("slowly", "gently"))       # another title, the same thing
+    assert not r.ok and '"Sleep fade" was rejected' in r.reply and "resend_upgrade" in r.reply
+    assert a.remove_upgrade("Connect Spotify").ok                                     # it failed, and he says to drop it
+    assert '"Connect Spotify" was taken off the list by George' in a.request_change("Connect Spotify", "x").reply
+    assert 'don\'t suggest again): "Connect Spotify"' in a.upgrade_status().reply
+    assert a.mem.approvals() == [] and a.mem.last_ideas_batch() is None
+    r = a.resend_upgrade("Sleep fade")
+    assert r.ok and "similar" not in r.reply and len(a.mem.approvals()) == 1
+    assert a.remove_upgrade("Bigger clock", confirm=True).ok and a.request_change("Bigger clock", "x").ok   # only cancelled
 
 
 def test_edit_upgrade_title_and_details(tmp_path):

@@ -33,6 +33,14 @@ def idea(title):
                        "Add a tool for Claude and a test that asks for it and checks the reply."}
 
 
+def repeats(*numbers):
+    """Claude's answer to the last check: which ideas are repeats."""
+    return NS(stop_reason="end_turn", content=[NS(type="text", text=json.dumps({"repeats": numbers}))], usage=NS(input_tokens=50, output_tokens=5))
+
+
+RAIN = "When the forecast has rain within two hours, show a small line above the clock, and hide it again once the shower has passed over."
+BINS = "On Tuesday evenings mention whether recycling or general waste goes out, taken from his calendar, and stay silent every other week."
+LAMP = "Keep each colour chosen for the lamp with its time, then list them in a phone panel where tapping an entry sets that colour again."
 IDEAS = [idea(f"Idea number {n}") for n in range(1, 4)]
 JUNK = [{"title": "Accept", "why": "x", "details": "x"}]
 POD = Device("media_player.pod", "media", "Bedroom homepod", playing=False)
@@ -95,13 +103,50 @@ async def test_wall_cannot_touch_ideas(tmp_path):
 
 @pytest.mark.asyncio
 async def test_dismissed_and_old_ideas_are_not_suggested_again(tmp_path):
-    hub = make(tmp_path, reply(IDEAS), reply([idea("Fresh idea one"), idea("Fresh idea two")]))
+    fresh = [{**idea(t), "details": d} for t, d in (("Fresh idea one", RAIN), ("Fresh idea two", BINS))]
+    hub = make(tmp_path, reply(IDEAS), reply(fresh), repeats())
     await hub.ideas.generate()
     hub.ideas.dismiss(hub.ideas.list()[0]["id"])
     await hub.ideas.generate()
     assert [i["title"] for i in hub.ideas.list()] == ["Fresh idea one", "Fresh idea two"]   # a new batch replaces the old one
     facts = hub.brain.client.calls[1]["messages"][0]["content"]
-    assert "Idea number 1 (suggested before)" in facts and "Idea number 2 (suggested before)" in facts
+    assert '"Idea number 1" was an idea George removed' in facts and "Idea number 2 (suggested before)" in facts
+
+
+@pytest.mark.asyncio
+async def test_repeats_of_existing_upgrades_are_dropped(tmp_path):
+    ideas = [{**idea("Rain warnings on the wall"), "details": RAIN},            # rejected, in much the same words
+             {**idea("Tell George about rubbish day"), "details": BINS},        # done, in other words: Claude's check
+             {**idea("Show the lamp's colour history"), "details": LAMP}]
+    hub = make(tmp_path, reply(ideas), repeats(1))
+    hub.upgrades.reject("Rain warning", "x", time.time())
+    old = hub.upgrades.queue("Bin collection reminders", "Say which bin goes out."); old.update(status="done"); hub.upgrades.save(old)
+    broken = hub.upgrades.queue("Lamp history", "x"); broken.update(status="failed", reason="tests failed"); hub.upgrades.save(broken)
+    hub.actions.asker = ("phone", True, False)
+    hub.actions.request_change("Secret button", "x")
+    for n in range(10):                                                         # more than the inbox lists
+        hub.upgrades.queue(f"Filler{n}", "x")
+    r = await hub.ideas.generate()
+    assert r.ok and r.reply == "1 new upgrade idea in your inbox."
+    assert [i["title"] for i in hub.ideas.list()] == ["Show the lamp's colour history"]
+    facts, check = (c["messages"][0]["content"] for c in hub.brain.client.calls)
+    for text in (facts.split("Do not suggest")[1], check):
+        assert '"Rain warning" was rejected' in text and '"Bin collection reminders" is done and live: Say which bin' in text
+        assert "Lamp history" not in text and "Secret" not in text
+    assert "Lamp history (failed): tests failed" in facts and "Rain warnings on the wall" not in check
+
+
+@pytest.mark.asyncio
+async def test_nothing_new_is_said_and_not_padded(tmp_path):
+    one = [{**idea("Rain warnings on the wall"), "details": RAIN}]
+    hub = make(tmp_path, reply(one), reply([]), reply([{**idea("Umbrella nudge"), "details": BINS}]), RuntimeError("down"))
+    hub.upgrades.reject("Rain warning", "x", time.time())
+    for _ in range(2):                                  # a repeat, then Claude having nothing to add
+        r = await hub.ideas.generate()
+        assert not r.ok and "nothing new" in r.reply and hub.ideas.list() == []
+    now = time.time()
+    assert not hub.ideas.stale(now + 2 * 3600) and hub.ideas.stale(now + FRESH_FOR + 60)
+    assert not (await hub.ideas.generate()).ok and hub.ideas.list() == []       # the check failed: nothing unchecked is shown
 
 
 @pytest.mark.asyncio

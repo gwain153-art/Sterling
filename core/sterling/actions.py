@@ -47,6 +47,7 @@ RESTARTED = "(still failing after restarting Music Assistant)"
 CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
 PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
 TITLE_CLOSE = 0.85      # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
+DETAILS_CLOSE = 0.7     # and how much of their wording two upgrades' details share when one is probably a repeat
 TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
 SONG_CHOICES = 8        # how many versions of a song Claude is given to pick from
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
@@ -343,6 +344,14 @@ def title_score(a: str, b: str) -> float:
     """How alike two upgrade titles are, 0-1, whichever is the longer: "Add a weather tile" / "Weather tile on the wall"."""
     a, b = (" ".join(w for w in _norm_name(t).split() if w not in TITLE_FILLER) for t in (a, b))
     return max(name_score(a, b), name_score(b, a))
+
+
+def same_upgrade(a: dict, b: dict) -> bool:
+    """Probably the same upgrade: much the same title, or details that share most of their words."""
+    if title_score(a.get("title", ""), b.get("title", "")) >= TITLE_CLOSE:
+        return True
+    x, y = (set(_norm_name(i.get("details") or "").split()) - TITLE_FILLER for i in (a, b))
+    return min(len(x), len(y)) >= 8 and len(x & y) / len(x | y) >= DETAILS_CLOSE
 
 
 def _ago(seconds: float) -> str:
@@ -1560,17 +1569,19 @@ class Actions:
             for d in days]
         return Result("\n".join(lines), ["Weather"], card={"kind": "weather", "now": self.room.weather, "days": days})
 
-    def request_change(self, title: str, details: str, anyway: bool = False) -> Result:
+    def request_change(self, title: str, details: str, anyway: bool = False, resent: str = "") -> Result:
         """One upgrade = one approval. Nothing runs until George taps Approve on that item.
-        If a similar one is already open, it isn't proposed unless anyway; either way the reply says so."""
+        If a similar one is already open, done or turned down, it isn't proposed unless anyway; either way the reply says so.
+        resent: the id of the rejected one this is, so it isn't called similar to itself."""
         title = title.strip().rstrip(".")[:120]
         details = details.strip()
         if not title or not details:
             return fail("I need a title and the full details of the change.")
-        similar = self.similar_upgrades(title)
+        similar = self.similar_upgrades(title, details, resent)
         if similar and not anyway:
             return fail(f"Not proposed yet, because there's already a similar upgrade: {similar}. Tell George, and ask whether to "
-                        "leave it at that, change the one that's there, or propose this as well (anyway true).")
+                        "leave it at that, change the one that's there, bring back a rejected one (resend_upgrade), or propose "
+                        "this as well (anyway true).")
         self._approval(f"Upgrade: {title}", details[:4000], {"kind": "upgrade", "title": title, "details": details[:8000]})
         return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there."
                       + (f" There's already a similar one: {similar}." if similar else "")
@@ -1578,12 +1589,22 @@ class Actions:
                          "GitHub: tell him, if they say anything private." if self.private else ""),
                       ["Claude Code", "Phone"], changed=True)
 
-    def similar_upgrades(self, title: str) -> str:
-        """The open upgrades (waiting for approval, or approved and not finished) with much the same title, in words."""
-        every = [{**w, "is": f"(A{w['id']}) is waiting for approval"} for w in self.mem.waiting_upgrades(**self.asked)]
+    def known_upgrades(self, **may) -> list[dict]:
+        """Every upgrade that shouldn't be proposed again unless George asks: waiting for approval, approved and not
+        finished, done, rejected, or taken off the list by him. "is" says which. One that failed isn't here until he drops it.
+        may: include_private and include_quiet."""
+        every = [{**w, "is": f"(A{w['id']}) is waiting for approval"} for w in self.mem.waiting_upgrades(**may)]
         if self.upgrades is not None:
-            every += [{**j, "is": WORDS[j["status"]]} for j in self.upgrades.jobs(**self.asked) if j["status"] in ACTIVE]
-        hits = self._hush([x for x in every if title_score(title, x.get("title", "")) >= TITLE_CLOSE], "title")
+            every += [{**j, "is": WORDS[j["status"]]} for j in self.upgrades.jobs(**may) if j["status"] in (*ACTIVE, "done", "rejected")]
+        return every + [{**d, "is": "was taken off the list by George"} for d in self._dropped()]
+
+    def _dropped(self) -> list[dict]:
+        return [{**d, "quiet": bool(quiet_topic(f"{d['title']}\n{d['details']}"))} for d in self.mem.turned_down("dropped")]
+
+    def similar_upgrades(self, title: str, details: str = "", but: str = "") -> str:
+        """The known upgrades that are probably the same as this one, in words. but: the id of one to leave out."""
+        new = {"title": title, "details": details}
+        hits = self._hush([x for x in self.known_upgrades(**self.asked) if same_upgrade(new, x) and not (but and x.get("id") == but)], "title")
         return "; ".join(f"\"{x['title']}\" {x['is']}" for x in hits)
 
     def _upgrades(self, quiet: bool = False) -> tuple[list[dict], str]:
@@ -1607,6 +1628,8 @@ class Actions:
             parts.append(self.upgrades.status_text(jobs))
         if jobs:
             parts.append(f"All {'the others' if waiting else 'upgrades'}, newest first:\n{self.upgrades.numbered(jobs)}")
+        if dropped := self._hush(self._dropped(), "title", quiet=quiet):
+            parts.append("Taken off the list by George (don't suggest again): " + "; ".join(f"\"{d['title']}\"" for d in dropped))
         return Result("\n".join(parts) + left)
 
     def keep_rejected(self, item: dict) -> None:
@@ -1622,7 +1645,7 @@ class Actions:
             return fail(err)
         if job["status"] != "rejected":
             return fail(f"Upgrade \"{job.get('title', '')}\" {WORDS[job['status']]}; only a rejected one can be sent again.")
-        return self.request_change(job.get("title", ""), job.get("details", ""), anyway=True)   # he asked for this very one
+        return self.request_change(job.get("title", ""), job.get("details", ""), anyway=True, resent=job["id"])   # he asked for this very one
 
     def _find_upgrade(self, which: str, status: str = "") -> tuple[dict | None, str]:
         """One upgrade entry by its number (newest first, as upgrade_status lists them) or its title.
@@ -1692,6 +1715,8 @@ class Actions:
             return fail(f"Upgrade \"{title}\" {WORDS[job['status']]}, so I haven't removed it. "
                         "Ask George to confirm he wants it removed, then try again with confirm.")
         self.upgrades.delete(job["id"])
+        if job["status"] not in ACTIVE and not job.get("private"):   # one cancelled part way may be proposed again
+            self.mem.drop_upgrade(title, job.get("details", ""))
         note = " If Claude Code had already started on it, that run may still finish." if job["status"] in ACTIVE else ""
         return Result(f"Removed upgrade \"{title}\" ({job['status']}) from the list.{note}", ["Claude Code"], changed=True)
 

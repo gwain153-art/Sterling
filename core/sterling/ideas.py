@@ -16,7 +16,7 @@ import re
 import time
 
 from . import costs
-from .actions import Result, fail
+from .actions import Result, fail, same_upgrade
 
 log = logging.getLogger("sterling.ideas")
 
@@ -27,13 +27,13 @@ RETRY_GAP = 3600        # after George has dealt with every idea, wait before su
 FAILURE_GAP = 6 * 3600  # something went wrong since the last ideas: look again this soon, not after a day
 FAILURES_FOR = 14 * 24 * 3600   # what went wrong in this long counts
 MAX_TOKENS = 4000
-MIN_GOOD = 2            # fewer good ideas than this and the batch is thrown away
+MIN_GOOD = 2            # fewer good ideas than this, with junk among them, and the batch is thrown away
 
 SYSTEM = f"""You suggest upgrades to Sterling, George's home assistant. If George approves one, Claude Code builds it
 in Sterling's own code: a Python (FastAPI) core with Sterling's tools for Claude, plus the phone app and the wall
 screen web pages.
 
-Suggest exactly {COUNT} ideas that would genuinely help George, based only on the facts you're given: what is
+Suggest up to {COUNT} new ideas that would genuinely help George, based only on the facts you're given: what is
 connected, what Sterling can do now, what went wrong, what George has asked for and the upgrades that already exist.
 
 Fixing what went wrong comes first. "What went wrong recently" is Sterling's own record: tools that failed,
@@ -49,7 +49,8 @@ wall pages). The builder can't touch .env, data/, deploy/ or Docker files, insta
 Assistant's or Music Assistant's own configuration, so don't suggest fixes that need those; Sterling's code can
 still call their APIs, restart them through its host helper, and change its own settings. Nothing that needs new
 hardware, new accounts or keys, or that sends, buys or posts outside the house. Never suggest controlling a device
-that isn't listed as connected. Don't repeat or overlap anything under "Already done, proposed or turned down".
+that isn't listed as connected. Never suggest anything under "Do not suggest", or anything that would do much the same in
+other words. Fewer ideas, or an empty list, is better than a repeat.
 Never suggest suggestion chips or buttons with ready-made phrases to tap (George took those out), fixed phrases, canned or hard-coded replies, keyword shortcuts or anything else that answers George
 without Claude thinking about it. That is deliberate: instant fixed commands are only for devices, and Claude
 handles every question and conversation. Good ideas give Claude a new ability (a tool), or improve the screens.
@@ -69,6 +70,17 @@ SCHEMA = {
         "properties": {"title": {"type": "string"}, "why": {"type": "string"}, "details": {"type": "string"}},
         "required": ["title", "why", "details"], "additionalProperties": False}}},
     "required": ["ideas"], "additionalProperties": False,
+}
+
+# The last check before George sees them: the same thing in other words, which comparing the wording can't catch.
+CHECK = """You check new upgrade ideas for Sterling, George's home assistant, against the upgrades that already exist or
+that he turned down. An idea is a repeat if it would do much the same as one on the list, however it's worded.
+Building on something that's done, in a way that's really new, isn't a repeat; anything close to one he turned down is.
+Give the numbers of the ideas that are repeats, or an empty list."""
+
+CHECK_SCHEMA = {
+    "type": "object", "properties": {"repeats": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["repeats"], "additionalProperties": False,
 }
 
 # What the app itself already offers (the screens, not the room). Room facts are added live in facts().
@@ -95,6 +107,7 @@ class Ideas:
     def __init__(self, memory, brain, actions, upgrades, settings):
         self.mem, self.brain, self.a, self.up, self.s = memory, brain, actions, upgrades, settings
         self.busy = False
+        self.nothing_new = 0.0   # when it last had nothing new to suggest, so it doesn't keep trying
 
     @property
     def available(self) -> bool:
@@ -108,16 +121,20 @@ class Ideas:
         if not self.available or self.busy:
             return False
         now = now or time.time()
-        last = self.mem.last_ideas_batch()
-        if last is None:
+        last = max(self.mem.last_ideas_batch() or 0, self.nothing_new)
+        if not last:
             return True
         if now - last > FRESH_FOR:
             return True
         if now - last > FAILURE_GAP and self.mem.failures(since=last, limit=1):
             return True   # something went wrong since: worth thinking about sooner
-        return not self.mem.ideas() and now - last > RETRY_GAP
+        return last != self.nothing_new and not self.mem.ideas() and now - last > RETRY_GAP
 
     # ---------- facts ----------
+    def known(self) -> list[dict]:
+        """What not to suggest again: every upgrade that's open, done or turned down, and the ideas he removed."""
+        return self.a.known_upgrades(include_private=False) + [{**i, "is": "was an idea George removed"} for i in self.mem.turned_down("dismissed")]
+
     def facts(self) -> str:
         from .brain import tools_for  # late import: brain imports actions
         room = self.a.room
@@ -150,11 +167,13 @@ class Ideas:
         lines.append("\nGeorge's recent messages to Sterling (newest last):")
         lines += [f"- {x}" for x in asked[-40:]] or ["- none yet"]
 
-        done = [f"- {u['title']} ({u['status']})" for u in self.up.list(include_private=False)]
-        done += [f"- {a['title']} (waiting for approval)" for a in self.mem.approvals(include_private=False)]
+        broke = [j for j in self.up.jobs(include_private=False) if j["status"] in ("failed", "rolled_back", "blocked")]
+        lines.append("\nUpgrades that didn't work out (one may be suggested again if there's a better way to do it):")
+        lines += [f"- {j.get('title', '')} ({j['status']}): {(j.get('reason') or '')[:160]}" for j in broke] or ["- none"]
+        done = [listed(k) for k in self.known()]
         done += [f"- {i['title']} (suggested before)" for i in self.mem.ideas()]
         done += [f"- {t} (suggested before)" for t in self.mem.idea_titles(40)]
-        lines.append("\nAlready done, proposed or turned down:")
+        lines.append("\nDo not suggest (already there, or turned down):")
         lines += done or ["- nothing yet"]
         return "\n".join(lines)
 
@@ -184,10 +203,14 @@ class Ideas:
                 except (ValueError, AttributeError):
                     log.warning("ideas attempt %d: not JSON: %.300s", attempt, text)
                     continue
-                ideas = clean(raw)
-                if len(ideas) >= MIN_GOOD:
+                ideas, known = clean(raw), self.known()
+                if len(ideas) >= MIN_GOOD or (ideas and len(ideas) == len(raw)) or (raw == [] and known):
+                    ideas = await self.new_only(ideas, known)
+                    if not ideas:
+                        self.nothing_new = time.time()
+                        return fail("I've nothing new to suggest: all I came up with is already there or turned down.")
                     self.mem.replace_ideas(ideas)
-                    return Result(f"{len(ideas)} new upgrade ideas in your inbox.", changed=True)
+                    return Result(f"{len(ideas)} new upgrade idea{'' if len(ideas) == 1 else 's'} in your inbox.", changed=True)
                 log.warning("ideas attempt %d: only %d of %d passed the checks: %.500s", attempt, len(ideas), len(raw) if isinstance(raw, list) else 0, text)
             return fail("I couldn't come up with good ideas just now. Try again in a bit.")
         except Exception as e:  # network, auth
@@ -196,11 +219,28 @@ class Ideas:
         finally:
             self.busy = False
 
+    async def new_only(self, ideas: list[dict], known: list[dict]) -> list[dict]:
+        """The ideas that aren't repeats: by their wording first, then Claude compares what they do. If that check
+        can't be done it raises, so nothing unchecked is shown."""
+        ideas = [i for i in ideas if not any(same_upgrade(i, k) for k in known)]
+        if not ideas or not known:
+            return ideas
+        text = "The list:\n" + "\n".join(listed(k) for k in known) + "\n\nNew ideas:\n" + \
+               "\n".join(f"{n}. {i['title']}: {i['details']}" for n, i in enumerate(ideas, 1))
+        resp = await self.brain.client.messages.create(
+            model=self.s.model, max_tokens=MAX_TOKENS, system=CHECK, messages=[{"role": "user", "content": text}],
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": CHECK_SCHEMA}})
+        costs.charge(self.mem, self.s.model, resp.usage)
+        if resp.stop_reason != "end_turn":
+            raise ValueError(f"the check for repeats stopped early: {resp.stop_reason}")
+        repeats = json.loads("".join(b.text for b in resp.content if b.type == "text"))["repeats"]
+        return [i for n, i in enumerate(ideas, 1) if n not in repeats]
+
     def propose(self, iid: int) -> Result:
         idea = self.mem.take_idea(iid)
         if not idea:
             return fail("That idea has gone.")
-        similar = self.a.similar_upgrades(idea["title"])
+        similar = self.a.similar_upgrades(idea["title"], idea["details"])
         r = self.a.request_change(idea["title"], idea["details"], anyway=True)   # he tapped it, so it goes in, and he's told
         if r.ok:
             r.reply = "In your approvals" + (f". There's already a similar one: {similar}." if similar else "")
@@ -214,6 +254,12 @@ class Ideas:
 def ago(seconds: float) -> str:
     m = max(0, int(seconds // 60))
     return f"{m} min ago" if m < 60 else f"{m // 60} h ago" if m < 48 * 60 else f"{m // 1440} days ago"
+
+
+def listed(k: dict) -> str:
+    """One known upgrade as Claude is given it: its title, how it stands and what it does."""
+    what = " ".join((k.get("summary") or k.get("details") or "").split())[:240]
+    return f"- \"{k.get('title', '')}\" {k['is']}" + (f": {what}" if what else "")
 
 
 def good(title: str, why: str, details: str) -> bool:
