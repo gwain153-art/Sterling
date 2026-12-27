@@ -1282,6 +1282,7 @@ class Hub:
 
     async def _watch_music(self) -> None:
         try:
+            await self.actions.note_playing()
             if await self.actions.watch_music():
                 await self.push_state()
         except Exception:

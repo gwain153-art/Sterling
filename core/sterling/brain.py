@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import costs
-from .actions import Actions, Result, fmt_time
+from .actions import MUSIC_WINDOWS, Actions, Result, fmt_time
 from .audience import ALOUD, QUIET_TOPICS, in_room, quiet_topic
 from .fastlane import due_at
 from .gmail import TIDY, TIDY_MAX
@@ -131,7 +131,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TYPED = ("phone", "chat")  # typed and read, not spoken
 # Tools that only look something up: stopping needn't wait for them.
 LOOKS = {"recall", "journal", "calendar", "calendar_find", "weather_forecast", "upgrade_status", "upgrade_ideas", "list_reminders", "iphone_reminders", "list_alarms",
-         "email_search", "email_read", "system_status", "music_search", "music_library", "music_queue", "browser_look", "browser_open", "browser_go"}
+         "email_search", "email_read", "system_status", "music_search", "music_library", "music_queue", "music_history", "browser_look", "browser_open", "browser_go"}
 _RECORD = re.compile(r"\s*\[(?:done|failed):[^\]]*\]\s*")
 CACHE = {"type": "ephemeral"}
 
@@ -195,7 +195,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
          "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
          "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library",
-         "music_queue": "Checking what's playing", "music": "Controlling the music", "browser_open": "Opening a page", "browser_look": "Reading the page",
+         "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "browser_open": "Opening a page", "browser_look": "Reading the page",
          "browser_fill": "Filling in the page", "browser_click": "Clicking on the page", "browser_go": "Moving between pages",
          "remember": "Saving to memory", "update_memory": "Updating memory", "forget": "Forgetting that", "system_status": "Checking my systems",
          "system_restart": "Restarting a service", "request_change": "Writing up an upgrade", "upgrade_status": "Checking upgrades",
@@ -409,14 +409,15 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "first. Never swap in a different one ('favourite songs' is not Liked Songs); if unsure which he means, "
                       "music_library with search lists his closest playlists. A song takes two calls: the first plays nothing "
                       "and lists the versions on Spotify; pick the original studio recording by the best-known artist (or the one "
-                      "he named) and call again with its uri, or ask him briefly if two are equally likely. Then tell him the "
+                      "he named) and call again with its uri, or ask him briefly if two are equally likely. For 'play that one again' or a song that was on earlier, get its uri from "
+                      "music_history and play that straight away instead: one call, no search. Then tell him the "
                       "artist and album the result says. A reply that it's playing comes only after "
                       "the speaker was checked, so if it says it isn't playing, tell him that. "
                       "Speakers that can: " + ", ".join(d.name for d in able) + ".",
                       "input_schema": {"type": "object", "properties": {
                           "query": {"type": "string", "description": "What to search for, e.g. 'Arctic Monkeys', 'Mr Brightside by The Killers', 'Discover Weekly', 'chill lo-fi'."},
                           "media_type": {"type": "string", "enum": ["track", "album", "artist", "playlist", "radio"], "description": "track for a song. Leave out if unsure."},
-                          "uri": {"type": "string", "description": "Songs only: the chosen version's uri, exactly as the first call listed it."},
+                          "uri": {"type": "string", "description": "Songs only: the chosen version's uri, exactly as the first call or music_history listed it."},
                           "radio": {"type": "boolean", "description": "Keep playing similar music after it ends."},
                           "enqueue": {"type": "string", "enum": ["replace", "next", "add"],
                                       "description": "replace (default): play it now. next: play it after the current song. add: put it at the end of the queue."},
@@ -435,6 +436,13 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "favorites": {"type": "boolean", "description": "Only ones he has favourited."}}}})
         tools.append({"name": "music_queue", "description": "What's playing now on a speaker, how far in, what's next, how much is queued, and shuffle/repeat.",
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(able)}}})
+        tools.append({"name": "music_history", "description": "The songs that have played on his main speaker, newest first: when, title, artist, album, how each "
+                      "started (asked for, radio follow-on, alarm, Sophie's here) and its uri. Always use it for 'what was that song', "
+                      "'what was on last night' and 'play that one again', never guess or go by the chat. To replay one, pass its uri to play_music.",
+                      "input_schema": {"type": "object", "properties": {
+                          "query": {"type": "string", "description": "Words that must all be in the title, artist or album. Leave out for everything."},
+                          "when": {"type": "string", "description": "One of: " + ", ".join(MUSIC_WINDOWS) + "; or a date, YYYY-MM-DD. Leave out for the latest."},
+                          "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "How many (default 10)."}}}})
         tools.append({"name": "seek", "description": "Jump to a point in the current song.",
                       "input_schema": {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0, "description": "From the start of the song."},
                                        "device": _device_prop(able)}, "required": ["seconds"]}})
@@ -829,6 +837,8 @@ class Brain:
             return await self.a.music_library(args.get("media_type") or "playlist", args.get("search") or "", bool(args.get("favorites")))
         if name == "music_queue":
             return await self.a.music_queue(target=dev)
+        if name == "music_history":
+            return self.a.music_history(args.get("query") or "", args.get("when") or "", int(args.get("limit") or 10))
         if name == "like_song":
             return await self.a.like_song(target=dev)
         if name == "set_volume":

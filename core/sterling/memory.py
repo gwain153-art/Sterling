@@ -47,7 +47,9 @@ create table if not exists chats(id integer primary key, title text default '', 
 create table if not exists journal(id integer primary key, ts real, title text, notes text, transcript text);
 create table if not exists failures(id integer primary key, ts real, kind text, what text, request text default '');
 create table if not exists pending(id integer primary key, ts real, text text, done integer default 0);
+create table if not exists played(id integer primary key, ts real, title text, artist text, album text, uri text, how text default '', private integer default 0);
 """
+PLAYED_KEEP = 500
 JOURNAL_LIST = 200        # the most entries one list on a screen shows
 MISSED_KEEP = 20
 FAILURES_KEEP = 200
@@ -478,6 +480,23 @@ class Memory:
         """Newest first."""
         rows = self._q("select id,ts,kind,what,request from failures where ts>=? order by id desc limit ?",
                        (since, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- songs played on the Soundbar (newest 500 only) ----------
+    def add_played(self, title: str, artist: str = "", album: str = "", uri: str = "", how: str = "", private: bool = False,
+                   again: bool = False, ts: float | None = None) -> bool:
+        """False if it's the song already at the top, still playing. again: it was started afresh, so it counts anyway."""
+        last = self._q("select title,artist,uri from played order by id desc limit 1").fetchone()
+        if not title or (last and not again and tuple(last) == (title, artist, uri)):
+            return False
+        self._q("insert into played(ts,title,artist,album,uri,how,private) values(?,?,?,?,?,?,?)",
+                (ts or time.time(), title, artist, album, uri, how, int(private)))
+        self._q("delete from played where id not in (select id from played order by id desc limit ?)", (PLAYED_KEEP,))
+        return True
+
+    def played(self, start: float = 0.0, end: float = 9e18) -> list[dict]:
+        """Newest first, marks and all."""
+        rows = self._q("select * from played where ts>=? and ts<? order by id desc", (start, end)).fetchall()
         return [dict(r) for r in rows]
 
     # ---------- things Sterling couldn't finish for George, to pick up again later ----------

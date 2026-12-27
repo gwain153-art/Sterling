@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import logging
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from email.utils import parseaddr
 import time
@@ -53,6 +54,13 @@ TITLE_CLOSE = 0.85      # the same for an upgrade's title, and how alike two tit
 DETAILS_CLOSE = 0.7     # and how much of their wording two upgrades' details share when one is probably a repeat
 TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
 SONG_CHOICES = 8        # how many versions of a song Claude is given to pick from
+MUSIC_POLL = 30         # while the Soundbar plays, look at what's on this often (seconds), for the play history
+PLAY_SETTLE = 5         # Music Assistant's queue can show the old song for a moment after a new one starts
+ASKED, RADIO = "asked for", "radio follow-on"   # how a song in the history started (or "alarm", "Sophie's here")
+# Times of day for the play history: days from today, and the hours from and to (past 24 is after midnight).
+MUSIC_WINDOWS = {"today": (0, 0, 24), "this morning": (0, 0, 12), "this afternoon": (0, 12, 18), "this evening": (0, 17, 24),
+                 "tonight": (0, 17, 28), "yesterday": (-1, 0, 24), "yesterday morning": (-1, 0, 12),
+                 "yesterday afternoon": (-1, 12, 18), "yesterday evening": (-1, 17, 24), "last night": (-1, 18, 28)}
 WAKE_KELVIN = 2700   # the wake-up light: warm white,
 WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
@@ -362,6 +370,26 @@ def song_label(x: dict) -> str:
             + (f", from the album {album['name']}" if album.get("name") else ", album not given") + (f" ({year})" if year else ""))
 
 
+def music_window(when: str, now: dt.datetime) -> tuple[float, float] | None:
+    """The start and end of "last night", "this morning", a date (YYYY-MM-DD)... None if it can't be read."""
+    when = " ".join(when.lower().split())
+    day, (off, start, end) = now.date(), MUSIC_WINDOWS.get(when, (0, 0, 24))
+    if when == "tonight" and now.hour < 4:   # still the same night
+        off = -1
+    if when not in MUSIC_WINDOWS:
+        try:
+            day = dt.date.fromisoformat(when)
+        except ValueError:
+            return None
+    midnight = dt.datetime.combine(day, dt.time()) + dt.timedelta(days=off)
+    return tuple((midnight + dt.timedelta(hours=h)).timestamp() for h in (start, end))
+
+
+def _plain(text: str) -> str:
+    """For finding a song by words: lower case, without accents or apostrophes ("Beyoncé" / "beyonce")."""
+    return re.sub(r"[\u0300-\u036f'’]", "", unicodedata.normalize("NFKD", text.lower()))
+
+
 def _mmss(s) -> str:
     s = int(s or 0)
     return f"{s // 60}:{s % 60:02d}"
@@ -435,6 +463,8 @@ class Actions:
         self._music_key: tuple | None = None          # what it's playing, so asking again doesn't start it again
         self._follow: asyncio.Task | None = None      # queueing similar songs after a single one
         self._songs: dict[str, str] = {}   # uri -> label of the songs choose_music has offered Claude, in memory only
+        self._played_from: dict = {}       # how the Soundbar's music started, for the play history (see _note_track)
+        self._polled = 0.0                 # when note_playing last looked
         self.on_music_late = None          # async (text, asker): music failed after the reply had gone, set by the hub
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
@@ -722,8 +752,8 @@ class Actions:
         versions found, and calls again with the uri of the one to play. Anything else plays straight away."""
         if uri:
             if uri not in self._songs:
-                return fail("Nothing was played: that uri isn't from a play_music search. Leave uri out to search again.")
-            return await self.play_music(uri, "track", target, radio, enqueue, name=self._songs[uri])
+                return fail("Nothing was played: that uri isn't from a play_music search or music_history. Leave uri out to search again.")
+            return await self.play_music(uri, "radio" if "://radio/" in uri else "track", target, radio, enqueue, name=self._songs[uri])
         query = " ".join(str(query or "").split())[:200]
         if not query or media_type in ("album", "artist", "playlist", "radio"):
             return await self.play_music(query, media_type, target, radio, enqueue)
@@ -754,8 +784,9 @@ class Actions:
                       route, actions=[{"r": f"Searched Spotify for '{query}'.", "ok": True}])
 
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
-                         radio: bool = False, enqueue: str = "replace", name: str = "") -> Result:
-        """Play something by name (Spotify through Music Assistant) on one speaker. name: what to call it, if query is a uri."""
+                         radio: bool = False, enqueue: str = "replace", name: str = "", how: str = ASKED) -> Result:
+        """Play something by name (Spotify through Music Assistant) on one speaker. name: what to call it, if query is a uri.
+        how: what started it, for the play history."""
         query = " ".join(str(query or "").split())[:200]
         if not query:
             return fail("What should I play?")
@@ -779,7 +810,7 @@ class Actions:
                 return Result(pending, route)   # asked again while it loads: more requests only slow Spotify down
             self.cancel_music()
             self._auto_music.pop(d.id, None)   # George asked: watch_music may help this speaker again
-            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio, name))
+            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio, name, how))
             self._music_key = key
         else:
             task = asyncio.create_task(self._play_queued(d, query, kind, radio, enqueue, self._music_job, name))
@@ -799,9 +830,12 @@ class Actions:
         media_id, kind, name = await self._resolve(d, query, kind)
         name = label or name
         msg = f"{name} will play next on {d.name}." if enqueue == "next" else f"Added {name} to the queue on {d.name}."
-        return await self._do([self._play(d, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
+        r = await self._do([self._play(d, media_id, kind, radio, enqueue)], [HA, d.name], msg, music=True)
+        if r.ok and self._keeps_history(d):
+            self._played_from.setdefault("queued", {})[media_id] = self.private
+        return r
 
-    async def _play_now(self, d, query: str, kind: str | None, radio: bool, label: str = "") -> Result:
+    async def _play_now(self, d, query: str, kind: str | None, radio: bool, label: str = "", how: str = ASKED) -> Result:
         """Start the music. A single song starts on its own, quickly; similar songs are queued once it's playing."""
         if not await self._spotify_ready(d, kind):
             return self._not_ready(d, label or query)
@@ -817,6 +851,8 @@ class Actions:
             r = self._unconfirmed(d, name, label or query)
         if r.ok:
             self.last_music[d.id] = ("play", time.time())
+            if self._keeps_history(d):
+                self._played_from = {"how": how, "private": self.private, "at": time.time(), "noted": False, "follow": radio}
 
             async def follow():
                 await self._sleep(FOLLOW_DELAY)
@@ -964,6 +1000,7 @@ class Actions:
             q = q if q is not None else await self.home.music_queue(d.id)
         except HomeError:
             return False
+        self._note_track(d, q)   # before what follows it, so it keeps how it started
         cur = (q or {}).get("current_item") or {}
         if not cur or q.get("next_item"):
             return False
@@ -975,11 +1012,67 @@ class Actions:
                 return False   # more requests would only queue up behind the stuck stream
             try:
                 await self._play(d, artist, "artist", radio, enqueue)
+                if self._keeps_history(d):
+                    src = self._played_from
+                    src.update({"how": RADIO} if enqueue == "replace" or src.get("noted", True) else {"follow": True})
                 return True
             except HomeError as e:
                 if "Timeout" in str(e):
                     return False   # Music Assistant is still working on it: another request only adds to the queue
         return False
+
+    # ---------- the play history: what has been on the Soundbar ----------
+    def _keeps_history(self, d) -> bool:
+        main = self.music_speaker()
+        return main is not None and main.id == d.id
+
+    def _note_track(self, d, q: dict | None) -> None:
+        """Save the song a queue says is on now, if it's a new one. _played_from says how it started: "follow" means only
+        the first song was asked for, "queued" has what he added (uri -> asked in a private chat)."""
+        if not d.playing or not self._keeps_history(d) or self.music_loading():
+            return
+        cur, src = (q or {}).get("current_item") or {}, self._played_from
+        x = cur.get("media_item") or cur
+        uri, album, queued = x.get("uri") or "", x.get("album"), src.get("queued", {})
+        again = not src.get("noted", True) and time.time() - src["at"] >= PLAY_SETTLE   # the same song, asked for once more
+        if self.mem.add_played(x.get("name") or "", _artists(x), (album.get("name") or "") if isinstance(album, dict) else "", uri,
+                               ASKED if uri in queued else src.get("how", ""), queued.get(uri, src.get("private", False)), again):
+            src["noted"] = True
+            if src.pop("follow", False):
+                src["how"] = RADIO
+
+    async def note_playing(self, now: float | None = None) -> None:
+        """Each background tick, but only every MUSIC_POLL seconds: note what the Soundbar is playing."""
+        now, d = time.time() if now is None else now, self.music_speaker()
+        if d is None or not d.search or not d.playing or self.music_loading() or now - self._polled < MUSIC_POLL:
+            return
+        self._polled = now
+        try:
+            self._note_track(d, await self.home.music_queue(d.id))
+        except HomeError:
+            pass   # looked at again next time
+
+    def music_history(self, query: str = "", when: str = "", limit: int = 10, now: dt.datetime | None = None) -> Result:
+        """What has played on the Soundbar, newest first, with the uris for play_music."""
+        route, when = ["Music history"], str(when or "").strip()
+        window = music_window(when, now or dt.datetime.now()) if when else (0.0, 9e18)
+        if window is None:
+            return fail(f"I can't read '{when}' as a time. Use one of: {', '.join(MUSIC_WINDOWS)}, or a date as YYYY-MM-DD.", route)
+        every = self.mem.played(*window)
+        mine = audience.allowed(every, **self.asked)
+        left = self._left(every, mine)
+        words = re.findall(r"\w+", _plain(str(query or "")))
+        found = [x for x in mine if all(w in _plain(f"{x['title']} {x['artist']} {x['album']}") for w in words)]
+        if not found:
+            return Result(f"No songs in the play history for that.{left}", route)
+        lines = []
+        for x in found[:max(1, min(50, limit))]:
+            label = x["title"] + (f" by {x['artist']}" if x["artist"] else "") + (f", from the album {x['album']}" if x["album"] else "")
+            if x["uri"]:
+                self._songs[x["uri"]] = label   # so play_music takes it without a search
+            lines.append(f"- {fmt_due(x['ts'])}: {label}" + (f" [{x['how']}]" if x["how"] else "") + (f" uri={x['uri']}" if x["uri"] else ""))
+        more = f"\n{len(found) - len(lines)} more not shown." if len(found) > len(lines) else ""
+        return Result("Played, newest first (the top one may still be on):\n" + "\n".join(lines) + more + left, route)
 
     async def watch_music(self) -> bool:
         """Each background tick: a Music Assistant speaker that went from playing to idle (stopped, not paused)
@@ -1112,6 +1205,7 @@ class Actions:
         q, err = await self._ask(self.home.music_queue(d.id), [HA, d.name])
         if err:
             return err
+        self._note_track(d, q)
         cur, nxt = (q or {}).get("current_item") or {}, (q or {}).get("next_item") or {}
         if not cur:
             return Result(f"Nothing is queued on {d.name}.", [HA, d.name], card={"kind": "queue", "now": "", "next": ""})
@@ -1233,7 +1327,7 @@ class Actions:
         bed = next((d for d in self.room.of("light") if "bedroom" in d.name.lower()), None)
         light = await self.lights(True, percent, target=bed.id if bed else None, rgb=rgb)
         d = self.music_speaker()
-        music = await self.play_music(SOPHIE_MUSIC, "track", target=d.name) if d else fail(NONE_OF["media"])
+        music = await self.play_music(SOPHIE_MUSIC, "track", target=d.name, how="Sophie's here") if d else fail(NONE_OF["media"])
         return Result(f"{light.reply} {music.reply}", list(dict.fromkeys(light.route + music.route)),
                       changed=light.changed or music.changed, ok=light.ok and music.ok)
 
@@ -1555,7 +1649,7 @@ class Actions:
                 await self.home.set_volume(d.id, ALARM_VOLUME[0])
             except HomeError:
                 pass
-            r = await (self.play_music(a.get("music") or self.alarm_music(), target=d.id) if d.search
+            r = await (self.play_music(a.get("music") or self.alarm_music(), target=d.id, how="alarm") if d.search
                        else self.music("play", target=d.id))
             done += [r.reply] if r.ok else []
         return Result(" ".join(done), ["Alarm"], changed=bool(done), ok=bool(done))

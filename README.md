@@ -160,6 +160,8 @@ The HomePod can't be a Spotify Connect speaker, so **Music Assistant** (the `mus
 
 Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play_music` tool: "play Arctic Monkeys", "play my Discover Weekly", "play something chilled and keep going" (radio). For a song, Claude first sees the versions on Spotify and picks the original (or asks), so it doesn't play a random cover. Play, pause and skip still run instantly.
 
+Sterling remembers the last 500 songs played on the Soundbar and how each started (`played` table in `data/sterling.db`, checked every 30 seconds while music plays), so "what was that song last night?" and "play that one again" work. Music asked for in a private chat is only listed in a private chat.
+
 ---
 
 ## Everyday
