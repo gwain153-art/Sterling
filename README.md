@@ -162,7 +162,9 @@ Sterling then shows one HomePod tile (Music Assistant's) and Claude gets a `play
 
 Sterling remembers the last 500 songs played on the Soundbar and how each started (`played` table in `data/sterling.db`, checked every 30 seconds while music plays), so "what was that song last night?" and "play that one again" work. Music asked for in a private chat is only listed in a private chat.
 
-**Adding to playlists** ("add this to my gym playlist") needs Music Assistant's own token, as Home Assistant can't do it: in Music Assistant, open your user profile and make a long-lived access token, put it in `.env` as `MA_TOKEN=` and run `./deploy/update.sh`. Without it, Sterling doesn't offer this. `MA_URL` is only needed if Music Assistant isn't at `http://localhost:8095`.
+**Adding to playlists** ("add this to my gym playlist") needs Music Assistant's own token, as Home Assistant can't do it: in Music Assistant, open your user profile and make a long-lived access token, put it in `.env` as `MA_TOKEN=` and run `./deploy/update.sh`. The same token lets Sterling make a playlist, delete one of yours (after you confirm in chat), unlike a song, save or remove albums, follow or unfollow artists, and look up what's new from them. Without it, Sterling doesn't offer any of these. `MA_URL` is only needed if Music Assistant isn't at `http://localhost:8095`.
+
+These need no token: similar songs after the one playing, a sleep timer that pauses the music (it survives a restart), moving music between speakers (once there are two), and your most played songs, counted from Sterling's own history. **Not possible through Music Assistant:** renaming a playlist, Spotify's own top tracks, and what you played in the Spotify app.
 
 ---
 

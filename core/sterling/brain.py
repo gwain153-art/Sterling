@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import costs
-from .actions import MUSIC_WINDOWS, Actions, Result, fmt_time
+from .actions import MUSIC_WINDOWS, SLEEP_MAX, Actions, Result, fmt_time
 from .audience import ALOUD, QUIET_TOPICS, in_room, quiet_topic
 from .fastlane import due_at
 from .gmail import TIDY, TIDY_MAX
@@ -131,7 +131,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TYPED = ("phone", "chat")  # typed and read, not spoken
 # Tools that only look something up: stopping needn't wait for them.
 LOOKS = {"recall", "journal", "calendar", "calendar_find", "weather_forecast", "upgrade_status", "upgrade_ideas", "list_reminders", "iphone_reminders", "list_alarms",
-         "email_search", "email_read", "system_status", "music_search", "music_library", "music_queue", "music_history", "browser_look", "browser_open", "browser_go"}
+         "email_search", "email_read", "system_status", "music_search", "music_library", "music_queue", "music_history", "new_releases", "browser_look", "browser_open", "browser_go"}
 _RECORD = re.compile(r"\s*\[(?:done|failed):[^\]]*\]\s*")
 CACHE = {"type": "ephemeral"}
 
@@ -195,7 +195,10 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
          "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
          "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library",
-         "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "add_to_playlist": "Adding to your playlist", "browser_open": "Opening a page", "browser_look": "Reading the page",
+         "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "add_to_playlist": "Adding to your playlist",
+         "create_playlist": "Making a playlist", "delete_playlist": "Checking that playlist", "save_music": "Changing your Spotify library",
+         "new_releases": "Looking for new releases", "start_radio": "Finding similar songs", "move_music": "Moving the music", "sleep_timer": "Setting the sleep timer",
+         "browser_open": "Opening a page", "browser_look": "Reading the page",
          "browser_fill": "Filling in the page", "browser_click": "Clicking on the page", "browser_go": "Moving between pages",
          "remember": "Saving to memory", "update_memory": "Updating memory", "forget": "Forgetting that", "system_status": "Checking my systems",
          "system_restart": "Restarting a service", "request_change": "Writing up an upgrade", "upgrade_status": "Checking upgrades",
@@ -434,7 +437,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "uri": {"type": "string", "description": "Songs only: the chosen version's uri, exactly as the first call or music_history listed it."},
                           "radio": {"type": "boolean", "description": "Keep playing similar music after it ends."},
                           "enqueue": {"type": "string", "enum": ["replace", "next", "add"],
-                                      "description": "replace (default): play it now. next: play it after the current song. add: put it at the end of the queue."},
+                                      "description": "replace (default): play it now. next: play it after the current song. add: put it at the end of the queue. Whole albums and playlists too, with their media_type."},
                           "device": _device_prop(able)}, "required": ["query"]}})
         tools.append({"name": "music_search", "description": "Search Spotify without playing anything: to answer questions "
                       "(what albums an artist has, who sings a song, newest release) or to find the exact name before play_music.",
@@ -452,10 +455,13 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(able)}}})
         tools.append({"name": "music_history", "description": "The songs that have played on his main speaker, newest first: when, title, artist, album, how each "
                       "started (asked for, radio follow-on, alarm, Sophie's here) and its uri. Always use it for 'what was that song', "
-                      "'what was on last night' and 'play that one again', never guess or go by the chat. To replay one, pass its uri to play_music.",
+                      "'what was on last night' and 'play that one again', never guess or go by the chat. To replay one, pass its uri to play_music. "
+                      "With top it ranks his most played instead. It only knows what played through you: Spotify's own top tracks, and what he "
+                      "played in the Spotify app, can't be had through Music Assistant, so say so if that's what he's after.",
                       "input_schema": {"type": "object", "properties": {
                           "query": {"type": "string", "description": "Words that must all be in the title, artist or album. Leave out for everything."},
                           "when": {"type": "string", "description": "One of: " + ", ".join(MUSIC_WINDOWS) + "; or a date, YYYY-MM-DD. Leave out for the latest."},
+                          "top": {"type": "boolean", "description": "True for his most played songs, with how many times."},
                           "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "How many (default 10)."}}}})
         tools.append({"name": "seek", "description": "Jump to a point in the current song.",
                       "input_schema": {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0, "description": "From the start of the song."},
@@ -469,12 +475,53 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
             tools.append({"name": "add_to_playlist", "description": "Add the song playing now, or one from music_search by its uri, to one of George's own "
                           "playlists ('add this to my gym playlist'). Pass the playlist name as he said it. If it doesn't clearly match one, nothing is "
                           "added and you get his closest playlists: ask him which, never pick a different one yourself. The playlist is checked "
-                          "afterwards: only tell him the song is in it if the result says so. It can't create, rename or delete playlists.",
+                          "afterwards: only tell him the song is in it if the result says so.",
                           "input_schema": {"type": "object", "properties": {
                               "playlist": {"type": "string", "description": "The playlist's name, in his words."},
                               "uri": {"type": "string", "description": "A song's uri, exactly as music_search listed it. Leave out for the song playing now."},
                               "device": _device_prop(adding)}, "required": ["playlist"]}})
+            tools.append({"name": "create_playlist", "description": "Make a new, empty playlist on George's Spotify, when he asks. "
+                          "Playlists can't be renamed through Music Assistant: if he wants that, say so plainly and that the Spotify app can; "
+                          "never make a new one and call it renamed.",
+                          "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Its name, as he said it."}},
+                                           "required": ["name"]}})
+            tools.append({"name": "delete_playlist", "description": "Delete one of George's own playlists from his Spotify, only when he clearly asks. "
+                          "The first call deletes nothing: ask him to confirm, by the exact name it gives, and call again with confirm only after "
+                          "he has said yes in his next message. Only from a typed chat.",
+                          "input_schema": {"type": "object", "properties": {
+                              "playlist": {"type": "string", "description": "The playlist's name, in his words."},
+                              "confirm": {"type": "boolean", "description": "True only once he has answered yes to being asked about this playlist."}},
+                              "required": ["playlist"]}})
+            tools.append({"name": "save_music", "description": "Change George's Spotify library, only when he asks: save or remove an album, follow or "
+                          "unfollow an artist, or unlike a song (remove a track; like_song likes the one playing). Leave out name and uri for "
+                          "the song playing now, its album or its artist. If the name isn't clearly one thing, nothing changes and you get the "
+                          "closest with their uris. The library is checked afterwards: say it's done only if the result does.",
+                          "input_schema": {"type": "object", "properties": {
+                              "action": {"type": "string", "enum": ["save", "remove"]},
+                              "type": {"type": "string", "enum": ["track", "album", "artist"]},
+                              "name": {"type": "string", "description": "The song's, album's or artist's own name, without 'by ...'."},
+                              "artist": {"type": "string", "description": "For a song or album: who it's by, if known."},
+                              "uri": {"type": "string", "description": "Exactly as an earlier result listed it."},
+                              "device": _device_prop(adding)}, "required": ["action", "type"]}})
+            tools.append({"name": "new_releases", "description": "What's new from the artists George follows: their recent albums and singles, with "
+                          "dates. It checks some of the artists at a time and says how many are left; it can take a while.",
+                          "input_schema": {"type": "object", "properties": {
+                              "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "How far back (default 30)."},
+                              "start": {"type": "integer", "minimum": 0, "description": "To carry on, the number the last result gave."}}}})
+        tools.append({"name": "start_radio", "description": "Radio from the song playing now ('more like this', 'start a radio from this'): it "
+                      "plays on, and similar songs replace whatever was queued after it. For radio from something else, use play_music with radio.",
+                      "input_schema": {"type": "object", "properties": {"device": _device_prop(able)}}})
+        if len(able) > 1:
+            tools.append({"name": "move_music", "description": "Move what's playing, with its queue, from one speaker to another.",
+                          "input_schema": {"type": "object", "properties": {
+                              "to": {"type": "string", "enum": [d.name for d in able]},
+                              "from": {"type": "string", "enum": [d.name for d in able], "description": "Leave out for the one that's playing."}},
+                              "required": ["to"]}})
     if media:
+        tools.append({"name": "sleep_timer", "description": "Pause the music after a set time ('stop the music in half an hour'). A new one replaces "
+                      "the old, and 0 cancels it. The room list shows one that's set. Tell him the time the result gives.",
+                      "input_schema": {"type": "object", "properties": {"minutes": {"type": "number", "minimum": 0, "maximum": SLEEP_MAX}},
+                                       "required": ["minutes"]}})
         tools.append({"name": "set_volume", "description": "Set a speaker's volume to an exact percentage. Speakers: " + ", ".join(d.name for d in media) + ".",
                       "input_schema": {"type": "object", "properties": {"percent": {"type": "integer", "minimum": 0, "maximum": 100},
                                        "device": _device_prop(media)}, "required": ["percent"]}})
@@ -866,11 +913,28 @@ class Brain:
         if name == "music_queue":
             return await self.a.music_queue(target=dev)
         if name == "music_history":
-            return self.a.music_history(args.get("query") or "", args.get("when") or "", int(args.get("limit") or 10))
+            return self.a.music_history(args.get("query") or "", args.get("when") or "", int(args.get("limit") or 10), top=args.get("top") is True)
         if name == "like_song":
             return await self.a.like_song(target=dev)
         if name == "add_to_playlist":
             return await self.a.add_to_playlist(args.get("playlist", ""), str(args.get("uri") or ""), target=dev)
+        if name == "create_playlist":
+            return await self.a.create_playlist(args.get("name", ""))
+        if name == "delete_playlist":
+            if not self._from_george:
+                return Result("Refused: playlists can only be deleted from George's own typed chat.", ok=False)
+            return await self.a.delete_playlist(args.get("playlist", ""), args.get("confirm") is True, (_CHAT.get(), *self._exchange()))
+        if name == "save_music":
+            return await self.a.save_music(args.get("action", ""), args.get("type", ""), args.get("name") or "", args.get("artist") or "",
+                                           str(args.get("uri") or ""), target=dev)
+        if name == "new_releases":
+            return await self.a.new_releases(args.get("days") or 30, args.get("start") or 0)
+        if name == "start_radio":
+            return await self.a.start_radio(target=dev)
+        if name == "move_music":
+            return await self.a.move_music(str(args.get("to") or ""), args.get("from") or None)
+        if name == "sleep_timer":
+            return self.a.sleep_timer(args.get("minutes"))
         if name == "set_volume":
             return await self.a.set_volume(args.get("percent"), target=dev)
         if name == "seek":

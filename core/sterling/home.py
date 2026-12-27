@@ -48,7 +48,7 @@ class Device:
     search: bool = False       # media: can play anything by name (a Music Assistant player: Spotify and more)
     ma_entry: str = ""         # media: Music Assistant's config entry (for search and library), if it's an MA player
     like_button: str = ""      # media: Music Assistant's "favorite current song" button for this player
-    playlists: bool = False    # media: a Music Assistant player, and songs can be added to playlists (MA_TOKEN is set)
+    playlists: bool = False    # media: a Music Assistant player, and his playlists and library can be changed (MA_TOKEN is set)
     can_shuffle: bool = False  # media: supports shuffle on/off
     can_repeat: bool = False   # media: supports repeat off/all/one
     shuffle: bool = False      # media: shuffle is on now
@@ -518,7 +518,8 @@ class HomeAssistant:
     async def play_music(self, entity: str, query: str, media_type: str | None = None, radio: bool = False,
                          enqueue: str = "replace") -> None:
         """Search and play through Music Assistant: "Arctic Monkeys", "Bohemian Rhapsody by Queen", a playlist...
-        enqueue: replace (play now, drop the queue), next (after this track) or add (end of the queue)."""
+        enqueue: replace (play now, drop the queue), next (after this track), add (end of the queue) or replace_next (after
+        this track, instead of what was queued)."""
         data = {"entity_id": entity, "media_id": query, "enqueue": enqueue}
         if media_type:
             data["media_type"] = media_type
@@ -595,6 +596,32 @@ class HomeAssistant:
     async def add_to_playlist(self, playlist_id: str, uri: str) -> None:
         await self._music_api("music/playlists/add_playlist_tracks", db_playlist_id=playlist_id, uris=[uri])
 
+    async def create_playlist(self, name: str) -> None:
+        """A new, empty playlist on his Spotify (not one of Music Assistant's own)."""
+        await self._music_api("music/playlists/create_playlist", name=name, provider_instance_or_domain="spotify")
+
+    async def library_add(self, uri: str) -> None:
+        """Save a song or album, or follow an artist, on Spotify."""
+        await self._music_api("music/library/add_item", item=uri)
+
+    async def library_remove(self, media_type: str, item_id: str) -> None:
+        """The opposite, by its library id. For one of his own playlists this deletes it, which is how Spotify does it too.
+        Never recursive: that would take an artist's songs and albums out of the library with them."""
+        await self._music_api("music/library/remove_item", media_type=media_type, library_item_id=item_id, recursive=False)
+
+    async def artist_albums(self, artist_id: str) -> list[dict]:
+        """An artist's albums and singles on Spotify, by the artist's library id."""
+        r = await self._music_api("music/artists/artist_albums", item_id=artist_id, provider_instance_id_or_domain="library")
+        if not isinstance(r, list):
+            raise HomeError("music/artists/artist_albums: no list")
+        return [x for x in r if isinstance(x, dict)]
+
+    async def transfer_music(self, source: str, dest: str) -> None:
+        """Move what's playing, and its queue, from one Music Assistant speaker to another."""
+        await self._call("music_assistant", "transfer_queue", {"entity_id": dest, "source_player": source, "auto_play": True}, timeout=MUSIC_TIMEOUT)
+        if d := self.room.find(source, "media"):
+            d.playing = False
+
     async def press(self, button: str) -> None:
         await self._call("button", "press", {"entity_id": button})
 
@@ -643,6 +670,9 @@ class FakeHome:
         self.spotify_up = True           # False: Music Assistant's Spotify is still reconnecting (tests)
         self.pictures: dict[str, tuple[bytes, str]] = {}   # art name -> picture (tests)
         self.playlist_songs: dict[str, list[dict]] = {}    # playlist id -> the songs in it
+        self.playlist_names = ["Chill Evenings", "Gym", "Road Trip", "Favourite Songs 🎧"]   # their ids count from 1
+        self.saved: set[str] = set()                       # uris of the songs, albums and artists in his library
+        self.releases: dict[str, list[dict]] = {}          # artist id -> albums
 
     async def refresh(self) -> Room:
         return self.room
@@ -744,8 +774,7 @@ class FakeHome:
 
     async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
         self.calls.append(("music_library", entry, media_type, search, favorite))
-        names = ("Chill Evenings", "Gym", "Road Trip", "Favourite Songs 🎧")
-        return {"items": [{"name": n, "uri": f"library://playlist/{i}"} for i, n in enumerate(names, 1) if search.lower() in n.lower()]}
+        return {"items": [{"name": n, "uri": f"library://playlist/{i}"} for i, n in enumerate(self.playlist_names, 1) if n and search.lower() in n.lower()]}
 
     async def music_queue(self, entity: str) -> dict:
         d = self._dev(entity, "media")
@@ -755,7 +784,31 @@ class FakeHome:
                 "next_item": {"name": "Demo Band - Next One", "media_item": {"name": "Next One", "artists": art}}}
 
     async def song(self, uri: str) -> dict:
-        return {"uri": uri}
+        if "://playlist/" in uri:
+            return {"uri": uri, "is_editable": True}
+        return {"uri": uri, "provider": "library", "item_id": uri} if uri in self.saved else {"uri": uri}
+
+    async def create_playlist(self, name: str) -> None:
+        self.calls.append(("create_playlist", name))
+        self.playlist_names.append(name)
+
+    async def library_add(self, uri: str) -> None:
+        self.calls.append(("library_add", uri))
+        self.saved.add(uri)
+
+    async def library_remove(self, media_type: str, item_id: str) -> None:
+        self.calls.append(("library_remove", media_type, item_id))
+        if media_type == "playlist":
+            self.playlist_names[int(item_id) - 1] = ""   # the others keep their ids
+        self.saved.discard(item_id)
+
+    async def artist_albums(self, artist_id: str) -> list[dict]:
+        return list(self.releases.get(artist_id, []))
+
+    async def transfer_music(self, source: str, dest: str) -> None:
+        a, b = self._dev(source, "media"), self._dev(dest, "media")
+        self.calls.append(("transfer_music", source, dest))
+        a.playing, b.playing, b.track = False, True, a.track
 
     async def playlist_tracks(self, playlist_id: str) -> list[dict]:
         return list(self.playlist_songs.get(playlist_id, []))

@@ -51,6 +51,10 @@ NOT_READY = "Spotify is still reconnecting"
 CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
 PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
 PLAYLIST_CHECK = (3, 2) # after adding a song, look for it in the playlist this many times, this many seconds apart
+LIBRARY = {"track": "liked songs", "album": "saved albums", "artist": "followed artists"}   # what each kind is saved as
+DELETE_WAIT = 600       # his yes to deleting a playlist counts for this many seconds after he was asked
+NEW_ARTISTS = 20        # how many artists are checked for new releases at a time, as Spotify limits requests
+SLEEP_MAX, SLEEP_LATE = 720, 600   # the longest sleep timer (minutes), and how long after its time it still pauses the music (seconds)
 TITLE_CLOSE = 0.85     # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
 DETAILS_CLOSE = 0.7     # and how much of their wording two upgrades' details share when one is probably a repeat
 TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
@@ -396,7 +400,30 @@ def same_song(a: dict, b: dict) -> bool:
     return bool(ids(a) & ids(b) or on(a) & on(b))
 
 
-def music_window(when: str, now: dt.datetime) -> tuple[float, float] | None:
+def in_library(x: dict) -> bool:
+    """Whether one of Music Assistant's items is saved in George's library. Music Assistant also keeps things that only came
+    along with something else (the artist of a saved album), and marks those in_library false."""
+    flags = [m.get("in_library") for m in x.get("provider_mappings") or []]
+    return (x.get("provider") == "library" or str(x.get("uri") or "").startswith("library://")) and (True in flags or False not in flags)
+
+
+def service_uri(x: dict) -> str:
+    """An item's uri on Spotify, even if it came with its library one. "" if it isn't there."""
+    uri = str(x.get("uri") or "")
+    if not uri.startswith("library://"):
+        return uri
+    m = next((m for m in x.get("provider_mappings") or [] if m.get("provider_domain") == "spotify" and m.get("item_id")), None)
+    return f"{m.get('provider_instance') or 'spotify'}://{uri.split('://')[1].split('/')[0]}/{m['item_id']}" if m else ""
+
+
+def released(x: dict) -> tuple[str, int]:
+    """When an album came out: (YYYY-MM-DD or "" if only the year is known, year or 0)."""
+    day = str((x.get("metadata") or {}).get("release_date") or x.get("release_date") or "")[:10]
+    day = day if re.fullmatch(r"\d{4}-\d\d-\d\d", day) else ""
+    return day, int(day[:4] if day else x.get("year") or 0)
+
+
+def music_window(when: str,now: dt.datetime) -> tuple[float, float] | None:
     """The start and end of "last night", "this morning", a date (YYYY-MM-DD)... None if it can't be read."""
     when = " ".join(when.lower().split())
     day, (off, start, end) = now.date(), MUSIC_WINDOWS.get(when, (0, 0, 24))
@@ -489,7 +516,9 @@ class Actions:
         self._music_key: tuple | None = None          # what it's playing, so asking again doesn't start it again
         self._follow: asyncio.Task | None = None      # queueing similar songs after a single one
         self._songs: dict[str, str] = {}   # uri -> label of the songs choose_music has offered Claude, in memory only
-        self._played_from: dict = {}       # how the Soundbar's music started, for the play history (see _note_track)
+        self._found_items: dict[str, str] = {}   # the same for what save_music has offered
+        self._deleting: dict[str, tuple] = {}    # playlist id -> (where the chat was, time) when he was asked to confirm
+        self._played_from: dict = {}     # how the Soundbar's music started, for the play history (see _note_track)
         self._polled = 0.0                 # when note_playing last looked
         self.on_music_late = None          # async (text, asker): music failed after the reply had gone, set by the hub
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
@@ -1083,8 +1112,8 @@ class Actions:
         except HomeError:
             pass   # looked at again next time
 
-    def music_history(self, query: str = "", when: str = "", limit: int = 10, now: dt.datetime | None = None) -> Result:
-        """What has played on the Soundbar, newest first, with the uris for play_music."""
+    def music_history(self, query: str = "", when: str = "", limit: int = 10, now: dt.datetime | None = None, top: bool = False) -> Result:
+        """What has played on the Soundbar, newest first (top: most played first), with the uris for play_music."""
         route, when = ["Music history"], str(when or "").strip()
         window = music_window(when, now or dt.datetime.now()) if when else (0.0, 9e18)
         if window is None:
@@ -1096,6 +1125,19 @@ class Actions:
         found = [x for x in mine if all(w in _plain(f"{x['title']} {x['artist']} {x['album']}") for w in words)]
         if not found:
             return Result(f"No songs in the play history for that.{left}", route)
+        if top:
+            plays: dict[tuple, list[dict]] = {}
+            for x in found:
+                plays.setdefault((x["title"], x["artist"]), []).append(x)
+            ranked = sorted(plays.items(), key=lambda p: -len(p[1]))[:max(1, min(50, limit))]
+            lines = []
+            for (title, artist), rows in ranked:
+                label, uri = title + (f" by {artist}" if artist else ""), next((x["uri"] for x in rows if x["uri"]), "")
+                if uri:
+                    self._songs[uri] = label
+                lines.append(f"- {len(rows)}x {label}" + (f" uri={uri}" if uri else ""))
+            return Result("Most played on his main speaker, from the songs in the play history (not Spotify's own top tracks):\n"
+                          + "\n".join(lines) + left, route)
         lines = []
         for x in found[:max(1, min(50, limit))]:
             label = x["title"] + (f" by {x['artist']}" if x["artist"] else "") + (f", from the album {x['album']}" if x["album"] else "")
@@ -1291,18 +1333,9 @@ class Actions:
             uri, label = now.get("uri") or "", song_label(now)
             if "://track/" not in uri:
                 return fail(f"Nothing was added: what's on {d.name} isn't a song that can go in a playlist.", route)
-        res, err = await self._ask(self.home.music_library(d.ma_entry, "playlist", limit=500), route)
+        name, pid, err = await self._which_playlist(d, playlist, route, "added")
         if err:
             return err
-        found = self._playlists_named(res, playlist)
-        if len(found) != 1:
-            every = [x["name"] for x in (res or {}).get("items") or [] if x.get("name")]
-            close = sorted(every, key=lambda n: -name_score(playlist, n))[:5]
-            return fail(f"Nothing was added: '{playlist}' doesn't clearly match one of George's playlists. "
-                        + (f"Closest (exact names): {'; '.join(close)}. Ask him which he means." if close else "He has none."), route)
-        name, (where, _, pid) = found[0]["name"], found[0]["uri"].partition("://playlist/")
-        if where != "library" or not pid:
-            return fail(f"Nothing was added: {name} isn't in his Music Assistant library.", route)
         song, err = await self._ask(self.home.song(uri), route)
         if err:
             return err
@@ -1333,6 +1366,306 @@ class Actions:
         why = "Music Assistant couldn't add it (it may be a playlist he follows, not his own)" if refused else \
             "Music Assistant accepted it, but it isn't showing there"
         return fail(f"{label} isn't in {name}: {why}.", route)
+
+    async def _which_playlist(self, d, playlist: str, route: list, done: str) -> tuple[str, str, Result | None]:
+        """(name, library id, None) of the one playlist of his that `playlist` clearly names, or what to say if there isn't
+        just one. done: what then hasn't happened ("added")."""
+        res, err = await self._ask(self.home.music_library(d.ma_entry, "playlist", limit=500), route)
+        if err:
+            return "", "", err
+        found = self._playlists_named(res, playlist)
+        if len(found) != 1:
+            every = [x["name"] for x in (res or {}).get("items") or [] if x.get("name")]
+            close = sorted(every, key=lambda n: -name_score(playlist, n))[:5]
+            return "", "", fail(f"Nothing was {done}: '{playlist}' doesn't clearly match one of George's playlists. "
+                                + (f"Closest (exact names): {'; '.join(close)}. Ask him which he means." if close else "He has none."), route)
+        name, (where, _, pid) = found[0]["name"], found[0]["uri"].partition("://playlist/")
+        if where != "library" or not pid:
+            return "", "", fail(f"Nothing was {done}: {name} isn't in his Music Assistant library.", route)
+        return name, pid, None
+
+    async def _went_through(self, look) -> bool | None:
+        """Whether a change to his library is really there: `look` is tried PLAYLIST_CHECK times. None: it couldn't look."""
+        (tries, every), seen = PLAYLIST_CHECK, None
+        for i in range(tries):
+            if i:
+                await self._sleep(every)
+            try:
+                seen = await look()
+            except HomeError:
+                continue
+            if seen:
+                return True
+        return seen
+
+    async def _change_library(self, change, look, done: str, what: str, route: list) -> Result:
+        """Make one change to his library, then look whether it's there. what: the change in words, for when it isn't."""
+        refused = False
+        try:
+            await change
+        except HomeError as e:   # it may have gone through all the same (a slow answer), so look anyway
+            log.warning("couldn't change the music library: %s", e)
+            refused = True
+        seen = await self._went_through(look)
+        if seen:
+            return Result(f"{done} Checked in Music Assistant.", route, changed=True)
+        if seen is None:
+            return fail(f"Not confirmed: I couldn't look afterwards, so I don't know whether I {what}.", route)
+        return fail(f"I haven't {what}: Music Assistant {'refused' if refused else 'accepted it, but it is not showing there'}. "
+                    "He can do it in the Spotify app.", route)
+
+    async def create_playlist(self, name: str) -> Result:
+        """A new, empty playlist on George's Spotify."""
+        name = " ".join(str(name or "").split())[:100]
+        if not name:
+            return fail("What should the new playlist be called?")
+        d, err = self._music_player(None, need="playlists")
+        if err:
+            return err
+        route = [HA, "Spotify"]
+
+        async def there() -> bool:
+            res = await self.home.music_library(d.ma_entry, "playlist", limit=500)
+            return any((x.get("name") or "").strip().lower() == name.lower() for x in (res or {}).get("items") or [])
+        have, err = await self._ask(there(), route)
+        if err:
+            return err
+        if have:
+            return fail(f"Nothing was created: he already has a playlist called {name}.", route)
+        return await self._change_library(self.home.create_playlist(name), there, f"Created the playlist {name}. It's empty.",
+                                          f"created {name}", route)
+
+    async def delete_playlist(self, playlist: str, confirm: bool = False, said: tuple = ()) -> Result:
+        """Delete one of George's own playlists. The first call only asks. said: where the chat has got to (which chat, and
+        the last things said in it): deleting takes a confirm from later in the same chat than the asking."""
+        playlist = " ".join(str(playlist or "").split())[:200]
+        if not playlist:
+            return fail("Delete which playlist?")
+        d, err = self._music_player(None, need="playlists")
+        if err:
+            return err
+        route = [HA, "Spotify"]
+        name, pid, err = await self._which_playlist(d, playlist, route, "deleted")
+        if err:
+            return err
+        uri = f"library://playlist/{pid}"
+        full, err = await self._ask(self.home.song(uri), route)
+        if err:
+            return err
+        if full.get("is_editable") is not True:
+            return fail(f"Nothing was deleted: {name} isn't one of his own playlists (he follows it, or Spotify makes it).", route)
+        asked, at = self._deleting.get(pid, ((), 0.0))
+        if not confirm or not asked or asked[0] != said[0] or asked == said or time.time() - at > DELETE_WAIT:
+            self._deleting[pid] = (said, time.time())
+            return fail(f"Not deleted yet: ask George to confirm he wants the playlist \"{name}\" deleted from his Spotify. Once he "
+                        "has clearly said yes, call this again with confirm.", route)
+        del self._deleting[pid]
+
+        async def gone() -> bool:
+            res = await self.home.music_library(d.ma_entry, "playlist", limit=500)
+            return not any(x.get("uri") == uri for x in (res or {}).get("items") or [])
+        return await self._change_library(self.home.library_remove("playlist", pid), gone, f"Deleted the playlist {name}.", f"deleted {name}", route)
+
+    async def _on_now(self, d, route: list) -> tuple[dict, Result | None]:
+        """The song on a speaker now, as Music Assistant has it, or what to say if there isn't one."""
+        if not d.playing:
+            return {}, fail(f"Nothing is playing on {d.name}.", route)
+        q, err = await self._ask(self.home.music_queue(d.id), route)
+        if err:
+            return {}, err
+        now = ((q or {}).get("current_item") or {}).get("media_item") or {}
+        return (now, None) if "://track/" in (now.get("uri") or "") else ({}, fail(f"What's on {d.name} isn't a song from Spotify.", route))
+
+    async def save_music(self, action: str, kind: str, name: str = "", artist: str = "", uri: str = "", target: str | None = None) -> Result:
+        """Put a song, album or artist in George's Spotify library, or take it out (unlike, remove, unfollow). With no name or
+        uri it's the song playing now, its album or its artist."""
+        if action not in ("save", "remove") or kind not in LIBRARY:
+            return fail("Nothing was changed: save or remove, and a track, album or artist?")
+        save, place = action == "save", LIBRARY[kind]
+        d, err = self._music_player(target, need="playlists")
+        if err:
+            return err
+        route = [HA, "Spotify"]
+        name, artist = (" ".join(str(x or "").split())[:200] for x in (name, artist))
+        if uri:
+            label = self._found_items.get(uri) or self._songs.get(uri)
+            if not label or f"://{kind}/" not in uri:
+                return fail(f"Nothing was changed: that uri isn't one of the {kind}s you were shown.", route)
+        elif name:
+            x, err = await self._find_item(d, kind, name, artist, save, route)
+            if err:
+                return err
+            uri, label = x["uri"], _item(x)
+        else:
+            now, err = await self._on_now(d, route)
+            if err:
+                return err
+            x = now if kind == "track" else (now.get("album") or {}) if kind == "album" else next(iter(now.get("artists") or []), {})
+            if not x.get("uri"):
+                return fail(f"Nothing was changed: Music Assistant doesn't say which {kind} this song is from. Give its name.", route)
+            uri, label = x["uri"], _item({"artists": now.get("artists"), **x} if kind == "album" else x)
+        full, err = await self._ask(self.home.song(uri), route)
+        if err:
+            return err
+        if not save and not in_library(full):
+            return Result(f"Music Assistant doesn't have {label} in your {place}, so there was nothing to remove.", route)
+        after = service_uri(full) or uri   # its library uri goes when it's taken out
+
+        async def look() -> bool:
+            return in_library(await self.home.song(after)) is save
+        change = self.home.library_add(after) if save else self.home.library_remove(kind, str(full.get("item_id") or uri.rsplit("/", 1)[-1]))
+        done = f"{'added' if save else 'removed'} {label} {'to' if save else 'from'} your {place}"
+        return await self._change_library(change, look, done[0].upper() + done[1:] + ".", done, route)
+
+    async def _find_item(self, d, kind: str, name: str, artist: str, save: bool, route: list) -> tuple[dict, Result | None]:
+        """The one song, album or artist with exactly this name, on Spotify (to save it) or in his library (to remove it).
+        If there isn't just one, the closest go back to Claude with their uris."""
+        same = lambda t: _norm_name(_plain(t)) or t.strip().lower()
+        res, err = await self._ask(self.home.music_search(d.ma_entry, f"{name} {artist}".strip(), kind, limit=SONG_CHOICES) if save else
+                                   self.home.music_library(d.ma_entry, kind, limit=500), route)
+        if err:
+            return {}, err
+        items = [x for x in (res or {}).get(f"{kind}s" if save else "items") or [] if isinstance(x, dict) and x.get("uri") and x.get("name")]
+        hits = [x for x in items if same(x["name"]) == same(name) and (not artist or kind == "artist" or same(artist) in same(_artists(x)))]
+        if len(hits) == 1:
+            return hits[0], None
+        close = (hits or sorted(items, key=lambda x: -name_score(same(name), same(x["name"]))))[:SONG_CHOICES]
+        if len(self._found_items) > 200:
+            self._found_items.clear()
+        self._found_items.update({x["uri"]: _item(x) for x in close})
+        where = "on Spotify" if save else f"in his {LIBRARY[kind]}"
+        return {}, fail(f"Nothing was changed: {'more than one' if hits else f'no {kind} {where}'} {'matches' if hits else 'is called'} '{name}'. "
+                        + ("Closest: " + "; ".join(f"{_item(x)} uri={x['uri']}" for x in close)
+                           + ". Call again with the uri of the one he means, or ask him which." if close else ""), route)
+
+    async def new_releases(self, days: int = 30, start: int = 0, now: dt.datetime | None = None) -> Result:
+        """Recent albums and singles from the artists in his library, NEW_ARTISTS at a time: each is a request to Spotify."""
+        d, err = self._music_player(None, need="playlists")
+        if err:
+            return err
+        route, now = [HA, "Spotify"], now or dt.datetime.now()
+        days, start = max(1, min(365, int(days))), max(0, int(start))
+        since = (now - dt.timedelta(days=days)).date()
+        res, err = await self._ask(self.home.music_library(d.ma_entry, "artist", limit=500), route)
+        if err:
+            return err
+        artists = [x for x in (res or {}).get("items") or [] if str(x.get("uri") or "").startswith("library://artist/")]
+        if not artists[start:]:
+            return Result("There are no more artists to check." if artists else "He follows no artists.", route)
+        dated, undated, checked = {}, {}, 0
+        for x in artists[start:start + NEW_ARTISTS]:
+            try:
+                albums = await self.home.artist_albums(x["uri"].rsplit("/", 1)[-1])
+            except HomeError as e:   # Spotify limiting requests: more of them only makes it worse
+                log.warning("new releases stopped: %s", e)
+                break
+            checked += 1
+            for a in albums:
+                day, year = released(a)
+                if day and day >= since.isoformat():
+                    dated[_item(a)] = day
+                elif not day and year >= since.year:
+                    undated[_item(a)] = year
+        if not checked:
+            return fail("I couldn't get the new releases from Spotify just now.", route)
+        lines = [f"- {day}: {label}" for label, day in sorted(dated.items(), key=lambda p: p[1], reverse=True)[:40]]
+        if undated:
+            lines.append("Only the year is known, so these may not be new: " + "; ".join(f"{k} ({y})" for k, y in list(undated.items())[:20]))
+        end = start + checked
+        tail = f"\nChecked artists {start + 1} to {end} of {len(artists)}." + (f" Call again with start {end} for the rest." if end < len(artists) else "")
+        return Result(f"Released since {since:%d %B %Y} by artists he follows:\n" + ("\n".join(lines) or "Nothing found.") + tail, route,
+                      actions=[{"r": f"Checked {checked} artists for new releases.", "ok": True}])
+
+    async def start_radio(self, target: str | None = None) -> Result:
+        """Similar songs after the one playing now, instead of whatever was queued. The song itself plays on."""
+        d, err = self._music_player(target)
+        if err:
+            return err
+        route = [HA, d.name]
+        now, err = await self._on_now(d, route)
+        if err:
+            return err
+        label = song_label(now)
+
+        async def go() -> Result:
+            if not await self._spotify_ready(d, "track"):
+                return self._not_ready(d, f"songs similar to {label}")
+            r = await self._do([self._play(d, now["uri"], "track", True, "replace_next")], route,
+                               f"Songs similar to {label} will follow it on {d.name}.", music=True)
+            if not r.ok:
+                return r
+            if self._keeps_history(d):
+                src = self._played_from
+                src.update({"how": RADIO, "private": self.private} if src.get("noted", True) else {"follow": True})
+            try:
+                if not (await self.home.music_queue(d.id) or {}).get("next_item"):
+                    return fail(f"Music Assistant accepted it, but nothing is queued after {label} on {d.name}.", route)
+            except HomeError:
+                pass
+            return r
+        return await self._within_grace(asyncio.create_task(go()), f"Finding songs similar to {label}. I'll say if it fails.", route)
+
+    async def move_music(self, to: str, source: str | None = None) -> Result:
+        """Move what's playing, with its queue, to another speaker."""
+        able = [d for d in self.room.of("media") if d.search]
+        if len(able) < 2:
+            return fail(f"There's no other speaker to move the music to{f': only {names(able)} is connected' if able else ''}.", [HA])
+        dest = self.room.find(to, "media")
+        if dest is None or dest not in able:
+            return fail(f"I can't move music to {to or 'that'}. These can: {names(able)}.", [HA])
+        src = self.room.find(source, "media") if source else next((d for d in able if d.playing and d.id != dest.id), None)
+        if src is None or src not in able or not src.playing or src.id == dest.id:
+            return fail(f"Nothing is playing on {source or 'another speaker'} to move to {dest.name}.", [HA, dest.name])
+        route = [HA, src.name, dest.name]
+
+        async def go() -> Result:
+            r = await self._do([self.home.transfer_music(src.id, dest.id)], route, f"Moved the music from {src.name} to {dest.name}.", music=True)
+            if r.ok:
+                # The old speaker stopping is wanted: without this watch_music would start it again.
+                self.last_music[src.id], self.last_music[dest.id] = ("pause", time.time()), ("play", time.time())
+                if not await self._confirm_playing(dest):
+                    r = self._unconfirmed(dest, "", f"move the music to {dest.name}")
+            return r
+        return await self._within_grace(asyncio.create_task(go()), f"Moving the music to {dest.name}. I'll say if it fails.", route)
+
+    # ---------- the sleep timer: kept in memory, so it lasts through a restart ----------
+    def sleep_at(self) -> float:
+        return float(self.mem.get("sleep_timer", "") or 0)
+
+    def sleep_timer(self, minutes: float) -> Result:
+        """Pause the music after this many minutes; 0 cancels it. A new one replaces the old."""
+        try:
+            minutes = float(minutes)
+        except (TypeError, ValueError):
+            return fail("After how many minutes?")
+        if minutes <= 0:
+            had = self.sleep_at()
+            self.mem.set("sleep_timer", "")
+            return Result("Sleep timer off." if had else "There was no sleep timer set.", ["Sleep timer"], changed=bool(had))
+        if minutes > SLEEP_MAX:
+            return fail(f"The sleep timer goes up to {SLEEP_MAX // 60} hours.")
+        if not self.music_loading() and not any(d.playing for d in self.room.of("media")):
+            return fail("Nothing is playing, so I haven't set a sleep timer.")
+        at = time.time() + minutes * 60
+        self.mem.set("sleep_timer", str(at))
+        return Result(f"The music will pause at {fmt_time(at)}.", ["Sleep timer"], changed=True)
+
+    async def check_sleep_timer(self, now: float | None = None) -> bool:
+        """Each background tick: pause the music once the timer is up. If that fails it's tried again for SLEEP_LATE seconds."""
+        now, at = time.time() if now is None else now, self.sleep_at()
+        if not at or now < at:
+            return False
+        if now - at < SLEEP_LATE and not self.alarm_ringing():
+            if not self.room.online:
+                return False
+            if self.music_loading() or any(d.playing for d in self.room.of("media")):
+                self.asker = ("", False, False)   # nobody asked just now, as for an alarm
+                r = await self.music("pause")
+                if not r.ok:
+                    log.warning("sleep timer: %s", r.reply)
+                    return False
+        self.mem.set("sleep_timer", "")
+        return True
 
     async def set_volume(self, percent: int, target: str | None = None) -> Result:
         try:
@@ -2706,6 +3039,8 @@ class Actions:
                 pass
             parts.append(self.away_status())
             parts.append(self.phone_status())
+        if at := self.sleep_at():
+            parts.append(f"Sleep timer: the music pauses at {fmt_time(at)}.")
         if self.alarm_ringing():
             parts.append("An alarm is going off right now (stop_alarm stops or snoozes it).")
         if alarms := self.alarms():

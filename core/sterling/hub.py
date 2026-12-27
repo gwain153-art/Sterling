@@ -1022,6 +1022,9 @@ class Hub:
         if await self.check_alarms():
             changed = True
 
+        if await self.actions.check_sleep_timer():
+            changed = True
+
         if self.check_screen():
             changed = True
 
