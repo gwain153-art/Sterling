@@ -13,6 +13,7 @@ It doesn't touch that button or the look of the screens.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -31,6 +32,7 @@ RETRY_GAP = 3600        # after George has dealt with every idea, wait before su
 FAILURE_GAP = 6 * 3600  # something went wrong since the last ideas: look again this soon, not after a day
 FAILURES_FOR = 14 * 24 * 3600   # what went wrong in this long counts
 MAX_TOKENS = 16000      # its thinking counts towards this too
+TIME_LIMIT = 5 * 60     # a run that takes longer than this is stopped, and has failed
 MIN_GOOD = 2            # fewer good ideas than this, with junk among them, and the batch is thrown away
 
 SYSTEM = f"""You suggest upgrades to Sterling, George's home assistant. If George approves one, Claude Code builds it
@@ -110,12 +112,37 @@ COULD_NOT = ("i don't know how", "i can't", "i couldn't", "there's no ", "i can'
 class Ideas:
     def __init__(self, memory, brain, actions, upgrades, settings):
         self.mem, self.brain, self.a, self.up, self.s = memory, brain, actions, upgrades, settings
-        self.busy = False
         self.nothing_new = 0.0   # when it last had nothing new to suggest, so it doesn't keep trying
+        if self.busy:   # left over from before a restart: nothing is working on it now
+            self._record("failed", "Sterling restarted part-way through.")
 
     @property
     def available(self) -> bool:
         return self.brain.available and self.up is not None
+
+    # ---------- the job: the one record of whether ideas are being thought up, which the screens and Claude all read ----------
+    def job(self) -> dict:
+        """state: idle, running, finished or failed (error says why). Kept in the database, so it outlives a restart."""
+        return json.loads(self.mem.get("ideas_job", "") or "null") or {"state": "idle", "started": None, "ended": None, "error": ""}
+
+    def _record(self, state: str, error: str = "") -> None:
+        now = time.time()
+        running = state == "running"
+        self.mem.set("ideas_job", json.dumps({"state": state, "started": now if running else self.job()["started"],
+                                              "ended": None if running else now, "error": error}))
+
+    @property
+    def busy(self) -> bool:
+        return self.job()["state"] == "running"
+
+    def status(self) -> str:
+        """The job in a line for Claude: in the room state and the self-check."""
+        j, now = self.job(), time.time()
+        if j["state"] == "running":
+            return f"Upgrade ideas: thinking some up now, started {ago(now - j['started'])} (stopped if it takes over {TIME_LIMIT // 60:g} minutes)."
+        if j["state"] == "failed":
+            return f"Upgrade ideas: not running. The last run failed {ago(now - j['ended'])}: {j['error']}"
+        return "Upgrade ideas: not running." + (f" The last run finished {ago(now - j['ended'])}." if j["state"] == "finished" else "")
 
     def list(self) -> list[dict]:
         return self.mem.ideas() if self.available else []
@@ -213,43 +240,64 @@ class Ideas:
 
     async def generate(self, about: str = "") -> Result:
         """about: what George wants ideas for, if he said."""
+        refused = self.begin()
+        return refused if refused is not None else await self.run(about)
+
+    def begin(self) -> Result | None:
+        """Marks a run as started, so it shows straight away; run() must follow. Or says why there can't be one now."""
         if not self.available:
             return fail("Upgrade ideas need Claude, and that isn't set up.")
         if self.busy:
             return Result("I'm already thinking up ideas.")
         if self.mem.tokens_this_month() >= self.s.monthly_token_cap:
             return fail("I've hit this month's API limit, so no new ideas until the 1st.")
-        self.busy = True
+        self._record("running")
+        return None
+
+    async def run(self, about: str = "") -> Result:
+        """The run begin() started. However it ends, the job says so."""
+        error = "It was stopped part-way."   # unless it gets to the end: George pressed Stop, or Sterling is shutting down
         try:
-            facts = self.facts() + (f"\n\nGeorge has just asked for ideas about this, so keep to it: {about}" if about else "")
-            for attempt in (1, 2):  # one retry if Claude's answer doesn't pass the checks
-                resp = await self._think(SYSTEM, facts, SCHEMA)
-                text = "".join(b.text for b in resp.content if b.type == "text")
-                if resp.stop_reason != "end_turn" or not text:
-                    log.warning("ideas attempt %d stopped early: %s", attempt, resp.stop_reason)
-                    continue
-                try:
-                    raw = json.loads(text).get("ideas", [])
-                except (ValueError, AttributeError):
-                    log.warning("ideas attempt %d: not JSON: %.300s", attempt, text)
-                    continue
-                ideas, known = clean(raw), self.known()
-                if len(ideas) >= MIN_GOOD or (ideas and len(ideas) == len(raw)) or (raw == [] and known):
-                    ideas = await self.new_only(ideas, known)
-                    if not ideas:
-                        self.nothing_new = time.time()
-                        return fail("I've nothing new to suggest: all I came up with is already there or turned down.")
-                    self.mem.replace_ideas(ideas)
-                    return Result(f"{len(ideas)} new upgrade idea{'' if len(ideas) == 1 else 's'} in your inbox.", changed=True)
-                log.warning("ideas attempt %d: only %d of %d passed the checks: %.500s", attempt, len(ideas), len(raw) if isinstance(raw, list) else 0, text)
-            self.mem.set("ideas_failed", time.time())
-            return fail("I couldn't come up with good ideas just now. Try again in a bit.")
+            r = await asyncio.wait_for(self._run(about), TIME_LIMIT)
+            if r is not None:
+                error = ""
+                return r
+            error, reply = "None of what it came up with was good enough.", "I couldn't come up with good ideas just now. Try again in a bit."
+        except asyncio.TimeoutError:
+            error, reply = f"It took longer than {TIME_LIMIT // 60:g} minutes.", "I couldn't finish thinking up ideas: it took too long, so I stopped. Try again in a bit."
+            log.warning("idea generation took longer than %s s", TIME_LIMIT)
         except Exception as e:  # network, auth
-            self.mem.set("ideas_failed", time.time())
+            error, reply = f"The request to Claude failed ({type(e).__name__}).", "I couldn't reach Claude for ideas just now."
             log.warning("idea generation failed: %s", e)
-            return fail("I couldn't reach Claude for ideas just now.")
         finally:
-            self.busy = False
+            self._record("failed" if error else "finished", error)
+        self.mem.set("ideas_failed", time.time())
+        return fail(reply)
+
+    async def _run(self, about: str) -> Result | None:
+        """None: nothing good enough came of it."""
+        facts = self.facts() + (f"\n\nGeorge has just asked for ideas about this, so keep to it: {about}" if about else "")
+        for attempt in (1, 2):  # one retry if Claude's answer doesn't pass the checks
+            resp = await self._think(SYSTEM, facts, SCHEMA)
+            text = "".join(b.text for b in resp.content if b.type == "text")
+            if resp.stop_reason != "end_turn" or not text:
+                log.warning("ideas attempt %d stopped early: %s", attempt, resp.stop_reason)
+                continue
+            try:
+                raw = json.loads(text).get("ideas", [])
+            except (ValueError, AttributeError):
+                log.warning("ideas attempt %d: not JSON: %.300s", attempt, text)
+                continue
+            ideas, known = clean(raw), self.known()
+            if len(ideas) >= MIN_GOOD or (ideas and len(ideas) == len(raw)) or (raw == [] and known):
+                ideas = await self.new_only(ideas, known)
+                if not ideas:
+                    self.nothing_new = time.time()
+                    return fail("I've nothing new to suggest: all I came up with is already there or turned down.")
+                self.mem.replace_ideas(ideas)
+                return Result(f"{len(ideas)} new upgrade idea{'' if len(ideas) == 1 else 's'} in your inbox.", changed=True)
+            log.warning("ideas attempt %d: only %d of %d passed the checks: %.500s", attempt, len(ideas), len(raw) if isinstance(raw, list) else 0, text)
+        return None
 
     async def new_only(self, ideas: list[dict], known: list[dict]) -> list[dict]:
         """The ideas that aren't repeats: by their wording first, then Claude compares what they do. If that check

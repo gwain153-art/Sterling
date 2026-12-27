@@ -11,6 +11,14 @@ export const upLine = (u) => (UP_STATUS[u.status] || u.status) + (u.when ? `, ${
 /** Any being built first, then the latest, however long ago that was. */
 export const upFirst = (list) => [...list.filter(upBusy), ...list.filter((u) => !upBusy(u))];
 
+// Thinking up upgrade ideas: the core's own record of it (ideas_job in the state), the same on the phone and the wall.
+export const IDEAS_FAILED = "Couldn't finish thinking up ideas, try again";
+const IDEAS_CHECK_MS = 30000;
+/** Asks the core now and then whether that record is still what this screen shows, in case a message was missed. It answers only if not. */
+export function checkIdeas(send, state, online) {
+  setInterval(() => { if (state() && online()) send({t: "ideas_job", seen: state().ideas_job}); }, IDEAS_CHECK_MS);
+}
+
 export function when(iso) {
   if (!iso) return "";
   const t = new Date(iso);

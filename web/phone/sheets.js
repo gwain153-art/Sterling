@@ -1,7 +1,7 @@
 // The phone's windows: the inbox (what needs his OK, reminders, ideas, upgrades and the settings), Sterling's memory, and
 // the work journal. They slide up over whatever he was looking at.
 import {esc} from "/s/shared/link.js";
-import {patch, upLine} from "/s/shared/fmt.js";
+import {IDEAS_FAILED, patch, upLine} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const none = (text) => `<div class="none">${text}</div>`;
@@ -40,14 +40,15 @@ export function makeSheets({send, toast}) {
   }
   // Sterling's own suggestions for upgrades. "Ask for this" turns one into a normal approval.
   function ideas(s) {
-    const list = s.ideas || [], busy = !!s.ideas_busy;
+    const list = s.ideas || [], job = s.ideas_job || {}, busy = job.state === "running";
+    const failed = job.state === "failed" ? `<div class="item" data-key="failed"><b>${IDEAS_FAILED}</b><span>${esc(job.error)}</span></div>` : "";
     $("ideaWrap").hidden = !s.ideas_on;
     $("moreIdeas").disabled = busy;
     $("moreIdeas").textContent = busy ? "Thinking" : "New ideas";
-    patch($("ideas"), list.length ? list.map((i) => `<div class="item idea" data-id="${i.id}"><b>${esc(i.title)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ""}`
+    patch($("ideas"), failed + (list.length ? list.map((i) => `<div class="item idea" data-id="${i.id}"><b>${esc(i.title)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ""}`
       + `<details><summary>Details</summary><p class="sum">${esc(i.details)}</p></details>`
       + `<div class="acts"><button data-idea="${i.id}" data-do="dismiss">Not now</button><button class="yes" data-idea="${i.id}" data-do="propose">Ask for this</button></div></div>`).join("")
-      : none(busy ? "Thinking up ideas" : "No ideas right now"));
+      : failed ? "" : none(busy ? "Thinking up ideas" : "No ideas right now")));
   }
   $("inbox").addEventListener("click", (e) => {
     const of = (sel) => e.target.closest(sel), a = of("[data-a]"), i = of("[data-idea]"), r = of("[data-r]"), v = of("[data-v]");

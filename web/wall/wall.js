@@ -3,7 +3,7 @@
 // voice; this file puts that on the screen. Dashboard: dash.js. Approvals, chats and journal: sheets.js.
 import {applyLook, LOOK} from "/s/shared/look.js";
 import {connect, reloadWhenUp} from "/s/shared/link.js";
-import {patch, readMs, roll} from "/s/shared/fmt.js";
+import {checkIdeas, patch, readMs, roll} from "/s/shared/fmt.js";
 import {plain} from "/s/shared/md.js";
 import {midDrag} from "/s/shared/slider.js";
 import {CALM, DASH, makeViews} from "/s/shared/views.js";
@@ -175,6 +175,7 @@ function render(s) {
 function light() { if (last && talk.now.mode !== "hush") lamp.now(last); }   // hush: his words are being worked out, so nothing else for a moment
 function calm() { patch($("lines"), linesHtml(last ? nowLines(last) : [])); }
 setInterval(calm, 30000);                                      // "in 2 hours" comes true without anything being said
+checkIdeas(send, () => last, () => $("conn").hidden);
 
 link.on("state", render)
   .on("reload", () => location.reload())

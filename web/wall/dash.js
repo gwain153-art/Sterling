@@ -1,7 +1,7 @@
 // The wall's dashboard: the clock, the calendar, reminders and upgrades on the left, one tile per connected device, the
 // weather and mail on the right. Nothing that isn't connected is shown.
 import {esc} from "/s/shared/link.js";
-import {cap, when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, SKIP, MUSIC_ROW, isMusic, skipOnce, upBusy, upFirst, upLine, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {cap, IDEAS_FAILED, when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, SKIP, MUSIC_ROW, isMusic, skipOnce, upBusy, upFirst, upLine, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
 import {bindSliders, renderSliders, volumes} from "/s/shared/slider.js";
 import {plain} from "/s/shared/md.js";
 import {ICON} from "/s/shared/things.js";
@@ -57,9 +57,11 @@ export function renderDash(s) {
   weather(s.room.weather || "", s.forecast || []);
   $("w-rem").hidden = !s.reminders.length;                               // no empty panel
   patch($("rems"), s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join(""));
-  const ups = upFirst(s.upgrades || []).slice(0, 3);
-  $("w-up").hidden = !ups.length;
-  patch($("ups"), ups.map((u) => `<div class="up${upBusy(u) ? " busy" : BAD.has(u.status) ? " bad" : ""}"><b>${esc(u.title)}</b><small>${esc(upLine(u))}</small></div>`).join(""));
+  const ups = upFirst(s.upgrades || []).slice(0, 3), job = s.ideas_job || {};
+  const ideas = job.state === "running" ? `<div class="up busy" data-key="ideas"><b>Upgrade ideas</b><small>Thinking up ideas</small></div>`
+    : job.state === "failed" ? `<div class="up bad ideas" data-key="ideas"><b>${IDEAS_FAILED}</b><small>${esc(job.error)}</small></div>` : "";
+  $("w-up").hidden = !ups.length && !ideas;
+  patch($("ups"), ideas + ups.map((u) => `<div class="up${upBusy(u) ? " busy" : BAD.has(u.status) ? " bad" : ""}"><b>${esc(u.title)}</b><small>${esc(upLine(u))}</small></div>`).join(""));
   $("ver").textContent = s.version || "";
   const area = s.area || "Home";
   $("where").textContent = cap(area);

@@ -161,6 +161,7 @@ button.nudge{border:0}
 .fd small{flex:none;width:76px;color:var(--quiet)}.fd b{flex:1;font-weight:var(--light);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fd em,.fd i{font-style:normal;color:var(--quiet);white-space:nowrap}.fd i{min-width:64px;text-align:right}
 .up b{display:block;font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.up.ideas b{white-space:normal}
 .up small{color:var(--quiet);font-size:16px}.up.busy small{color:var(--accent)}.up.bad small{color:var(--alert)}
 
 .devs{display:flex;flex-direction:column;gap:12px}

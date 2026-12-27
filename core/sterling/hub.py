@@ -145,6 +145,8 @@ class Hub:
         self._unhealthy: set[str] = set()          # services already reported, until they're healthy again
         self.ideas = Ideas(memory, self.brain, self.actions, self.upgrades, settings)
         self.brain.ideas = self.ideas
+        self.actions.ideas_status = self.ideas.status
+        self._ideas_seen = self.ideas.job()   # at the last tick
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.journal = Journal(memory, self.brain, settings)
         self.brain.journal = self.journal
@@ -242,7 +244,8 @@ class Hub:
             "upgrades": self.upgrades.list(**may),
             "ideas": self.ideas.list() if his else [],   # shown on his phone only
             "ideas_on": self.ideas.available,
-            "ideas_busy": self.ideas.busy,
+            "ideas_job": self.ideas.job(),
+            "ideas_busy": self.ideas.busy,   # the same record, for the classic screens
             "journal": self.journal.state(),
             "version": self.version,
             "area": self.s.area.replace("_", " "),
@@ -269,7 +272,7 @@ class Hub:
             room["phone"] = {}
             for d in room["devices"]:
                 d["note"] = ""             # why a light is off: he went out, or to bed
-            state |= {"reminders": [], "approvals": [], "missed": [], "pending": [], "upgrades": [], "agenda": [], "calendar_on": False,
+            state |= {"reminders": [], "approvals": [], "missed": [], "pending": [], "upgrades": [], "ideas_job": {"state": "idle"}, "agenda": [], "calendar_on": False,
                       "mail": {"status": "not set up", "items": []}, "alarms": None, "journal": {"on": False, "lines": []}}
         return state
 
@@ -472,6 +475,10 @@ class Hub:
         elif kind == "ideas" and c.kind == "phone":  # ideas are George's, on his phone only
             self.think_up_ideas(c)
             await self.push_state()
+        elif kind == "ideas_job" and c.kind in ("wall", "phone"):  # a screen checking that what it shows is still so
+            state = self.snapshot(c.kind)
+            if state["ideas_job"] != msg.get("seen"):
+                await self._send(c, state)
         elif kind == "idea" and c.kind == "phone":
             await self.idea(c, int(msg.get("id", 0)), str(msg.get("action", "")))
         elif kind == "mode" and c.kind == "voice":  # listening, speaking, or idle again
@@ -952,22 +959,13 @@ class Hub:
         """Generate ideas in the background; the phone sees them when they're ready."""
         if self.ideas.busy or not self.ideas.available:
             return
+        refused = self.ideas.begin()   # now, so it's shown straight away
         async def go():
-            r = await self.ideas.generate()
+            r = refused if refused is not None else await self.ideas.run()
             if c is not None and not r.ok:
                 await self._send(c, {"t": "toast", "text": r.reply})
             await self.push_state()
-        self.ideas.busy = True  # shown straight away; generate() keeps it until done
-        task = asyncio.get_running_loop().create_task(self._ideas_task(go))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def _ideas_task(self, go) -> None:
-        self.ideas.busy = False  # generate() sets it again for the actual call
-        try:
-            await go()
-        finally:
-            self.ideas.busy = False
+        self._background(go())
 
     async def idea(self, c: Client, iid: int, action: str) -> None:
         if action == "propose":
@@ -1005,6 +1003,10 @@ class Hub:
             changed = True
 
         if await self.check_upgrades():
+            changed = True
+
+        if (job := self.ideas.job()) != self._ideas_seen:   # e.g. he asked for ideas in a chat
+            self._ideas_seen = job
             changed = True
 
         await self.check_health()

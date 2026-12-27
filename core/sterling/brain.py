@@ -642,6 +642,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         tools.append({"name": "upgrade_ideas", "description": "Think up new upgrade ideas for yourself, in Deep Think (Claude Opus), checked "
                       "against every upgrade that's done, queued, waiting for approval or rejected. Use it whenever George asks for "
                       "upgrade ideas or what you could do better, instead of thinking them up yourself. It takes a minute or so. "
+                      "The room state says if a run is going or failed, and why; if one failed and he wants another go, this starts a fresh one. "
                       "The ideas replace the ones in his phone inbox; nothing is proposed or built.",
                       "input_schema": {"type": "object", "properties": {
                           "about": {"type": "string", "description": "What he wants ideas for, if he said, e.g. 'music'."}}}})
@@ -657,7 +658,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "input_schema": {"type": "object", "properties": {"what": {"type": "string", "enum": list(places)}}, "required": ["what"]}})
     if host:
         tools.append({"name": "system_status", "description": "Your own health: each service and whether it's running, the mini PC's disk and "
-                      "memory, Claude usage this month, and every setting you can change with its value and what's allowed.",
+                      "memory, Claude usage this month, whether upgrade ideas are being thought up, and every setting you can change with its value and what's allowed.",
                       "input_schema": {"type": "object", "properties": {}}})
         tools.append({"name": "system_restart", "description": "Restart one of your own services because it has stopped responding or George asked. "
                       "Restarting sterling is you: you're gone for about 20 seconds after this reply.",

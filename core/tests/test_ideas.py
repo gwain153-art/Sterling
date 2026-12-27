@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 import pytest
@@ -241,6 +242,111 @@ async def test_ideas_are_not_thought_up_by_themselves_when_switched_off(tmp_path
     assert phone.ws.of("state")[0]["ideas_busy"] is False and hub.brain.client.calls == []
 
 
+
+
+# ---------- the job record: what the screens and Claude go by ----------
+class Hangs:
+    """A Claude that never answers."""
+    messages = property(lambda self: self)
+    async def create(self, **kw): await asyncio.Event().wait()
+
+
+async def screens(hub):
+    phone, wall = Client(FakeWS(), "phone"), Client(FakeWS(), "wall")
+    await hub.join(phone); await hub.join(wall)
+    return phone, wall
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claude, why", [(FakeClaude(RuntimeError("down")), "The request to Claude failed"), (Hangs(), "It took longer than")])
+async def test_a_run_that_breaks_or_hangs_clears_the_sign_and_says_why_on_both_screens(tmp_path, monkeypatch, claude, why):
+    monkeypatch.setattr("sterling.ideas.TIME_LIMIT", 0.05)
+    hub = make(tmp_path, auto=False)
+    hub.brain.client = claude
+    phone, wall = await screens(hub)
+    await hub.handle(phone, {"t": "ideas"})
+    for c in (phone, wall):
+        assert c.ws.of("state")[-1]["ideas_job"]["state"] == "running"
+    assert "thinking some up now" in hub.actions.snapshot()
+    await asyncio.gather(*hub._tasks)
+    for c in (phone, wall):
+        s = c.ws.of("state")[-1]
+        assert s["ideas_job"]["state"] == "failed" and s["ideas_job"]["error"].startswith(why) and s["ideas_busy"] is False
+    assert f"failed 0 min ago: {why}" in hub.actions.snapshot()
+    hub.brain.client = FakeClaude(reply(IDEAS))                 # and he can have another go
+    assert (await hub.brain._tool("upgrade_ideas", {})).ok
+    assert hub.ideas.job()["state"] == "finished" and hub.ideas.job()["error"] == "" and "last run finished" in hub.actions.snapshot()
+
+
+@pytest.mark.asyncio
+async def test_a_run_cut_off_by_a_restart_is_reset(tmp_path):
+    s, db = settings(anthropic_key="x", ideas_auto=False), tmp_path / "s.db"
+    start = lambda: Hub(s, FakeHome(s, [POD]), Memory(db), upgrades=Upgrades(tmp_path / "upgrades"))
+    hub = start()
+    assert hub.ideas.job()["state"] == "idle"
+    hub.brain.client = Hangs()
+    hub.think_up_ideas()
+    await asyncio.sleep(0)
+    assert hub.ideas.busy
+    again = start()                                             # the old one never got to say it had ended
+    assert not again.ideas.busy
+    for c in await screens(again):
+        job = c.ws.of("state")[-1]["ideas_job"]
+        assert job["state"] == "failed" and "restarted" in job["error"] and job["started"]
+    for t in hub._tasks:
+        t.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_chat_that_asked_ends_the_run(tmp_path):
+    hub = make(tmp_path, auto=False)
+    hub.brain.client = Hangs()
+    task = asyncio.create_task(hub.ideas.ask())
+    await asyncio.sleep(0.01)
+    assert hub.ideas.busy
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert hub.ideas.job()["state"] == "failed" and "stopped" in hub.ideas.job()["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_screen_that_missed_the_end_is_put_right_when_it_checks(tmp_path):
+    hub = make(tmp_path, reply(IDEAS), auto=False)
+    for c in await screens(hub):
+        seen = json.loads(json.dumps(c.ws.of("state")[-1]["ideas_job"]))
+        before = len(c.ws.of("state"))
+        await hub.handle(c, {"t": "ideas_job", "seen": seen})
+        assert len(c.ws.of("state")) == before                  # nothing has changed: nothing sent
+        await hub.handle(c, {"t": "ideas_job", "seen": {**seen, "state": "running"}})
+        assert len(c.ws.of("state")) == before + 1 and c.ws.of("state")[-1]["ideas_job"]["state"] == "idle"
+    await hub.tick()
+    await hub.ideas.generate()                                  # asked for in a chat, say: the next tick tells the screens
+    await hub.tick()
+    assert c.ws.of("state")[-1]["ideas_job"]["state"] == "finished"
+
+
+@pytest.mark.asyncio
+async def test_the_self_check_says_how_ideas_are_going(tmp_path):
+    hub = make(tmp_path, RuntimeError("down"), auto=False)
+    class Host:
+        available = True
+        async def ask(self, op, **a):
+            return {"ok": True, "services": {}, "settings": {}, "machine": dict(disk_free_gb=1, memory_free_gb=1, load=0, up_hours=1)}
+    hub.actions.host = Host()
+    assert "Upgrade ideas: not running." in (await hub.actions.system_status()).reply
+    await hub.ideas.generate()
+    assert "The last run failed 0 min ago: The request to Claude failed (RuntimeError)." in (await hub.actions.system_status()).reply
+
+
+def test_both_screens_go_by_the_record_and_show_a_failure():
+    web = settings().web_dir
+    fmt = (web / "shared/fmt.js").read_text()
+    assert "Couldn't finish thinking up ideas, try again" in fmt and 't: "ideas_job", seen:' in fmt
+    for page, box in (("phone/phone.js", "phone/sheets.js"), ("wall/wall.js", "wall/dash.js")):
+        src = (web / box).read_text()
+        assert "checkIdeas(send" in (web / page).read_text()
+        assert 'job.state === "running"' in src and "IDEAS_FAILED}" in src and "esc(job.error)" in src and "ideas_busy" not in src
 
 
 def test_ideas_for_canned_answers_are_thrown_away():

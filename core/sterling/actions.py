@@ -488,6 +488,7 @@ class Actions:
         self.browser = Browser(self.host, getattr(settings, "browser_cdp", ""))
         self.screen = None            # async (night=, reload=) -> None: the hub's side of screen_control
         self.to_voice = None
+        self.ideas_status = lambda: ""   # how thinking up upgrade ideas is going, in a line (Ideas.status), set by the hub
         self.places = lambda: {}      # what the screen he's asking from can show, and
         self.go = None                # async (which) -> Result: move it there; both set by the hub
         self.ringing: dict | None = None   # the alarm going off now: {"id", "speaker", "since"}, in memory only
@@ -2485,6 +2486,7 @@ class Actions:
             + [f"Mini PC: {m['disk_free_gb']} GB disk free, {m['memory_free_gb']} GB memory free, load {m['load']}, up {m['up_hours']} hours.",
                f"Claude this month: {self.mem.tokens_this_month():,} of {self.s.monthly_token_cap:,} tokens, about ${self.mem.usd_this_month():.2f}.",
                f"Deep Think: {'on' if self.deep() else 'off'}. Browser window: {'open' if r.get('browser') else 'closed'}.",
+               *filter(None, [self.ideas_status()]),
                "Settings (an empty one uses its default):"]
             + [f"- {k} = {v['value'] or '(default)'}: {v['what']}; {v['allowed']}" + ("; needs George's approval" if k in NEEDS_APPROVAL else "")
                for k, v in r["settings"].items()]))
@@ -2635,6 +2637,8 @@ class Actions:
                 parts.append(self.upgrades.summary_for_claude(jobs))
             if waiting := self._hush(self.mem.waiting_upgrades(**self.asked), "title"):
                 parts.append("Upgrades waiting for his approval: " + "; ".join(f"A{w['id']} \"{w['title']}\"" for w in waiting))
+        if ideas := self.ideas_status():
+            parts.append(ideas)
         return "\n".join(parts)
 
     def pending_request(self, action: str, text: str = "", which: str = "", quiet: bool = False) -> Result:

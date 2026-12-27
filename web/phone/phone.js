@@ -3,7 +3,7 @@
 // shared/views.js; this file puts that on the screen. Chats: chat.js. Inbox, memory and journal: sheets.js.
 import {applyLook, LOOK} from "/s/shared/look.js";
 import {connect, esc, reloadWhenUp, savedPin, savePin} from "/s/shared/link.js";
-import {cap, devColour, devLevel, devMeterLabel, devOn, devSub, devText, isMusic, MUSIC_ROW, patch, readMs, SKIP, skipOnce, statusText, tapAction, upFirst, upLine, when, wxCond, wxDay, wxTemps} from "/s/shared/fmt.js";
+import {cap, checkIdeas, devColour, devLevel, devMeterLabel, devOn, devSub, devText, isMusic, MUSIC_ROW, patch, readMs, SKIP, skipOnce, statusText, tapAction, upFirst, upLine, when, wxCond, wxDay, wxTemps} from "/s/shared/fmt.js";
 import {md, plain} from "/s/shared/md.js";
 import {bindSliders, midDrag, renderSliders, volumes} from "/s/shared/slider.js";
 import {CALM, DASH, makeViews} from "/s/shared/views.js";
@@ -216,6 +216,7 @@ function nav() {                                               // what the two b
 }
 function calm() { patch($("lines"), linesHtml(last ? nowLines(last) : [])); }
 setInterval(calm, 30000);                                      // "in 2 hours" comes true without anything being said
+checkIdeas(send, () => last, () => linkState === "online");
 function render(s) {
   if (loadedVersion && s.version && s.version !== loadedVersion) { if (!reloading) { reloading = true; reloadWhenUp(); } return; }   // Sterling was updated
   loadedVersion = loadedVersion || s.version;
