@@ -170,6 +170,22 @@ def cal_days(e: dict) -> tuple[dt.date, dt.date]:
     return start.date(), end.date() if end - start >= dt.timedelta(days=1) else start.date()
 
 
+def cal_span(e: dict) -> tuple[dt.datetime, dt.datetime]:
+    """When an event starts and ends by the house clock. One with no length still takes up its first minute."""
+    start = dt.datetime.fromisoformat(e["start"]).astimezone()
+    end = dt.datetime.fromisoformat(e["end"]).astimezone() if e.get("end") else start + dt.timedelta(days=1 if e.get("all_day") else 0)
+    return start, max(end, start + dt.timedelta(minutes=1))
+
+
+def cal_overlap(a: dict, b: dict) -> bool:
+    """Whether two events share any time. One that ends just as the other starts doesn't."""
+    try:
+        (a0, a1), (b0, b1) = cal_span(a), cal_span(b)
+    except (ValueError, KeyError):
+        return False
+    return a0 < b1 and b0 < a1
+
+
 # How George puts a date when he changes an event. Loose: a guess, or a weekend, which could be either day or both.
 _LOOSE = re.compile(r"\b(?:i (?:think|guess|suppose|reckon)|maybe|perhaps|probably|possibly|some ?time|not sure|or so|weekend)\b", re.I)
 _YES = re.compile(r"\s*(?:yes|yeah|yep|yup|correct|exactly|perfect|sure|ok|okay|go ahead|do it|that'?s (?:right|it))\b", re.I)
@@ -2221,6 +2237,40 @@ class Actions:
             return self._plus(start, all_day, dt.timedelta(hours=1))
         return self._plus(end, True, dt.timedelta(days=1)) if all_day else end
 
+    async def _google_find(self, t0: dt.datetime, t1: dt.datetime, query: str = "", calendar: str | None = None,
+                           limit: int = 50) -> tuple[list[dict], str]:
+        """Events between two times in one of his Google calendars, or all of them, and a note if some couldn't be searched."""
+        note = ""
+        if calendar:
+            cals = [await self._calendar(calendar)]
+        else:  # every calendar he has
+            try:
+                cals = [{**c, "name": "" if c["id"] == "primary" else c["name"]} for c in await self.gmail.calendars()]
+            except NoCalendarList:
+                cals, note = None, ("\n(Only his main calendar: Google needs connecting again to search the others, "
+                                    f"http://localhost:8000{CONNECT_PATH} on the box.)")
+        return await self.gmail.events(t0.isoformat(), t1.isoformat(), query, limit, cals), note
+
+    async def _clashes(self, body: dict, now: dt.datetime, mine: str = "", repeats: bool = False) -> str:
+        """The 'clashes' list for an event about to be saved: what overlaps its new start and end in any of his calendars.
+        mine: the id of the event being changed, which can't clash with itself. Never stops the save."""
+        new = {"all_day": "date" in body["start"], **{k: body[k].get("dateTime") or body[k]["date"] for k in ("start", "end")}}
+        try:
+            first, last = (t.date() for t in cal_span(new))
+            t0, t1 = (dt.datetime.combine(d, dt.time()).astimezone() for d in (first, last + dt.timedelta(days=1)))   # whole days
+            if self._google_cal():
+                evs, note = await self._google_find(t0, t1, limit=100)
+            else:
+                evs, note = await self.home.events((t1 - t0).total_seconds() / 86400, t0), ""
+        except (GmailError, HomeError, ValueError) as e:
+            log.warning("couldn't check for clashes: %s", e)
+            return "\nclashes: not checked, the calendar couldn't be read."
+        evs = [e for e in evs if cal_overlap(e, new) and not (mine and mine in (e.get("id"), e.get("series")))]
+        shown, left = self._found(evs, "", False, now, past=True)
+        lines = [f"\n- {fmt_cal(e, now)}, in his " + (f"\"{e['calendar_name']}\"" if e.get("calendar_name") else "main") + " calendar" for e in shown]
+        only = " (Only its first date was checked, not the repeats.)" if repeats else ""
+        return "\nclashes:" + ("".join(lines) or " none") + left + only + note
+
     async def cal_find(self, query: str = "", start: str | None = None, days: int = 7, calendar: str | None = None,
                        quiet: bool = False, past: bool = False) -> Result:
         now = dt.datetime.now().astimezone()
@@ -2232,17 +2282,6 @@ class Actions:
         t1 = t0 + dt.timedelta(days=max(1, min(366, int(days or 7))))
         if not self._google_cal():
             return await self._ha_find(query, t0, t1, now, quiet, past)
-        async def work():
-            note = ""
-            if calendar:
-                cals = [await self._calendar(calendar)]
-            else:  # every calendar he has
-                try:
-                    cals = [{**c, "name": "" if c["id"] == "primary" else c["name"]} for c in await self.gmail.calendars()]
-                except NoCalendarList:
-                    cals, note = None, ("\n(Only his main calendar: Google needs connecting again to search the others, "
-                                        f"http://localhost:8000{CONNECT_PATH} on the box.)")
-            return await self.gmail.events(t0.isoformat(), t1.isoformat(), query, 50, cals), note
 
         def show(found):
             evs, left = self._found(found[0], query, quiet, now, past)
@@ -2252,7 +2291,7 @@ class Actions:
             lines = [f"- [{e['id']}] {fmt_cal(e, now)}" + (f" @ {e['location']}" if e['location'] else "") + (" (repeating)" if e['repeating'] else "")
                      + (f" in \"{e['calendar_name']}\"" if e['calendar_name'] else "") for e in evs]
             return Result("His calendar (event ids in brackets, for changes):\n" + "\n".join(lines) + note, ["Google Calendar"], card=self._cal_card(evs))
-        return await self._gmail(work, show)
+        return await self._gmail(lambda: self._google_find(t0, t1, query, calendar), show)
 
     async def cal_add(self, title: str, start: str, end: str | None = None, all_day: bool = False,
                       location: str = "", notes: str = "", repeat: dict | None = None, reminders: list | None = None,
@@ -2270,17 +2309,19 @@ class Actions:
             return fail("I couldn't read that time. Use YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day.")
         if self.private:   # before it's there, so no screen can show it first
             self.mem.mark_event_private(title)
+        now = dt.datetime.now().astimezone()
         if not self._google_cal():
             if any(extras.values()) or calendar:
                 return fail("Repeats, reminders, colours, guests and other calendars need George's Google account connected: "
                             f"http://localhost:8000{CONNECT_PATH} on the box.")
+            clashes = await self._clashes(body, now)
             try:
                 await self.home.add_event(title, body["start"], body["end"], location, notes)
             except HomeError as e:
                 return fail(f"I couldn't add it ({e}).")
             ev = {"summary": title, "start": body["start"].get("dateTime") or body["start"]["date"],
                   "end": body["end"].get("dateTime") or body["end"]["date"], "all_day": all_day}
-            return self._cal_done(f"Added to his calendar: {fmt_cal(ev)}.{self._on_wall({**ev, 'location': location})}")
+            return self._cal_done(f"Added to his calendar: {fmt_cal(ev)}.{self._on_wall({**ev, 'location': location})}{clashes}")
         if location:
             body["location"] = location
         if notes:
@@ -2291,8 +2332,13 @@ class Actions:
             cal = await self._calendar(calendar)
             if not cal.get("writable", True):
                 raise GmailError(f"His \"{cal['name']}\" calendar is read-only.")
-            return {**await self.gmail.add_event(body, cal["id"]), "calendar_name": cal["name"]}
-        return await self._gmail(work, lambda e: self._cal_done(f"Added to his calendar: {fmt_cal_full(e)}.{self._on_wall(e)}"))
+            clashes = await self._clashes(body, now, repeats=bool(body.get("recurrence")))
+            return {**await self.gmail.add_event(body, cal["id"]), "calendar_name": cal["name"]}, clashes
+
+        def done(pair):
+            e, clashes = pair
+            return self._cal_done(f"Added to his calendar: {fmt_cal_full(e)}.{self._on_wall(e)}{clashes}")
+        return await self._gmail(work, done)
 
     async def cal_change(self, event_id: str, title: str | None = None, start: str | None = None, end: str | None = None,
                          all_day: bool | None = None, location: str | None = None, notes: str | None = None,
@@ -2358,16 +2404,17 @@ class Actions:
                 dest = None
             if not body and not dest:
                 raise GmailError("Nothing to change.")
+            clashes = await self._clashes(body, now, old["id"], series or bool(body.get("recurrence"))) if "start" in body else ""
             new = await self.gmail.change_event(old["id"], body) if body else old
             if dest:
                 new = {**await self.gmail.move_event(old["id"], dest["id"]), "calendar_name": dest["name"] or "main"}
-            return old, new
+            return old, new, clashes
 
-        def done(pair):
-            old, new = pair
+        def done(found):
+            old, new, clashes = found
             what = ("the whole repeating series " if old["recurrence"] else
                     "just this occurrence of " if old["series"] else "")
-            return self._cal_done(f"Changed {what}\"{old['summary']}\": now {fmt_cal_full(new, now)}.{self._on_wall(new)}")
+            return self._cal_done(f"Changed {what}\"{old['summary']}\": now {fmt_cal_full(new, now)}.{self._on_wall(new)}{clashes}")
         try:
             return await self._gmail(work, done)
         except ValueError:

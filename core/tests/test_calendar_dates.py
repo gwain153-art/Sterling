@@ -5,7 +5,8 @@ import pytest
 
 from sterling.actions import date_agreed, fmt_cal
 from sterling.brain import PERSONA, tools_for
-from test_gmail import GoogleCal, cal_hub, connected
+from sterling.gmail import GmailError
+from test_gmail import WORK, GoogleCal, cal_hub, connected
 from test_private import WORD, join, make, result, say
 
 NOW = dt.datetime(2026, 12, 25, 12, 0).astimezone()
@@ -158,6 +159,105 @@ async def test_a_new_time_on_the_same_day_needs_no_date(tmp_path):
     assert r.ok and "Monday 14 December 2026" in r.reply
     r = await hub.actions.cal_change("e1", start="2026-12-15T11:00", said=("make it later", "", ""))
     assert not r.ok and google.events["e1"]["start"]["dateTime"] == "2026-12-14T11:00:00"
+
+
+# ---------- clashes ----------
+def next_saturday():
+    today = dt.date.today()
+    return today + dt.timedelta(days=(5 - today.weekday()) % 7 or 7)
+
+
+def gev(eid, title, start, end):
+    """A Google event: all day if start is a date."""
+    key = "dateTime" if "T" in start else "date"
+    at = lambda v: {key: dt.datetime.fromisoformat(v).astimezone().isoformat() if key == "dateTime" else v}
+    return {eid: {"id": eid, "summary": title, "start": at(start), "end": at(end)}}
+
+
+def clash_hub(tmp_path):
+    """His Work calendar has an event on Saturday from 09:00 to 17:00."""
+    hub, google = cal_hub(tmp_path)
+    sat = next_saturday()
+    google.events = {}
+    google.cals[WORK] = gev("shift", "Shift", f"{sat}T09:00", f"{sat}T17:00")
+    return hub, google, sat, sat + dt.timedelta(days=1)
+
+
+@pytest.mark.asyncio
+async def test_adding_over_another_event_saves_it_and_reports_the_clash(tmp_path):
+    hub, google, sat, _ = clash_hub(tmp_path)
+    r = await hub.actions.cal_add("Haircut", f"{sat}T10:00")
+    clashes = r.reply.split("\nclashes:")[1]
+    assert r.ok and google.events["new1"]["summary"] == "Haircut"
+    assert clashes.startswith(f"\n- {sat:%A %d %B %Y} (") and clashes.endswith(') 09:00-17:00: Shift, in his "Work" calendar')
+    assert [c[0] for c in google.calls if c[0] != "GET"] == ["POST"] and google.calls[-1][0] == "POST"   # looked first, moved nothing
+
+
+@pytest.mark.asyncio
+async def test_another_day_or_back_to_back_is_no_clash(tmp_path):
+    hub, google, sat, sun = clash_hub(tmp_path)
+    for start, end in ((f"{sun}T10:00", None), (f"{sat}T08:00", f"{sat}T09:00"), (f"{sat}T17:00", None), (f"{sun}", None)):
+        r = await hub.actions.cal_add("Haircut", start, end)
+        assert r.ok and r.reply.endswith("\nclashes: none"), start
+        google.events = {}
+
+
+@pytest.mark.asyncio
+async def test_all_day_events_clash_too(tmp_path):
+    hub, google, sat, sun = clash_hub(tmp_path)
+    google.events = gev("trip", "Trip", f"{sun}", f"{sun + dt.timedelta(days=1)}")
+    r = await hub.actions.cal_add("Haircut", f"{sun}T10:00")
+    assert f"{sun:%A %d %B %Y}" in r.reply and "Trip (all day), in his main calendar" in r.reply and "Shift" not in r.reply
+    r = await hub.actions.cal_add("Festival", f"{sat}")
+    assert "Shift" in r.reply and "Trip" not in r.reply
+
+
+@pytest.mark.asyncio
+async def test_changing_an_event_reports_clashes_but_never_with_itself(tmp_path):
+    hub, google, sat, sun = clash_hub(tmp_path)
+    google.events = gev("cut", "Haircut", f"{sun}T10:00", f"{sun}T11:00")
+    r = await hub.actions.cal_change("cut", start=f"{sun}T10:30")   # over where it was itself
+    assert r.ok and r.reply.endswith("\nclashes: none")
+    r = await hub.actions.cal_change("cut", start=f"{sat}T10:30")
+    assert r.ok and "09:00-17:00: Shift" in r.reply.split("\nclashes:")[1]
+    r = await hub.actions.cal_change("cut", title="Trim")   # its time isn't changing
+    assert r.ok and "clashes" not in r.reply
+    r = await hub.actions.cal_add("Gym", f"{sun}T18:00", repeat={"every": "week"})
+    assert "clashes: none (Only its first date was checked" in r.reply
+
+
+@pytest.mark.asyncio
+async def test_a_failed_look_for_clashes_still_saves(tmp_path):
+    hub, google, sat, _ = clash_hub(tmp_path)
+    async def down(*a, **k):
+        raise GmailError("Google didn't answer")
+    hub.actions.gmail.events = down
+    r = await hub.actions.cal_add("Haircut", f"{sat}T10:00")
+    assert r.ok and "clashes: not checked" in r.reply and "new1" in google.events
+
+
+@pytest.mark.asyncio
+async def test_clashes_without_google_and_a_private_one_isnt_named(tmp_path):
+    hub = make(tmp_path)
+    voice, = await join(hub, "voice")
+    sat = next_saturday()
+    shift = ev(dt.datetime.fromisoformat(f"{sat}T09:00").astimezone().isoformat(),
+               dt.datetime.fromisoformat(f"{sat}T17:00").astimezone().isoformat(), title=WORD)
+    add = ("calendar_add", {"title": "Haircut", "start": f"{sat}T10:00"})
+    hub.home.demo_events = [shift]
+    heard = result(await say(hub, voice, "put a haircut in", add))
+    assert f"09:00-17:00: {WORD}, in his main calendar" in heard
+    hub.mem.mark_event_private(WORD)
+    hub.home.demo_events = [shift]
+    heard = result(await say(hub, voice, "put a haircut in", add))
+    assert WORD not in heard and "1 private left out" in heard
+
+
+def test_claude_is_told_to_mention_clashes_and_move_nothing_itself():
+    from types import SimpleNamespace as NS
+    tools = {t["name"]: t["description"] for t in tools_for(NS(of=lambda k: [], calendar=True, weather_entity=""), gmail=True) if "description" in t}
+    for name in ("calendar_add", "calendar_change"):
+        assert "'clashes'" in tools[name] and "one short sentence" in tools[name] and "don't move anything unless he says so" in tools[name]
 
 
 def test_claude_is_told_to_confirm_loose_dates():

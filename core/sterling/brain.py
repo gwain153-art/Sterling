@@ -565,7 +565,10 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "past": {"type": "boolean", "description": "True to include events that are over, when he asks about something "
                                    "that has been (with a start before it)."}, **_QUIET,
                           **({"calendar": {"type": "string", "description": "Only this calendar, by name. Leave out for all."}} if gmail else {})}}})
-        tools.append({"name": "calendar_add", "description": "Add an event to George's Google Calendar.",
+        _clash = (" It's saved as asked even if it overlaps something: the result's 'clashes' list says what. If there are any, mention "
+                  "them in one short sentence" + (" and offer to move one of the events, but don't move anything unless he says so."
+                                                  if gmail else "."))   # without Google, events can't be moved
+        tools.append({"name": "calendar_add", "description": "Add an event to George's Google Calendar." + _clash,
                       "input_schema": {"type": "object", "properties": _ev, "required": ["title", "start"]}})
         if gmail:
             tools.append({"name": "calendar_change", "description": "Change an event: title, time (moving the start keeps its length "
@@ -573,7 +576,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "it to another of his calendars. Only what you pass changes. Find its id with calendar_find. For the whole "
                           "series (scope all), start and end change only the time of day; to change which days, pass a new repeat. "
                           "A new repeat or calendar always applies to the whole series. If George has only given the new date loosely, "
-                          "nothing is saved and you get its current dates back, to confirm the exact ones with him.",
+                          "nothing is saved and you get its current dates back, to confirm the exact ones with him." + _clash,
                           "input_schema": {"type": "object", "properties": {"id": {"type": "string"}, **_ev, **_scope}, "required": ["id"]}})
         tools.append({"name": "calendar_delete", "description": "Delete one event from George's Google Calendar, by id from calendar_find.",
                       "input_schema": {"type": "object", "properties": {"id": {"type": "string"}, **(_scope if gmail else {})},
