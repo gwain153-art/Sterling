@@ -195,7 +195,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
          "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
          "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library",
-         "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "browser_open": "Opening a page", "browser_look": "Reading the page",
+         "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "add_to_playlist": "Adding to your playlist", "browser_open": "Opening a page", "browser_look": "Reading the page",
          "browser_fill": "Filling in the page", "browser_click": "Clicking on the page", "browser_go": "Moving between pages",
          "remember": "Saving to memory", "update_memory": "Updating memory", "forget": "Forgetting that", "system_status": "Checking my systems",
          "system_restart": "Restarting a service", "request_change": "Writing up an upgrade", "upgrade_status": "Checking upgrades",
@@ -450,6 +450,16 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         if liking:
             tools.append({"name": "like_song", "description": "Save the song playing now to George's favourites ('I like this one', 'save this song').",
                           "input_schema": {"type": "object", "properties": {"device": _device_prop(liking)}}})
+        adding = [d for d in able if d.playlists]
+        if adding:
+            tools.append({"name": "add_to_playlist", "description": "Add the song playing now, or one from music_search by its uri, to one of George's own "
+                          "playlists ('add this to my gym playlist'). Pass the playlist name as he said it. If it doesn't clearly match one, nothing is "
+                          "added and you get his closest playlists: ask him which, never pick a different one yourself. The playlist is checked "
+                          "afterwards: only tell him the song is in it if the result says so. It can't create, rename or delete playlists.",
+                          "input_schema": {"type": "object", "properties": {
+                              "playlist": {"type": "string", "description": "The playlist's name, in his words."},
+                              "uri": {"type": "string", "description": "A song's uri, exactly as music_search listed it. Leave out for the song playing now."},
+                              "device": _device_prop(adding)}, "required": ["playlist"]}})
     if media:
         tools.append({"name": "set_volume", "description": "Set a speaker's volume to an exact percentage. Speakers: " + ", ".join(d.name for d in media) + ".",
                       "input_schema": {"type": "object", "properties": {"percent": {"type": "integer", "minimum": 0, "maximum": 100},
@@ -845,6 +855,8 @@ class Brain:
             return self.a.music_history(args.get("query") or "", args.get("when") or "", int(args.get("limit") or 10))
         if name == "like_song":
             return await self.a.like_song(target=dev)
+        if name == "add_to_playlist":
+            return await self.a.add_to_playlist(args.get("playlist", ""), str(args.get("uri") or ""), target=dev)
         if name == "set_volume":
             return await self.a.set_volume(args.get("percent"), target=dev)
         if name == "seek":

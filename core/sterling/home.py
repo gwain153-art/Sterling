@@ -48,6 +48,7 @@ class Device:
     search: bool = False       # media: can play anything by name (a Music Assistant player: Spotify and more)
     ma_entry: str = ""         # media: Music Assistant's config entry (for search and library), if it's an MA player
     like_button: str = ""      # media: Music Assistant's "favorite current song" button for this player
+    playlists: bool = False    # media: a Music Assistant player, and songs can be added to playlists (MA_TOKEN is set)
     can_shuffle: bool = False  # media: supports shuffle on/off
     can_repeat: bool = False   # media: supports repeat off/all/one
     shuffle: bool = False      # media: shuffle is on now
@@ -326,6 +327,7 @@ class HomeAssistant:
         for d in devs:
             if p := players.get(d.id):
                 d.search, d.ma_entry, d.like_button = True, p.get("entry") or "", p.get("like") or ""
+                d.playlists = bool(self.s.ma_token)
         # Music Assistant adds its own copy of a speaker (the HomePod over AirPlay). Keep that one, which can
         # also play things by name, and drop the plain one with the same name so there is one tile per speaker.
         named = {d.name.lower() for d in devs if d.search}
@@ -561,6 +563,38 @@ class HomeAssistant:
         r = await self._call_response("music_assistant", "get_queue", {"entity_id": entity})
         return r.get(entity, {}) if isinstance(r, dict) else {}
 
+    async def _music_api(self, command: str, **args):
+        """Ask Music Assistant itself, for what its Home Assistant integration can't do. Its own token, never Home Assistant's."""
+        try:
+            r = await self.client.post(f"{self.s.ma_url}/api", json={"message_id": "sterling", "command": command, "args": args},
+                                       headers={"Authorization": f"Bearer {self.s.ma_token}"}, timeout=MUSIC_TIMEOUT)
+            if r.status_code >= 400:
+                raise HomeError(f"{command} -> {r.status_code} {r.text[:120]}")
+            body = r.json() if r.content else None
+        except (httpx.HTTPError, ValueError) as e:
+            raise HomeError(f"{command}: {type(e).__name__}") from e
+        if isinstance(body, dict) and body.get("error_code"):
+            raise HomeError(f"{command}: error {body['error_code']} {str(body.get('details') or '')[:120]}")
+        return body.get("result", body) if isinstance(body, dict) else body
+
+    async def song(self, uri: str) -> dict:
+        """One song in full, with its id on each music service (the same song can have a library uri and a Spotify one)."""
+        r = await self._music_api("music/item_by_uri", uri=uri)
+        if not isinstance(r, dict):
+            raise HomeError("music/item_by_uri: no song")
+        return r
+
+    async def playlist_tracks(self, playlist_id: str) -> list[dict]:
+        """The songs in a library playlist, read fresh from Spotify."""
+        r = await self._music_api("music/playlists/playlist_tracks", item_id=playlist_id,
+                                  provider_instance_id_or_domain="library", force_refresh=True)
+        if not isinstance(r, list):
+            raise HomeError("music/playlists/playlist_tracks: no list")
+        return [x for x in r if isinstance(x, dict)]
+
+    async def add_to_playlist(self, playlist_id: str, uri: str) -> None:
+        await self._music_api("music/playlists/add_playlist_tracks", db_playlist_id=playlist_id, uris=[uri])
+
     async def press(self, button: str) -> None:
         await self._call("button", "press", {"entity_id": button})
 
@@ -597,7 +631,7 @@ class FakeHome:
                        Device("climate.demo_radiator", "heating", "Demo radiator", current=19.5, target=20.0),
                        Device("media_player.demo_speaker", "media", "Demo speaker", playing=True, track="Lo-fi beats", search=True,
                               ma_entry="demo", like_button="button.demo_speaker_favorite_current_song",
-                              can_shuffle=True, can_repeat=True, repeat="off", volume=30, duration=200)]
+                              playlists=True, can_shuffle=True, can_repeat=True, repeat="off", volume=30, duration=200)]
         tomorrow = dt.datetime.now().astimezone().replace(hour=7, minute=30, second=0, microsecond=0) + dt.timedelta(days=1)
         self.room = Room(online=True, devices=devices, calendar=True, next_event="Work", next_event_when=tomorrow.isoformat())
         self.room.weather, self.room.weather_entity = "cloudy, 8°C", "weather.demo"
@@ -608,6 +642,7 @@ class FakeHome:
         self.stalled: set[str] = set()   # speakers that accept play but stay silent (tests)
         self.spotify_up = True           # False: Music Assistant's Spotify is still reconnecting (tests)
         self.pictures: dict[str, tuple[bytes, str]] = {}   # art name -> picture (tests)
+        self.playlist_songs: dict[str, list[dict]] = {}    # playlist id -> the songs in it
 
     async def refresh(self) -> Room:
         return self.room
@@ -718,6 +753,16 @@ class FakeHome:
         return {"items": 12, "shuffle_enabled": d.shuffle, "repeat_mode": d.repeat or "off", "elapsed_time": 65,
                 "current_item": {"name": d.track, "duration": 200, "media_item": {"name": d.track, "artists": art, "album": {"name": "Demo Album"}}},
                 "next_item": {"name": "Demo Band - Next One", "media_item": {"name": "Next One", "artists": art}}}
+
+    async def song(self, uri: str) -> dict:
+        return {"uri": uri}
+
+    async def playlist_tracks(self, playlist_id: str) -> list[dict]:
+        return list(self.playlist_songs.get(playlist_id, []))
+
+    async def add_to_playlist(self, playlist_id: str, uri: str) -> None:
+        self.calls.append(("add_to_playlist", playlist_id, uri))
+        self.playlist_songs.setdefault(playlist_id, []).append({"uri": uri})
 
     async def press(self, button: str) -> None:
         self.calls.append(("press", button))

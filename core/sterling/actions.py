@@ -50,7 +50,8 @@ SPOTIFY_WAIT = (30, 3)  # before playing, wait up to this many seconds for Spoti
 NOT_READY = "Spotify is still reconnecting"
 CONFIRM_WAIT = (8, 1)   # after "play", check for up to this many seconds, this often, that the speaker really is playing
 PLAYLIST_CLOSE = 0.85   # how alike a playlist's name must be to what George said to play it without an exact match
-TITLE_CLOSE = 0.85      # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
+PLAYLIST_CHECK = (3, 2) # after adding a song, look for it in the playlist this many times, this many seconds apart
+TITLE_CLOSE = 0.85     # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
 DETAILS_CLOSE = 0.7     # and how much of their wording two upgrades' details share when one is probably a repeat
 TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
 SONG_CHOICES = 8        # how many versions of a song Claude is given to pick from
@@ -384,6 +385,15 @@ def song_label(x: dict) -> str:
     year = next((str(v)[:4] for s in (album, x) for v in (s.get("year"), s.get("release_date")) if v), "")
     return (f"{title} by {_artists(x) or 'an unnamed artist'}"
             + (f", from the album {album['name']}" if album.get("name") else ", album not given") + (f" ({year})" if year else ""))
+
+
+def same_song(a: dict, b: dict) -> bool:
+    """Whether two of Music Assistant's songs are the same one: the same uri, or the same id on a music service."""
+    def ids(x: dict) -> set:
+        return {x["uri"]} if x.get("uri") else set()
+    def on(x: dict) -> set:
+        return {(m.get("provider_domain"), m["item_id"]) for m in x.get("provider_mappings") or [] if m.get("item_id")}
+    return bool(ids(a) & ids(b) or on(a) & on(b))
 
 
 def music_window(when: str, now: dt.datetime) -> tuple[float, float] | None:
@@ -789,9 +799,7 @@ class Actions:
         other = "If he meant an artist, album or playlist, call play_music again with that media_type."
         if not found:
             return fail(f"Nothing was played: Spotify has no song matching '{query}'. {other}", route)
-        if len(self._songs) > 200:
-            self._songs.clear()
-        self._songs.update({x["uri"]: song_label(x) for x in found})
+        self._offer(found)
         lines = [f"- {song_label(x)}" + (f" [looks {', '.join(m)}]" if (m := song_marks(x)) else "") + f" uri={x['uri']}" for x in found]
         return Result(f"Nothing is playing yet. Songs on Spotify for '{query}':\n" + "\n".join(lines) + "\n"
                       "Call play_music again with the uri of the original studio recording by the best-known artist, or of the artist or "
@@ -799,6 +807,12 @@ class Actions:
                       "the original isn't listed. If only covers are listed, search again with the original artist's name. If two are "
                       f"equally likely, don't play either: ask him briefly which. {other}",
                       route, actions=[{"r": f"Searched Spotify for '{query}'.", "ok": True}])
+
+    def _offer(self, songs: list[dict]) -> None:
+        """Remember the songs Claude is being shown, so it can pass one back by its uri."""
+        if len(self._songs) > 200:
+            self._songs.clear()
+        self._songs.update({x["uri"]: song_label(x) for x in songs})
 
     async def play_music(self, query: str, media_type: str | None = None, target: str | None = None,
                          radio: bool = False, enqueue: str = "replace", name: str = "", how: str = ASKED) -> Result:
@@ -1121,29 +1135,35 @@ class Actions:
         return acted
 
     async def _own_playlist(self, d, query: str) -> dict | None:
-        """The playlist in George's library that `query` names, or None. Spelling and emoji don't matter
-        ("favorite songs" finds "Favourite Songs"); an exact name wins, else a single playlist containing it."""
+        """The playlist in George's library that `query` names, or None."""
         if not getattr(d, "ma_entry", None):
             return None
         try:
             res = await self.home.music_library(d.ma_entry, "playlist", limit=500)
         except HomeError:
             return None
+        return next(iter(self._playlists_named(res, query)), None)
+
+    @staticmethod
+    def _playlists_named(res: dict | None, query: str) -> list[dict]:
+        """The playlist in his library that `query` names: none if it isn't clear, several only if they share the name.
+        Spelling and emoji don't matter ("favorite songs" finds "Favourite Songs"); an exact name wins, else a single
+        playlist containing it."""
         want = _norm_name(re.sub(r"^(my|the)\s+|\s+playlist$", "", query.strip(), flags=re.I))
         if not want:
-            return None
+            return []
         items = [x for x in (res or {}).get("items") or [] if x.get("uri") and x.get("name")]
         exact = [x for x in items if _norm_name(x["name"]) == want]
         if exact:   # "X." before "X", if he has both
-            return next((x for x in exact if x["name"].strip() == query.strip()), exact[0])
+            return [x for x in exact if x["name"].strip() == query.strip()] or exact
         part = [x for x in items if re.search(rf"\b{re.escape(want)}\b", _norm_name(x["name"]))]
         if len(part) == 1:
-            return part[0]
+            return part
         # A small slip ("pink pilates princes mix"): the clearly closest of his own playlists, if it's close enough.
         ranked = sorted(((name_score(want, x["name"]), x) for x in (part or items)), key=lambda p: -p[0])
         if ranked and ranked[0][0] >= PLAYLIST_CLOSE and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.1):
-            return ranked[0][1]
-        return None
+            return [ranked[0][1]]
+        return []
 
     # ---------- Spotify through Music Assistant: search, library, queue, like, volume, seek ----------
     def _music_player(self, target: str | None, need: str = "search"):
@@ -1177,8 +1197,10 @@ class Actions:
         if err:
             return err
         lines = []
+        self._offer([x for x in ((res or {}).get("tracks") or [])[:6] if isinstance(x, dict) and x.get("uri")])
         for key, label in (("tracks", "Songs"), ("albums", "Albums"), ("artists", "Artists"), ("playlists", "Playlists"), ("radio", "Radio")):
-            items = [_item(x) for x in (res or {}).get(key) or []][:6]
+            items = [_item(x) + (f" uri={x['uri']}" if key == "tracks" and isinstance(x, dict) and x.get("uri") else "")
+                     for x in ((res or {}).get(key) or [])[:6]]
             if items:
                 lines.append(f"{label}: " + "; ".join(items))
         return Result(f"Spotify results for '{query}': " + (" | ".join(lines) if lines else "nothing found."), [HA, "Spotify"])
@@ -1244,6 +1266,73 @@ class Actions:
             return fail(f"Nothing is playing on {d.name}.", [HA, d.name])
         song = d.track or "this song"
         return await self._do([self.home.press(d.like_button)], [HA, d.name], f"Saved {song} to your favourites.")
+
+    async def add_to_playlist(self, playlist: str, uri: str = "", target: str | None = None) -> Result:
+        """Add the song playing now (or one Claude was shown, by its uri) to one of George's own playlists, then look in the
+        playlist to see if it's really there. If the name doesn't clearly mean one playlist, nothing is added."""
+        playlist = " ".join(str(playlist or "").split())[:200]
+        if not playlist:
+            return fail("Add it to which playlist?")
+        d, err = self._music_player(target, need="playlists")
+        if err:
+            return err
+        route = [HA, "Spotify"]
+        if uri:
+            if uri not in self._songs or "://track/" not in uri:
+                return fail("Nothing was added: that uri isn't a song from music_search, play_music or music_history.", route)
+            label = self._songs[uri]
+        else:
+            if not d.playing:
+                return fail(f"Nothing was added: nothing is playing on {d.name}.", route)
+            q, err = await self._ask(self.home.music_queue(d.id), route)
+            if err:
+                return err
+            now = ((q or {}).get("current_item") or {}).get("media_item") or {}
+            uri, label = now.get("uri") or "", song_label(now)
+            if "://track/" not in uri:
+                return fail(f"Nothing was added: what's on {d.name} isn't a song that can go in a playlist.", route)
+        res, err = await self._ask(self.home.music_library(d.ma_entry, "playlist", limit=500), route)
+        if err:
+            return err
+        found = self._playlists_named(res, playlist)
+        if len(found) != 1:
+            every = [x["name"] for x in (res or {}).get("items") or [] if x.get("name")]
+            close = sorted(every, key=lambda n: -name_score(playlist, n))[:5]
+            return fail(f"Nothing was added: '{playlist}' doesn't clearly match one of George's playlists. "
+                        + (f"Closest (exact names): {'; '.join(close)}. Ask him which he means." if close else "He has none."), route)
+        name, (where, _, pid) = found[0]["name"], found[0]["uri"].partition("://playlist/")
+        if where != "library" or not pid:
+            return fail(f"Nothing was added: {name} isn't in his Music Assistant library.", route)
+        song, err = await self._ask(self.home.song(uri), route)
+        if err:
+            return err
+        before, err = await self._ask(self.home.playlist_tracks(pid), route)
+        if err:
+            return err
+        if any(same_song(song, x) for x in before):
+            return Result(f"{label} was already in {name}, so nothing was added.", route)
+        refused = checked = False
+        try:
+            await self.home.add_to_playlist(pid, uri)
+        except HomeError as e:   # it may have gone in all the same (a slow answer), so look anyway
+            log.warning("couldn't add to a playlist: %s", e)
+            refused = True
+        tries, every = PLAYLIST_CHECK
+        for i in range(tries):
+            if i:
+                await self._sleep(every)
+            try:
+                tracks = await self.home.playlist_tracks(pid)
+            except HomeError:
+                continue
+            checked = True
+            if any(same_song(song, x) for x in tracks):
+                return Result(f"Added {label} to {name}. Checked: it's in the playlist.", route, changed=True)
+        if not checked:
+            return fail(f"Not confirmed: I couldn't look in {name} afterwards, so {label} may or may not be in it.", route)
+        why = "Music Assistant couldn't add it (it may be a playlist he follows, not his own)" if refused else \
+            "Music Assistant accepted it, but it isn't showing there"
+        return fail(f"{label} isn't in {name}: {why}.", route)
 
     async def set_volume(self, percent: int, target: str | None = None) -> Result:
         try:

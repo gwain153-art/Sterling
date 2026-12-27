@@ -58,6 +58,8 @@ class Settings:
     host_socket: Path | None = None  # the host helper (deploy/host-helper.py): restarts, settings, the browser
     browser_cdp: str = "http://127.0.0.1:9333"   # Sterling's own Chrome window, started by the host helper
     look: str = "new"              # which screens to serve: "new", or "classic" for the ones before the 3D room
+    ma_url: str = "http://localhost:8095"   # Music Assistant itself: only for adding to playlists, which Home Assistant can't do
+    ma_token: str = ""             # a long-lived token made in Music Assistant. Empty: no adding to playlists
 
     @property
     def demo(self) -> bool:
@@ -110,4 +112,6 @@ def load_settings() -> Settings:
         deep_model=os.getenv("STERLING_DEEP_MODEL", "").strip() or "claude-opus-5-5",
         host_socket=Path(os.getenv("DATA_DIR", root / "data")) / "host" / "helper.sock",
         look="classic" if os.getenv("LOOK", "").strip().lower() == "classic" else "new",
+        ma_url=os.getenv("MA_URL", "").strip().rstrip("/") or "http://localhost:8095",
+        ma_token=os.getenv("MA_TOKEN", "").strip(),
     )
