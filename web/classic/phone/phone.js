@@ -308,7 +308,7 @@ for (const [form, kind] of [["addRule", "rule"], ["addFact", "fact"]]) {
 // George talks (or types, or dictates with the keyboard's mic) and Sterling writes it down; "End and save" tidies it
 // into notes with a short title. Past entries newest first, searched by words and/or date; tap one for the notes and
 // what he actually said. "Start my work journal" and "end journal" work by voice and in chat too.
-let journal = {on: false, lines: []}, jMode = "";
+let journal = {on: false, lines: []}, jMode = "", jReading = 0;   // jReading: the past entry last opened
 const JNOW = {
   off: `<p class="hint">Say "start my work journal" to Sterling, or tap Start. Say "end journal" when you're done.</p><button class="newchat" data-j="start">Start an entry</button>`,
   busy: `<div class="none">Writing up your notes…</div>`,
@@ -331,6 +331,7 @@ function renderJournalList(m) {
     : `<div class="none">${m.q || m.day ? "No entries match that." : "No entries yet."}</div>`;
 }
 function renderEntry(e) {
+  jReading = e.id;
   $("jeT").textContent = e.title;
   $("jeBody").innerHTML = `<p class="jwhen">${esc(e.when)}</p><div class="jnotes">${esc(e.notes)}</div>`
     + `<details class="jtrans"><summary>Original transcript</summary><p>${esc(e.transcript)}</p></details>`;
@@ -439,7 +440,10 @@ link.on("state", render)
   .on("memory", renderMemory)
   .on("journal_list", renderJournalList)
   .on("journal_entry", (m) => renderEntry(m.entry))
-  .on("journal_saved", () => { if ($("journal").classList.contains("open")) listJournal(); })
+  .on("journal_saved", (m) => {   // new, or changed
+    if ($("journal").classList.contains("open")) listJournal();
+    if (m.id === jReading && $("jEntry").classList.contains("open")) link.send({t: "journal", op: "open", id: m.id});
+  })
   .on("proactive", (m) => {
     if (!shown) addMsg("sterling", m.text, ["Unprompted"]);
     caption(m.text);

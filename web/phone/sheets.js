@@ -93,7 +93,7 @@ export function makeSheets({send, toast}) {
   // ---------- the work journal ----------
   // George talks (or types, or dictates with the keyboard's microphone) and Sterling writes it down; "End and save" tidies
   // it into notes with a short title. "Start my work journal" and "end journal" work by voice and in chat too.
-  let entry = {on: false, lines: []}, drawn = "";
+  let entry = {on: false, lines: []}, drawn = "", reading = 0;   // reading: the past entry last opened
   const NOW = {
     off: `<p class="hint">Say "start my work journal" to Sterling, or tap Start. Say "end journal" when you're done.</p><button class="btn go newchat" data-j="start">Start an entry</button>`,
     busy: none("Writing up your notes"),
@@ -140,10 +140,15 @@ export function makeSheets({send, toast}) {
         || none(m.q || m.day ? "No entries match that" : "No entries yet");
     },
     entry(e) {
+      reading = e.id;
       $("jeT").textContent = e.title;
       $("jeBody").innerHTML = `<p class="jwhen">${esc(e.when)}</p><div class="jnotes">${esc(e.notes)}</div><details class="jtrans"><summary>What you said</summary><p>${esc(e.transcript)}</p></details>`;
       show("jEntry");
     },
-    saved() { if ($("journal").classList.contains("open")) listJournal(); },
+    /** An entry is new or has been changed. */
+    saved(m) {
+      if ($("journal").classList.contains("open")) listJournal();
+      if (m.id === reading && $("jEntry").classList.contains("open")) send({t: "journal", op: "open", id: m.id});
+    },
   };
 }

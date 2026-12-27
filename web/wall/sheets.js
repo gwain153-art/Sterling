@@ -101,7 +101,7 @@ export function makeSheets({send, onChange = () => {}}) {
       jMode = m; $("jBar").innerHTML = JBAR[m];
       if (m !== "off") jShown = null;
     }
-    const key = `${m}|${jShown ? jShown.id : ""}|${(journal.lines || []).length}|${journal.jabra}`;
+    const key = `${m}|${jShown ? `${jShown.id}|${jShown.title}|${jShown.notes}` : ""}|${(journal.lines || []).length}|${journal.jabra}`;
     if (key === jDrawn) return;   // nothing new: keep his place in a long entry
     jDrawn = key;
     if (m === "busy") { $("jHead").textContent = "Writing up your notes"; $("jPane").innerHTML = ""; return; }
@@ -140,7 +140,10 @@ export function makeSheets({send, onChange = () => {}}) {
     if (which === "approvals") renderApprovals();
     show(which);
     if (which === "chats") { send({t: "chat", op: "open", id: shown}); renderChats(); $("cIn").focus(); }
-    if (which === "journal") { listJournal(); renderJournal(); }
+    if (which === "journal") {
+      listJournal(); renderJournal();
+      if (jShown) send({t: "journal", op: "open", id: jShown.id});   // it may have been changed since
+    }
   }
   return {
     get open() { return open; },
@@ -176,7 +179,7 @@ export function makeSheets({send, onChange = () => {}}) {
         : `<div class="none">${m.q || m.day ? "No entries match that" : "No entries yet"}</div>`;
     },
     entry(m) { jShown = m.entry; renderJournal(); listJournal(); },
-    saved(m) { if (open === "journal") send({t: "journal", op: "open", id: m.id}); },   // show the notes it just wrote
+    saved(m) { if (open === "journal") send({t: "journal", op: "open", id: m.id}); },   // show the notes it just wrote or changed
     /** A key pressed while a window is open: typing goes there, not to the quick box. True if it was used here. */
     key(e) {
       if (!open) return false;

@@ -290,7 +290,7 @@ link.on("state", render)
   .on("memory", (m) => sheets.memory(m))
   .on("journal_list", (m) => sheets.entries(m))
   .on("journal_entry", (m) => sheets.entry(m.entry))
-  .on("journal_saved", () => sheets.saved());
+  .on("journal_saved", (m) => sheets.saved(m));
 
 // ---------- buttons ----------
 $("talkB").innerHTML = ICON.mic;

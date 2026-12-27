@@ -1,4 +1,5 @@
 """The work journal: start it by voice or on a screen, talk, end it, and it's saved tidied, with the transcript."""
+import asyncio
 import datetime as dt
 import json
 import time
@@ -179,6 +180,100 @@ async def test_sterling_can_be_asked_about_past_entries():
     assert not (await hub.brain._tool("journal", {"date": "last tuesday"})).ok
     rec = await hub.brain._tool("recall", {"query": "rota"})
     assert "Work journal entries" in rec.reply and "Rota problems" in rec.reply
+
+
+def two_entries(hub):
+    day = dt.datetime(2026, 12, 1, 18, 30).timestamp()
+    a = hub.mem.add_journal("Rota problems", "The rotor has gaps on Fridays.\nAsked Jon about it.", "the rotor has gaps", ts=day)
+    return a, hub.mem.add_journal("Handover", "Handover was quick. Jon was late and Jon's notes were missing.", "handover was quick", ts=day + 86400 * 3)
+
+
+@pytest.mark.asyncio
+async def test_a_word_is_corrected_and_every_journal_view_is_told():
+    hub = make()
+    a, _ = two_entries(hub)
+    wall, phone = await joined(hub, "wall"), await joined(hub, "phone")
+    r = await hub.brain._tool("journal_edit", {"action": "correct", "date": "2026-12-01", "wrong": "rotor", "right": "rota"})
+    e = hub.mem.journal_entry(a)
+    assert e["notes"] == "The rota has gaps on Fridays.\nAsked Jon about it." and e["transcript"] == "the rotor has gaps"
+    assert r.ok and r.changed and r.reply.endswith(f"It now says, exactly:\n{e['title']}\n{e['notes']}")
+    assert r.actions == [{"r": 'Corrected "rotor" to "rota" in the journal entry of Tue 01 Dec 2026, 18:30.', "ok": True}]
+    assert hub.mem.last_journal_edit(a)["notes"].startswith("The rotor has gaps")     # the original is kept
+    for _ in range(5):
+        await asyncio.sleep(0)
+    for c in (wall, phone):
+        assert c.ws.of("journal_saved")[-1]["id"] == a
+        await hub.handle(c, {"t": "journal", "op": "open", "id": a})
+        assert c.ws.of("journal_entry")[-1]["entry"]["notes"] == e["notes"]
+        await hub.handle(c, {"t": "journal", "op": "list"})
+        assert c.ws.of("journal_list")[-1]["entries"][1]["preview"].startswith("The rota has gaps")
+
+
+@pytest.mark.asyncio
+async def test_a_phrase_there_twice_or_not_at_all_changes_nothing_unless_he_means_them_all():
+    hub = make()
+    _, b = two_entries(hub)
+    before = hub.mem.journal_entry(b)
+    fix = {"action": "correct", "query": "handover", "wrong": "jon", "right": "John"}
+    r = await hub.brain._tool("journal_edit", fix)
+    assert not r.ok and "2 times" in r.reply and hub.mem.journal_entry(b) == before
+    r = await hub.brain._tool("journal_edit", {**fix, "wrong": "Jo"})                 # whole words only
+    assert not r.ok and "isn't in" in r.reply and hub.mem.journal_entry(b) == before
+    assert (await hub.brain._tool("journal_edit", {**fix, "every": True})).ok
+    assert hub.mem.journal_entry(b)["notes"] == "Handover was quick. John was late and John's notes were missing."
+
+
+@pytest.mark.asyncio
+async def test_a_line_is_added_to_the_end():
+    hub = make()
+    a, _ = two_entries(hub)
+    r = await hub.brain._tool("journal_edit", {"action": "add", "query": "fridays", "line": "Sorted it on Monday."})
+    notes = "The rotor has gaps on Fridays.\nAsked Jon about it.\nSorted it on Monday."
+    assert r.ok and hub.mem.journal_entry(a)["notes"] == notes and r.reply.endswith(notes)
+    assert not (await hub.brain._tool("journal_edit", {"action": "add", "query": "fridays"})).ok
+
+
+@pytest.mark.asyncio
+async def test_an_unclear_entry_or_none_changes_nothing():
+    hub = make()
+    a, b = two_entries(hub)
+    before = hub.mem.journal()
+    add = {"action": "add", "line": "One more thing."}
+    r = await hub.brain._tool("journal_edit", {**add, "date": "2026-12", "query": "jon"})
+    assert not r.ok and "Which one?" in r.reply
+    assert f'entry {a}, Tue 01 Dec 2026, 18:30, "Rota problems"' in r.reply and f'entry {b}, Fri 04 Dec 2026, 18:30, "Handover"' in r.reply
+    for args in ({"query": "penguins"}, {"date": "2026-11-30"}, {"entry": 999}, {"date": "last tuesday"}, {}):
+        assert not (await hub.brain._tool("journal_edit", {**add, **args})).ok
+    assert hub.mem.journal() == before and hub.mem.last_journal_edit() is None
+    assert (await hub.brain._tool("journal_edit", {**add, "entry": b})).ok           # he's said which
+    assert hub.mem.journal_entry(b)["notes"].endswith("\nOne more thing.")
+
+
+@pytest.mark.asyncio
+async def test_the_last_change_is_undone_then_the_one_before():
+    hub = make()
+    a, b = two_entries(hub)
+    undo = {"action": "undo"}
+    assert "no journal change to undo" in (await hub.brain._tool("journal_edit", undo)).reply
+    before = hub.mem.journal()
+    await hub.brain._tool("journal_edit", {"action": "correct", "entry": a, "wrong": "rota problems", "right": "rota gaps"})
+    assert hub.mem.journal_entry(a)["title"] == "Rota gaps"                          # the title too, with its capital
+    await hub.brain._tool("journal_edit", {"action": "add", "entry": a, "line": "Extra."})
+    r = await hub.brain._tool("journal_edit", undo)
+    assert r.ok and "Extra." not in r.reply and hub.mem.journal_entry(a)["title"] == "Rota gaps"
+    assert not (await hub.brain._tool("journal_edit", {**undo, "entry": b})).ok      # that one was never changed
+    assert (await hub.brain._tool("journal_edit", {**undo, "date": "2026-12-01"})).ok
+    assert hub.mem.journal() == before and not (await hub.brain._tool("journal_edit", undo)).ok
+
+
+def test_the_screens_refresh_an_entry_that_is_open():
+    c = TestClient(create_app(settings(pin=""), memory=Memory(":memory:"), background=False))
+    for js in ("wall/sheets.js", "classic/wall/wall.js"):
+        src = c.get(f"/s/{js}").text
+        assert "${jShown.id}|${jShown.title}|${jShown.notes}" in src                 # new words are drawn, not taken for the same entry
+        assert 'if (jShown) ' in src and "it may have been changed since" in src
+    assert "m.id === reading" in c.get("/s/phone/sheets.js").text and "sheets.saved(m)" in c.get("/s/phone/phone.js").text
+    assert "m.id === jReading" in c.get("/s/classic/phone/phone.js").text
 
 
 def test_the_recall_index_holds_journal_entries():

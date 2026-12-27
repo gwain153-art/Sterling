@@ -115,7 +115,7 @@ function renderJournal() {
     jMode = m; $("jBar").innerHTML = JBAR[m];
     if (m !== "off") jShown = null;
   }
-  const key = `${m}|${jShown ? jShown.id : ""}|${(journal.lines || []).length}|${journal.jabra}`;
+  const key = `${m}|${jShown ? `${jShown.id}|${jShown.title}|${jShown.notes}` : ""}|${(journal.lines || []).length}|${journal.jabra}`;
   if (key === jDrawn) return;   // nothing new: keep his place in a long entry
   jDrawn = key;
   if (m === "busy") { $("jHead").textContent = "Writing up your notes…"; $("jPane").innerHTML = ""; return; }
@@ -141,7 +141,10 @@ function renderJournalList(m) {
   $("jList").innerHTML = m.entries.length ? m.entries.map((e) => `<div class="citem${jShown && jShown.id === e.id ? " cur" : ""}"><button class="copen" data-je="${e.id}"><b>${esc(e.title)}</b><small>${esc(e.when)}</small></button></div>`).join("")
     : `<div class="none">${m.q || m.day ? "No entries match that." : "No entries yet."}</div>`;
 }
-function openJournal() { closeChats(); closeApprovals(); $("jSheet").hidden = false; listJournal(); renderJournal(); }
+function openJournal() {
+  closeChats(); closeApprovals(); $("jSheet").hidden = false; listJournal(); renderJournal();
+  if (jShown) link.send({t: "journal", op: "open", id: jShown.id});   // it may have been changed since
+}
 function closeJournal() { $("jSheet").hidden = true; document.activeElement?.blur(); }
 
 let capTimer;
@@ -346,7 +349,7 @@ link.on("state", render)
   })
   .on("journal_list", renderJournalList)
   .on("journal_entry", (m) => { jShown = m.entry; renderJournal(); listJournal(); })
-  .on("journal_saved", (m) => { if (jOpen()) link.send({t: "journal", op: "open", id: m.id}); })   // show the notes it just wrote
+  .on("journal_saved", (m) => { if (jOpen()) link.send({t: "journal", op: "open", id: m.id}); })   // show the notes it just wrote or changed
   .on("toast", (m) => { if (jOpen()) caption("", m.text, 5000); })
   .on("upgrade", (m) => { orb.lightRoute(["Claude Code"]); caption("", m.text); })
   .on("reminder", (m) => { orb.lightRoute(["Reminders"]); caption("", `Reminder: ${m.text}`); })

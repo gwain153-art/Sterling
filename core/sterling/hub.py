@@ -150,6 +150,7 @@ class Hub:
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.journal = Journal(memory, self.brain, settings)
         self.brain.journal = self.journal
+        self.journal.on_edit = lambda jid: self._background(self.journal_saved(jid))
         self.recall = None
         if settings.recall and getattr(self.brain, "recall", None) is None:
             self.recall = Recall(memory, Embedder(settings.embed_models), settings.vault_dir, settings.vault_quiet)
@@ -900,17 +901,21 @@ class Hub:
         else:
             r, jid = await self.journal.end()
             if jid is not None:
-                await self.to("wall", {"t": "journal_saved", "id": jid})
-                await self.to("phone", {"t": "journal_saved", "id": jid})
-                if self.recall is not None:
-                    async def index():
-                        try:
-                            await asyncio.to_thread(self.recall.sync, ("journal",), False)
-                        except Exception:
-                            log.exception("recall index of the journal failed")
-                    self._background(index())
+                await self.journal_saved(jid)
         await self._to_voice({"t": "journal", "on": self.journal.jabra})
         return r
+
+    async def journal_saved(self, jid: int) -> None:
+        """An entry is new or has been changed: the Journal views show it, and the recall index takes it in."""
+        await self.to("wall", {"t": "journal_saved", "id": jid})
+        await self.to("phone", {"t": "journal_saved", "id": jid})
+        if self.recall is not None:
+            async def index():
+                try:
+                    await asyncio.to_thread(self.recall.sync, ("journal",), False)
+                except Exception:
+                    log.exception("recall index of the journal failed")
+            self._background(index())
 
     async def journal_op(self, c: Client, msg: dict) -> None:
         """The Work journal section on the wall and the phone: start, add to, end or throw away an entry;

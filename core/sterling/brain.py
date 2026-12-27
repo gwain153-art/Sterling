@@ -189,7 +189,7 @@ def step_label(name: str, args: dict) -> str:
     return f"{words}: {q}" if q else words
 
 
-STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "journal": "Reading your work journal", "calendar": "Checking the calendar", "calendar_find": "Checking the calendar",
+STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "journal": "Reading your work journal", "journal_edit": "Changing your work journal", "calendar": "Checking the calendar", "calendar_find": "Checking the calendar",
          "calendar_add": "Adding to the calendar", "calendar_change": "Changing the calendar", "calendar_delete": "Deleting from the calendar",
          "email_search": "Searching email", "email_read": "Reading an email", "email_tidy": "Tidying email", "email_draft": "Writing a draft", "email_send": "Writing an email for your OK",
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
@@ -345,6 +345,20 @@ MEMORY_TOOLS = [
          "date": {"type": "string", "description": "YYYY-MM-DD for one day, or YYYY-MM for a month."},
          "query": {"type": "string", "description": "Words that must all be in the entry."},
          "limit": {"type": "integer", "minimum": 1, "maximum": 20}}}},
+    {"name": "journal_edit", "description": "Change a saved work journal entry, only when George asks: correct a phrase in it, add a line to "
+     "its end, or undo the last change. Find it by date, by keywords, or both, as with journal. If more than one matches, nothing is "
+     "changed and you get them with their dates: ask him which, then give its entry number. Afterwards read the changed part back to him "
+     "word for word from the result. The journal shows on the wall too, even what's added from a private chat: tell him so before adding from one.",
+     "input_schema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["correct", "add", "undo"], "description": "undo with no entry given undoes the latest change to any entry."},
+         "date": {"type": "string", "description": "YYYY-MM-DD for one day, or YYYY-MM for a month."},
+         "query": {"type": "string", "description": "Words that must all be in the entry as it is now."},
+         "entry": {"type": "integer", "description": "Its number, from an earlier result that found several."},
+         "wrong": {"type": "string", "description": "correct: the words to replace, as they are in the entry."},
+         "right": {"type": "string", "description": "correct: what they should be."},
+         "every": {"type": "boolean", "description": "correct: true to replace them everywhere in the entry, if they're there more than once."},
+         "line": {"type": "string", "description": "add: the line, in his own words."}},
+         "required": ["action"]}},
 ]
 
 
@@ -934,9 +948,16 @@ class Brain:
             return self._memory_tool(name, args)
         if name == "recall":
             return await self._recall(str(args.get("query", "")), quiet)
-        if name == "journal":
+        if name in ("journal", "journal_edit"):
             from .journal import Journal   # late import: journal imports actions
             j = self.journal or Journal(self.mem, self, self.s)
+            if name == "journal_edit":
+                try:
+                    entry = int(args["entry"]) if args.get("entry") is not None else None
+                except (TypeError, ValueError):
+                    return Result("Nothing changed: give the entry's number.", ok=False)
+                words = {k: str(args.get(k) or "") for k in ("query", "wrong", "right", "line")}
+                return j.edit(str(args.get("action") or ""), day=str(args.get("date") or ""), entry=entry, every=args.get("every") is True, **words)
             try:
                 limit = int(args.get("limit") or 5)
             except (TypeError, ValueError):

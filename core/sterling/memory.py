@@ -45,6 +45,7 @@ create table if not exists ideas(id integer primary key, batch real, title text,
 create table if not exists missed(id integer primary key, ts real, text text);
 create table if not exists chats(id integer primary key, title text default '', created real, updated real, private integer default 0);
 create table if not exists journal(id integer primary key, ts real, title text, notes text, transcript text);
+create table if not exists journal_edits(id integer primary key, ts real, jid integer, title text, notes text);
 create table if not exists failures(id integer primary key, ts real, kind text, what text, request text default '');
 create table if not exists pending(id integer primary key, ts real, text text, done integer default 0);
 create table if not exists played(id integer primary key, ts real, title text, artist text, album text, uri text, how text default '', private integer default 0);
@@ -455,6 +456,20 @@ class Memory:
     def journal_entry(self, jid: int) -> dict | None:
         row = self._q("select * from journal where id=?", (jid,)).fetchone()
         return dict(row) if row else None
+
+    def change_journal(self, jid: int, title: str, notes: str) -> None:
+        """New words for an entry. The ones it had are kept first (journal_edits), so the change can be undone."""
+        self._q("insert into journal_edits(ts,jid,title,notes) select ?,id,title,notes from journal where id=?", (time.time(), jid))
+        self._q("update journal set title=?, notes=? where id=?", (title, notes, jid))
+
+    def last_journal_edit(self, jid: int | None = None) -> dict | None:
+        """The newest change (to that entry, or to any), with the words from before it."""
+        row = self._q("select * from journal_edits where ? is null or jid=? order by id desc limit 1", (jid, jid)).fetchone()
+        return dict(row) if row else None
+
+    def undo_journal_edit(self, edit: dict) -> None:
+        self._q("update journal set title=?, notes=? where id=?", (edit["title"], edit["notes"], edit["jid"]))
+        self._q("delete from journal_edits where id=?", (edit["id"],))
 
     # ---------- requests Sterling couldn't do because the device isn't connected (newest 20 only) ----------
     def add_missed(self, text: str) -> None:

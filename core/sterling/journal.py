@@ -9,6 +9,9 @@ At the end, Claude tidies the transcript into notes in his own plain words and g
 saved with the date and time, the notes and the original transcript (memory.py, table `journal`), and goes into
 the recall index so Sterling can be asked about it. Without Claude the transcript is saved as it is.
 
+A saved entry can be corrected or added to through Claude (`edit`). Only the title and notes change, never the
+transcript, and the words from before each change are kept (table `journal_edits`) so it can be undone.
+
 The open entry is kept in memory's kv too, so a restart in the middle of one loses nothing.
 """
 from __future__ import annotations
@@ -29,6 +32,9 @@ MAX_TOKENS = 8000
 MAX_CHARS = 60000          # the most one entry's transcript keeps
 TITLE_WORDS = 7
 OPEN_KEY = "journal_open"
+DAY = re.compile(r"\d{4}-\d{2}(-\d{2})?")
+BAD_DAY = "Give the date as YYYY-MM-DD, or YYYY-MM for a month."
+CANDIDATES = 10            # the most entries named when it isn't clear which one he means
 
 SYSTEM = """You turn George's spoken work journal into tidy notes. He dictated it, so the transcript has filler words,
 false starts, repeats and speech-to-text mistakes.
@@ -62,6 +68,16 @@ def plain_title(text: str) -> str:
     return (t[:1].upper() + t[1:]) if t else "Journal entry"
 
 
+def swap(text: str, wrong: str, right: str) -> tuple[str, int]:
+    """The text with a phrase replaced (whole words, any capitals), and how many times it was there."""
+    words = r" +".join(re.escape(w) for w in wrong.split())
+    pattern = r"(?<!\w)" + re.sub("['’]", "['’]", words) + r"(?!\w)"
+
+    def new(m: re.Match) -> str:   # one that starts a sentence keeps its capital
+        return right[:1].upper() + right[1:] if m[0][:1].isupper() and wrong[:1].islower() else right
+    return re.subn(pattern, new, text, flags=re.I)
+
+
 def item(e: dict) -> dict:
     """An entry as a list shows it."""
     return {"id": e["id"], "title": e["title"], "when": when(e["ts"]), "ts": e["ts"],
@@ -80,6 +96,7 @@ class Journal:
         self.lines: list[str] = []
         self.since: float | None = None
         self.busy = False           # writing up the notes
+        self.on_edit = None         # called with the id of an entry that's been changed, set by the hub
         try:
             saved = json.loads(self.mem.get(OPEN_KEY, "") or "null")
         except ValueError:
@@ -178,9 +195,68 @@ class Journal:
     def search(self, query: str = "", day: str = "", limit: int = 5) -> Result:
         """Claude's journal tool: entries by keyword and/or date, newest first, with their notes."""
         day = (day or "").strip()
-        if day and not re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", day):
-            return fail("Give the date as YYYY-MM-DD, or YYYY-MM for a month.")
+        if day and not DAY.fullmatch(day):
+            return fail(BAD_DAY)
         found = self.mem.journal(query, day, limit=max(1, min(limit, 20)))
         if not found:
             return Result("No work journal entries match that.")
         return Result("\n\n".join(f"[{when(e['ts'])}] {e['title']}\n{with_dates(e['notes'][:3000])}" for e in found))
+
+    def edit(self, action: str, query: str = "", day: str = "", entry: int | None = None, wrong: str = "", right: str = "",
+             line: str = "", every: bool = False) -> Result:
+        """Claude's journal_edit tool: correct a phrase in one saved entry, add a line to its end, or undo the last change.
+        The entry is found as search finds it, or by the number given when several matched."""
+        query, day = query.strip(), day.strip()
+        wrong, right, line = (" ".join(x.split()) for x in (wrong, right, line))
+        if action not in ("correct", "add", "undo"):
+            return fail("Nothing changed: the action is correct, add or undo.")
+        if action == "correct" and not (wrong and right):
+            return fail("Nothing changed: give the words that are wrong and what they should be.")
+        if action == "add" and not line:
+            return fail("Nothing changed: there's no line to add.")
+        if day and not DAY.fullmatch(day):
+            return fail(BAD_DAY)
+        if entry is not None:
+            found = [e for e in [self.mem.journal_entry(entry)] if e]
+        elif query or day:
+            found = self.mem.journal(query, day)
+        elif action == "undo":
+            last = self.mem.last_journal_edit()
+            if last is None:
+                return fail("There's no journal change to undo.")
+            found = [e for e in [self.mem.journal_entry(last["jid"])] if e]
+        else:
+            return fail("Nothing changed: which entry? Give its date, words from it, or both.")
+        if not found:
+            return fail("Nothing changed: no work journal entries match that.")
+        if len(found) > 1:
+            more = f"; and {len(found) - CANDIDATES} more" if len(found) > CANDIDATES else ""
+            return fail("Nothing changed: more than one entry matches: " + "; ".join(
+                f"entry {e['id']}, {when(e['ts'])}, \"{e['title']}\"" for e in found[:CANDIDATES]) + more + ". Which one?")
+        e = found[0]
+        name = f"the journal entry of {when(e['ts'])}"
+        if action == "undo":
+            last = self.mem.last_journal_edit(e["id"])
+            if last is None:
+                return fail(f"Nothing changed: {name} has no change to undo.")
+            self.mem.undo_journal_edit(last)
+            done = f"Undid the last change to {name}."
+        elif action == "add":
+            self.mem.change_journal(e["id"], e["title"], f"{e['notes'].rstrip()}\n{line}")
+            done = f"Added a line to {name}."
+        else:
+            (title, a), (notes, b) = swap(e["title"], wrong, right), swap(e["notes"], wrong, right)
+            if not a + b:
+                return fail(f"Nothing changed: \"{wrong}\" isn't in {name}. Read it with journal for its exact words.")
+            if a + b > 1 and not every:
+                return fail(f"Nothing changed: \"{wrong}\" is in {name} {a + b} times, counting its title. Give a longer phrase for "
+                            "one of them, or set every to true to correct them all.")
+            if (title, notes) == (e["title"], e["notes"]):
+                return fail(f"Nothing changed: {name} already says that.")
+            self.mem.change_journal(e["id"], title, notes)
+            done = f"Corrected \"{wrong}\" to \"{right}\" in {name}."
+        if self.on_edit:
+            self.on_edit(e["id"])
+        now = self.mem.journal_entry(e["id"])   # read back from what was saved
+        return Result(f"{done} It now says, exactly:\n{now['title']}\n{now['notes']}", ["Journal"], changed=True,
+                      actions=[{"r": done, "ok": True}])
