@@ -49,8 +49,10 @@ create table if not exists journal_edits(id integer primary key, ts real, jid in
 create table if not exists failures(id integer primary key, ts real, kind text, what text, request text default '');
 create table if not exists pending(id integer primary key, ts real, text text, done integer default 0);
 create table if not exists played(id integer primary key, ts real, title text, artist text, album text, uri text, how text default '', private integer default 0);
+create table if not exists alarm_history(id integer primary key, ts real, what text, alarm text, cause text);
 """
 PLAYED_KEEP = 500
+ALARM_HISTORY_KEEP = 200
 JOURNAL_LIST = 200        # the most entries one list on a screen shows
 MISSED_KEEP = 20
 FAILURES_KEEP = 200
@@ -169,6 +171,23 @@ class Memory:
 
     def set(self, k: str, v) -> None:
         self._q("insert into kv(k,v) values(?,?) on conflict(k) do update set v=excluded.v", (k, str(v)))
+
+    # ---------- alarms: the list, its last good copy, and what happened to each ----------
+    def save_alarms(self, alarms: str, events=()) -> None:
+        """The list, its copy and the history (what, alarm, cause) in one go: all of it is saved, or none of it."""
+        with self.lock, self.db:
+            for k in ("alarms", "alarms_good"):
+                self.db.execute("insert into kv(k,v) values(?,?) on conflict(k) do update set v=excluded.v", (k, alarms))
+            self.db.executemany("insert into alarm_history(ts,what,alarm,cause) values(?,?,?,?)", [(time.time(), *e) for e in events])
+            self.db.execute("delete from alarm_history where id not in (select id from alarm_history order by id desc limit ?)",
+                            (ALARM_HISTORY_KEEP,))
+
+    def add_alarm_history(self, what: str, alarm: str, cause: str) -> None:
+        self._q("insert into alarm_history(ts,what,alarm,cause) values(?,?,?,?)", (time.time(), what, alarm, cause))
+
+    def alarm_history(self, limit: int = 15) -> list[dict]:
+        """Newest first."""
+        return [dict(r) for r in self._q("select ts,what,alarm,cause from alarm_history order by id desc limit ?", (limit,)).fetchall()]
 
     # ---------- chat ----------
     def log(self, device: str, role: str, text: str, private: bool = False, kind: str = "chat",

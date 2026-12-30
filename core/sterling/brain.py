@@ -592,7 +592,8 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "music": {"type": "string", "description": "A Spotify song or playlist to wake to. Leave out for the default alarm music."},
                           "default": {"type": "boolean", "description": "Also make this music the default for alarms."}, **_LOUD},
                           "required": ["time"]}})
-        tools.append({"name": "list_alarms", "description": "List George's alarms, numbered soonest first.",
+        tools.append({"name": "list_alarms", "description": "List George's alarms, numbered soonest first, then the recent history: each one set, changed, cancelled, "
+                      "gone off, expired or put back, when and why. Answer 'why didn't my alarm go off' from that history, never from a guess.",
                       "input_schema": {"type": "object", "properties": {}}})
         tools.append({"name": "change_alarm", "description": "Change an alarm George already has, instead of setting a new one. Give only what changes: the rest stays as it was. "
                       "Days make it repeat; a date makes it a one-off, so a repeating alarm stops repeating. If more than one matches, nothing changes: ask him which. "
@@ -1024,7 +1025,9 @@ class Brain:
             return self.a.set_alarm(args.get("time", ""), args.get("date") or None, days if isinstance(days, list) else None,
                                     args.get("music"), args.get("default") is True, volume=args.get("volume"))
         if name == "list_alarms":
-            return self.a.list_alarms()
+            r = self.a.list_alarms()
+            r.reply += self.a.alarm_history()
+            return r
         if name == "change_alarm":
             days = args.get("days")
             return self.a.change_alarm(args.get("alarm", ""), args.get("time"), args.get("date") or None,

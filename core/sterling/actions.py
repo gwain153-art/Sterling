@@ -555,6 +555,7 @@ class Actions:
         self.on_calendar = lambda: None    # the hub refreshes the wall's calendar panel after an edit
         self.light_commands = 0            # counts every light command, so the hub's away check can tell George made one
         self.cycle: dict | None = None     # the colour cycle running now: {"task", "ids", "seconds"}, in memory only
+        self.alarms_back = self._check_saved_alarms()   # what to say on the wall if alarms had gone missing; the hub clears it
 
     @property
     def room(self):
@@ -2078,13 +2079,44 @@ class Actions:
     def alarms(self) -> list[dict]:
         """Each alarm is one-off {"id", "at": timestamp} or repeating {"id", "time": "HH:MM", "days": [0-6, Monday 0]},
         with "music" (empty: the default) and, for repeating ones, "last": the date it last went off."""
-        try:
-            return json.loads(self.mem.get("alarms", "[]") or "[]")
-        except ValueError:
-            return []
+        saved = self._read_alarms("alarms")
+        return saved if saved is not None else self._read_alarms("alarms_good") or []
 
-    def _save_alarms(self, alarms: list[dict]) -> None:
-        self.mem.set("alarms", json.dumps(alarms))
+    def _read_alarms(self, key: str) -> list[dict] | None:
+        """None if there's no list there or it can't be read, which isn't the same as no alarms."""
+        try:
+            alarms = json.loads(self.mem.get(key) or "null")
+        except ValueError:
+            return None
+        ok = isinstance(alarms, list) and all(isinstance(a, dict) and "id" in a and ("at" in a or ("time" in a and "days" in a)) for a in alarms)
+        return alarms if ok else None
+
+    def _save_alarms(self, alarms: list[dict], *events: tuple[str, str, str]) -> None:
+        """events: (what happened, which alarm, what caused it), for the alarm history."""
+        self.mem.save_alarms(json.dumps(alarms), events)
+
+    def _check_saved_alarms(self) -> str:
+        """At startup: puts back any alarm that's in the last good copy but not in the list. Returns what to tell George, or ""."""
+        saved, good = self._read_alarms("alarms"), self._read_alarms("alarms_good")
+        if saved is None and self.mem.get("alarms"):
+            log.warning("the saved alarms can't be read; %s", "using the last good copy" if good is not None else "there's no copy")
+            self.mem.add_alarm_history("couldn't be read", "the saved list", "found when Sterling started")
+        have = {a["id"] for a in saved or []}
+        lost = [a for a in good or [] if a["id"] not in have]
+        if lost or (saved if saved is not None else good) is not None and saved != good:
+            self._save_alarms((saved or []) + lost, *[("put back", self._alarm_named(a), "missing when Sterling started") for a in lost])
+        if not lost:
+            return ""
+        text = f"Check your alarms: {_and([self._alarm_named(a) for a in lost])} had gone missing, so I put {'it' if len(lost) == 1 else 'them'} back."
+        self.mem.add_pending(text)   # shown in the phone's inbox
+        return text
+
+    def _alarm_named(self, a: dict) -> str:
+        """An alarm as the history has it: with its date, as "tomorrow" would be wrong by the time it's read."""
+        return f"{dt.datetime.fromtimestamp(a['at']).astimezone():%H:%M on %a %d %b}" if "at" in a else self._alarm_when(a)
+
+    def _alarm_cause(self) -> str:
+        return {"phone": "asked on the phone", "wall": "asked at the wall", "voice": "asked by voice"}.get(self.asker[0], "asked")
 
     def alarm_music(self) -> str:
         return self.mem.get("alarm_music", "") or ALARM_MUSIC
@@ -2160,7 +2192,7 @@ class Actions:
             elif t <= now:
                 t += dt.timedelta(days=1)
             a["at"] = t.timestamp()
-        self._save_alarms(alarms + [a])
+        self._save_alarms(alarms + [a], ("set", self._alarm_named(a), self._alarm_cause()))
         return self._alarm_saved(a)
 
     @staticmethod
@@ -2186,6 +2218,7 @@ class Actions:
         a = self._pick_alarm(which, now)
         if isinstance(a, Result):
             return a
+        was = self._alarm_named(a)
         when, music = str(when or "").strip(), " ".join(str(music or "").split())[:200]
         if isinstance(volume := self._alarm_volume(volume), Result):
             return volume
@@ -2225,7 +2258,8 @@ class Actions:
             a["music"] = music
         if volume:
             a["volume"] = volume
-        self._save_alarms([a if x["id"] == a["id"] else x for x in self.alarms()])
+        self._save_alarms([a if x["id"] == a["id"] else x for x in self.alarms()],
+                          ("changed", f"{was}, now {self._alarm_named(a)}", self._alarm_cause()))
         return self._alarm_saved(a)
 
     def list_alarms(self, now: dt.datetime | None = None) -> Result:
@@ -2238,6 +2272,11 @@ class Actions:
                                 f"playing {a.get('music') or self.alarm_music()}{f" at {a['volume']}%" if a.get('volume') else ''}" for i, a in enumerate(alarms, 1)), ["Alarm"],
                       card={"kind": "alarms", "items": [{"title": self._alarm_when(a), "when": ""} for a in alarms]})
 
+    def alarm_history(self) -> str:
+        """For Claude, under the list: what happened to his alarms lately, newest first."""
+        lines = [f"{dt.datetime.fromtimestamp(h['ts']).astimezone():%a %d %b %H:%M}: {h['what']}: {h['alarm']} ({h['cause']})" for h in self.mem.alarm_history()]
+        return "\n\nAlarm history, newest first:\n" + "\n".join(lines) if lines else ""
+
     def alarm_list(self, now: dt.datetime | None = None) -> list[dict]:
         """The alarms for a screen, soonest first: when each next goes off, and which days."""
         now = now or dt.datetime.now().astimezone()
@@ -2249,7 +2288,7 @@ class Actions:
         a = next((x for x in self.alarms() if x["id"] == aid), None)
         if a is None:
             return fail("That alarm isn't there any more.")
-        self._save_alarms([x for x in self.alarms() if x["id"] != aid])
+        self._save_alarms([x for x in self.alarms() if x["id"] != aid], ("cancelled", self._alarm_named(a), self._alarm_cause()))
         return Result(f"Cancelled the alarm for {self._alarm_when(a)}.", ["Alarm"], changed=True)
 
     def _pick_alarm(self, which: str, now: dt.datetime) -> dict | Result:
@@ -2277,33 +2316,34 @@ class Actions:
         """Cancel one alarm by its number in list_alarms or its time (HH:MM), or "all"."""
         alarms = self.alarms()
         if str(which or "").strip().rstrip(".").lower() == "all":
-            self._save_alarms([])
+            self._save_alarms([], *[("cancelled", self._alarm_named(a), f"{self._alarm_cause()}, all of them") for a in alarms])
             return Result(f"Cancelled all {len(alarms)} alarms." if alarms else "There were no alarms set.", ["Alarm"], changed=bool(alarms))
         a = self._pick_alarm(which, now or dt.datetime.now().astimezone())
         if isinstance(a, Result):
             return a
-        self._save_alarms([x for x in alarms if x["id"] != a["id"]])
+        self._save_alarms([x for x in alarms if x["id"] != a["id"]], ("cancelled", self._alarm_named(a), self._alarm_cause()))
         return Result(f"Cancelled the alarm for {self._alarm_when(a)}.", ["Alarm"], changed=True)
 
     def due_alarms(self, now: dt.datetime) -> list[dict]:
         """The alarms going off now, each once. One-off alarms are removed when they go off, or once missed."""
-        alarms, keep, due = self.alarms(), [], []
+        alarms, keep, due, missed = self.alarms(), [], [], []
         for a in alarms:
             if "at" in a:
                 late = now.timestamp() - a["at"]
                 if late >= 0:
-                    due += [a] if late < ALARM_WINDOW else []
+                    (due if late < ALARM_WINDOW else missed).append(a)
                     continue
             else:
                 h, m = (int(x) for x in a["time"].split(":"))
                 t = now.replace(hour=h, minute=m, second=0, microsecond=0)
-                if now.weekday() in a["days"] and t <= now < t + dt.timedelta(seconds=ALARM_WINDOW) \
-                        and a.get("last") != now.date().isoformat():
-                    a["last"] = now.date().isoformat()
-                    due.append(a)
+                if now.weekday() in a["days"] and t <= now and a.get("last") != now.date().isoformat():
+                    a["last"] = now.date().isoformat()   # gone off or missed: either way, not again today
+                    (due if now < t + dt.timedelta(seconds=ALARM_WINDOW) else missed).append(a)
             keep.append(a)
-        if keep != alarms or due:
-            self._save_alarms(keep)
+        if due or missed:
+            self._save_alarms(keep, *[("went off", self._alarm_named(a), "its time came") for a in due],
+                              *[("expired without going off", self._alarm_named(a),
+                                 f"Sterling wasn't running or was held up for {ALARM_WINDOW // 60} minutes from its time") for a in missed])
         return due
 
     def alarm_ringing(self) -> dict | None:
@@ -2363,8 +2403,9 @@ class Actions:
             return Result("Alarm off.", ["Alarm"], changed=True)
         alarms = self.alarms()
         at = time.time() + SNOOZE * 60
-        self._save_alarms(alarms + [{"id": max([x["id"] for x in alarms] + [r["id"]]) + 1, "at": at, "music": r["music"], "snooze": True,
-                                      **({"volume": r["volume"]} if r.get("volume") else {})}])
+        a = {"id": max([x["id"] for x in alarms] + [r["id"]]) + 1, "at": at, "music": r["music"], "snooze": True,
+             **({"volume": r["volume"]} if r.get("volume") else {})}
+        self._save_alarms(alarms + [a], ("snoozed", f"until {self._alarm_named(a)}", self._alarm_cause()))
         return Result(f"Snoozed until {dt.datetime.fromtimestamp(at).astimezone():%H:%M}.", ["Alarm"], changed=True)
 
     def _reminders(self, quiet: bool = False) -> tuple[list[dict], str]:

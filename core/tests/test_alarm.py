@@ -135,6 +135,77 @@ def test_alarms_last_through_a_restart(tmp_path):
     assert len(make(Memory(db)).actions.alarms()) == 1
 
 
+def history(hub):
+    return [h["what"] for h in reversed(hub.mem.alarm_history())]
+
+
+@pytest.mark.asyncio
+async def test_every_step_is_in_the_history_and_survives_restarts(tmp_path):
+    db = str(tmp_path / "s.db")
+    hub = make(Memory(db))
+    hub.actions.asker = ("phone", False, False)
+    hub.actions.set_alarm("06:30", days=WEEKDAYS + ["sat", "sun"], now=at(5, 0))
+    hub.actions.set_alarm("07:00", now=at(5, 0))
+    hub = make(Memory(db))
+    assert len(hub.actions.alarms()) == 2
+    hub.actions.change_alarm("07:00", when="08:00", now=at(5, 0))
+    hub = make(Memory(db))
+    assert await hub.check_alarms(at(6, 30)) and await hub.check_alarms(at(8, 0))   # the one-off goes; the repeating one stays
+    hub = make(Memory(db))
+    assert [a["time"] for a in hub.actions.alarms()] == ["06:30"] and hub.actions.alarms_back == ""
+    hub.actions.set_alarm("09:00", now=at(8, 30))
+    await hub.check_alarms(at(10, 0))         # Sterling was off: too late to ring, but it doesn't go without a trace
+    hub.actions.cancel_alarm("all")
+    assert history(hub) == ["set", "set", "changed", "went off", "went off", "set", "expired without going off", "cancelled"]
+    said = (await hub.brain._tool("list_alarms", {})).reply
+    assert said.startswith("No alarms set.") and "expired without going off: 09:00 on" in said and "asked on the phone" in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", ["{not json", "null", "", "[1]", "[]"])
+async def test_lost_or_unreadable_alarms_come_back_from_the_copy(tmp_path, damaged):
+    db = str(tmp_path / "s.db")
+    mem = Memory(db)
+    make(mem).actions.set_alarm("06:30", days=WEEKDAYS)
+    mem.set("alarms", damaged)
+    hub = make(Memory(db))
+    assert [a["time"] for a in hub.actions.alarms()] == ["06:30"] and history(hub)[-1] == "put back"
+    assert "06:30 every weekday had gone missing" in hub.snapshot("phone")["pending"][0]["text"]
+    hub.night_override = False
+    await hub.tell_alarms_back()              # the wall hasn't reconnected yet: it's told when it has
+    wall = Client(WS(), "wall")
+    hub.clients.append(wall)
+    await hub.tell_alarms_back()
+    await hub.tell_alarms_back()
+    assert [m["text"] for m in wall.ws.sent if m["t"] == "proactive"] == [hub.mem.pending()[0]["text"]]
+    again = make(Memory(db))
+    assert again.actions.alarms_back == "" and len(again.mem.pending()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_missed_repeating_alarm_is_noted_once_and_stays_set():
+    hub = make()
+    hub.actions.set_alarm("07:00", days=WEEKDAYS + ["sat", "sun"], now=at(6, 0))
+    assert not await hub.check_alarms(at(9, 0)) and not await hub.check_alarms(at(9, 1))
+    assert history(hub) == ["set", "expired without going off"]
+    assert await hub.check_alarms(at(7, 0, 1))   # and tomorrow's still goes off
+
+
+def test_an_unreadable_list_is_never_saved_over_as_no_alarms():
+    hub = make()
+    hub.actions.set_alarm("06:30", days=WEEKDAYS)
+    hub.mem.set("alarms", "{not json")        # while Sterling is running
+    hub.actions.set_alarm("09:15", days=["sat", "sun"])
+    assert [a["time"] for a in hub.actions.alarms()] == ["06:30", "09:15"]
+
+
+def test_alarms_from_before_there_was_a_copy_get_one():
+    mem = Memory(":memory:")
+    mem.set("alarms", '[{"id": 1, "music": "", "time": "06:30", "days": [0]}]')
+    hub = make(mem)
+    assert mem.get("alarms_good") == mem.get("alarms") and hub.actions.alarms_back == "" and history(hub) == []
+
+
 @pytest.mark.asyncio
 async def test_alarm_goes_off_once_with_light_and_music_then_ramps_up():
     hub = make()

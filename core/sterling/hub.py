@@ -1175,6 +1175,7 @@ class Hub:
 
         if await self.check_alarms():
             changed = True
+        await self.tell_alarms_back()
 
         if await self.actions.check_sleep_timer():
             changed = True
@@ -1289,9 +1290,18 @@ class Hub:
         r = await self.actions.ring_alarm(due[0])
         if not r.ok:
             log.warning("alarm: nothing came on")
+            self.mem.add_alarm_history("nothing came on", self.actions._alarm_named(due[0]), "the light and the music both failed")
         await self.everyone({"t": "reminder", "text": f"Alarm, {now:%H:%M}. Say stop or snooze.", "ring": True})
         self._background(self.actions.ramp_alarm())
         return True
+
+    async def tell_alarms_back(self) -> None:
+        """Alarms that had gone missing were put back at startup: the wall says so once, when it has reconnected and it isn't
+        night or private mode. His phone's inbox has it already."""
+        text = self.actions.alarms_back
+        if text and not self.night() and not self.private_on and any(c.kind == "wall" for c in self.clients):
+            self.actions.alarms_back = ""
+            await self.to("wall", {"t": "proactive", "label": "Alarm", "text": text, "route": ["Alarm"], "speak": False})
 
     async def check_health(self, now: float | None = None) -> None:
         """Every HEALTH_EVERY seconds, asks the host helper how Sterling's services are. A service that has
