@@ -23,7 +23,7 @@ from . import audience
 from .audience import KEPT, quiet_topic
 from .browser import Browser, BrowserError
 from .fastlane import NEEDS
-from .home import HomeError
+from .home import QUEUE_PAGE, HomeError
 from .host import NEEDS_APPROVAL, SERVICES, SETTINGS, Host
 from . import jobs as jobs_
 from .upgrades import ACTIVE, WORDS
@@ -55,7 +55,8 @@ PLAYLIST_CHECK = (3, 2) # after adding a song, look for it in the playlist this 
 LIBRARY = {"track": "liked songs", "album": "saved albums", "artist": "followed artists"}   # what each kind is saved as
 DELETE_WAIT = 600       # his yes to deleting a playlist counts for this many seconds after he was asked
 NEW_ARTISTS = 20        # how many artists are checked for new releases at a time, as Spotify limits requests
-SLEEP_MAX, SLEEP_LATE = 720, 600   # the longest sleep timer (minutes), and how long after its time it still pauses the music (seconds)
+QUEUE_SHOWN = 30        # how many queued songs are listed at once
+SLEEP_MAX, SLEEP_LATE = 720, 600  # the longest sleep timer (minutes), and how long after its time it still pauses the music (seconds)
 TITLE_CLOSE = 0.85     # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
 DETAILS_CLOSE = 0.7     # and how much of their wording two upgrades' details share when one is probably a repeat
 TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
@@ -1300,6 +1301,113 @@ class Actions:
             parts.append(f"Next: {_item(nxt.get('media_item') or nxt)}.")
         parts.append(f"{q.get('items', 0)} in the queue; shuffle {'on' if q.get('shuffle_enabled') else 'off'}, repeat {q.get('repeat_mode', 'off')}.")
         return Result(" ".join(parts), [HA, d.name], card={"kind": "queue", "now": _item(cur.get("media_item") or cur), "next": _item(nxt.get("media_item") or nxt) if nxt else ""})
+
+    async def _upcoming(self, d) -> tuple[str, str, list[dict]]:
+        """A speaker's queue id, the id of what's on now, and the songs queued after it (the first QUEUE_PAGE)."""
+        q = await self.home.music_queue(d.id) or {}
+        if not q.get("current_item"):
+            return "", "", []
+        qid, now = q.get("queue_id"), q["current_item"].get("queue_item_id")
+        items = await self.home.queue_items(qid, q.get("current_index") or 0) if qid and now else []
+        at = next((i for i, x in enumerate(items) if x.get("queue_item_id") == now), None)
+        if at is None:
+            raise HomeError("the queue doesn't have the song that's on")
+        return qid, now, [x for x in items[at + 1:] if x.get("queue_item_id")]
+
+    @staticmethod
+    def _find_queued(items: list[dict], song: str, position: int | None) -> tuple[int, str]:
+        """Where the queued song he means is, or why it isn't clear. The same song queued twice: the first of them."""
+        label = lambda x: _item(x.get("media_item") or x)
+        words = re.findall(r"\w+", _plain(song))
+        hits = [i for i, x in enumerate(items) if all(w in _plain(label(x)) for w in words)]
+        if position:   # the queue moves on as songs end, so a number alone isn't enough
+            hits = [i for i in hits if i == position - 1]
+        titled = [i for i in hits if _plain((items[i].get("media_item") or items[i]).get("name") or "") == _plain(song)]
+        hits = titled or hits
+        if not hits:
+            return -1, f"'{song}' isn't {f'number {position}' if position else ''} in the queue. List it to see what is.".replace("  ", " ")
+        if len({label(items[i]) for i in hits}) > 1:
+            return -1, f"More than one queued song matches '{song}': " + "; ".join(f"{i + 1}. {label(items[i])}" for i in hits[:8]) + ". Ask him which."
+        return hits[0], ""
+
+    async def edit_queue(self, action: str, song: str = "", position: int | None = None, target: str | None = None) -> Result:
+        """List what's queued after the song that's on, clear it, or remove, skip to or play next one song in it. Through Music
+        Assistant itself, and the queue is read again after a change: it ignores changes to a song it has already loaded."""
+        if action not in ("list", "clear", "remove", "skip_to", "play_next"):
+            return fail("Nothing was changed: list, clear, remove, skip to or play next?")
+        song = " ".join(str(song or "").split())[:200]
+        if action not in ("list", "clear") and not re.search(r"\w", song):
+            return fail("Nothing was changed: which queued song?")
+        d, err = self._music_player(target, need="playlists")
+        if err:
+            return err
+        route = [HA, d.name]
+        if self.music_loading() and action != "list":
+            return fail("Nothing was changed: new music is still loading. Try again once it's playing.", route)
+        got, err = await self._ask(self._upcoming(d), route)
+        if err:
+            return err
+        qid, _, items = got
+        if not items:
+            return Result(f"Nothing is queued after this song on {d.name}.", route, ok=action in ("list", "clear"))
+        if action == "list":
+            lines = [f"{i}. {_item(x.get('media_item') or x)}" for i, x in enumerate(items[:QUEUE_SHOWN], 1)]
+            more = f"\n{len(items) - QUEUE_SHOWN}{' or more' if len(items) >= QUEUE_PAGE - 1 else ''} more not shown." if len(items) > QUEUE_SHOWN else ""
+            return Result(f"Queued on {d.name} after this song, in order:\n" + "\n".join(lines) + more, route)
+        if action == "clear":
+            return await self._within_grace(asyncio.create_task(self._clear_queue(d, qid, items, route)), "Clearing the queue. I'll say if it fails.", route)
+        i, why = self._find_queued(items, song, position)
+        if why:
+            return fail(f"Nothing was changed: {why}", route)
+        item, name = items[i]["queue_item_id"], _item(items[i].get("media_item") or items[i])
+        if action == "play_next" and i == 0:
+            return Result(f"{name} is already next on {d.name}.", route)
+        change, done = {"remove": (self.home.queue_remove, f"Removed {name} from the queue on {d.name}."),
+                        "skip_to": (self.home.queue_play, f"Skipped to {name} on {d.name}."),
+                        "play_next": (self.home.queue_move, f"{name} will play next on {d.name}.")}[action]
+
+        async def look() -> bool:
+            _, now, left = await self._upcoming(d)
+            if action == "skip_to":
+                return now == item
+            if action == "play_next":
+                return bool(left) and left[0]["queue_item_id"] == item
+            return now != item and all(x["queue_item_id"] != item for x in left)
+
+        async def go() -> Result:
+            r = await self._do([change(qid, item, *([-i] if action == "play_next" else []))], route, done, music=True)
+            if not r.ok:
+                return r
+            if action == "skip_to":
+                self.last_music[d.id] = ("play", time.time())
+                self._auto_music.pop(d.id, None)
+                if not await self._confirm_playing(d):
+                    return self._unconfirmed(d, name, f"skip to {name}")
+            seen = await self._went_through(look)
+            if seen is None:
+                return fail(f"Not confirmed: I couldn't look at the queue afterwards, so I don't know if that worked for {name}.", route)
+            return r if seen else fail(f"Music Assistant accepted it, but the queue doesn't show the change for {name}. "
+                                       "It can't change a song it has already started loading.", route)
+        return await self._within_grace(asyncio.create_task(go()), f"Asked Music Assistant about {name}, but it isn't done yet. I'll say if it fails.", route)
+
+    async def _clear_queue(self, d, qid: str, items: list[dict], route: list) -> Result:
+        """Take out everything after the song that's on, one by one: Music Assistant's own clear stops the music too."""
+        if self._follow is not None:
+            self._follow.cancel()   # similar songs were about to be queued
+        tried: set[str] = set()
+        try:
+            while items and not tried & {x["queue_item_id"] for x in items}:   # again if there was more than a page
+                for x in reversed(items):
+                    tried.add(x["queue_item_id"])
+                    await self.home.queue_remove(qid, x["queue_item_id"])
+                _, _, items = await self._upcoming(d)
+        except HomeError as e:
+            log.warning("couldn't clear the queue: %s", e)
+            return fail("The queue may be only partly cleared: Music Assistant stopped answering.", route)
+        if items:
+            return fail(f"The queue on {d.name} isn't empty: {len(items)} still in it, starting with {_item(items[0].get('media_item') or items[0])}. "
+                        "Music Assistant can't remove a song it has already started loading.", route)
+        return Result(f"Cleared the queue on {d.name}. The song that's on wasn't stopped, and when it ends similar music carries on as usual.", route, changed=True)
 
     async def like_song(self, target: str | None = None) -> Result:
         """Save the song that's playing to George's favourites (Music Assistant's "favorite current song")."""

@@ -227,6 +227,7 @@ def sort_devices(devs: list[Device]) -> list[Device]:
 # old stream to let go before it answers, so play and skip can take far longer than a light switch.
 PLAY_TIMEOUT = 90     # starting music runs in the background, and Music Assistant retries by itself when Spotify limits it
 MUSIC_TIMEOUT = 30
+QUEUE_PAGE = 500      # how many queued songs Music Assistant is asked for at a time
 SPOTIFY_PROBE = "Beethoven Symphony No. 5"   # searched for to see if Spotify is connected (always the same, so it's cheap to repeat)
 
 
@@ -616,6 +617,24 @@ class HomeAssistant:
             raise HomeError("music/artists/artist_albums: no list")
         return [x for x in r if isinstance(x, dict)]
 
+    async def queue_items(self, queue_id: str, start: int = 0) -> list[dict]:
+        """The songs in a queue from this place on, QUEUE_PAGE at most. Home Assistant only gives the one playing and the next."""
+        r = await self._music_api("player_queues/items", queue_id=queue_id, limit=QUEUE_PAGE, offset=start)
+        if not isinstance(r, list):
+            raise HomeError("player_queues/items: no list")
+        return [x for x in r if isinstance(x, dict)]
+
+    async def queue_remove(self, queue_id: str, item_id: str) -> None:
+        await self._music_api("player_queues/delete_item", queue_id=queue_id, item_id_or_index=item_id)
+
+    async def queue_move(self, queue_id: str, item_id: str, shift: int) -> None:
+        """Move a queued song this many places down, or up if it's negative."""
+        await self._music_api("player_queues/move_item", queue_id=queue_id, queue_item_id=item_id, pos_shift=shift)
+
+    async def queue_play(self, queue_id: str, item_id: str) -> None:
+        """Jump to a queued song now."""
+        await self._music_api("player_queues/play_index", queue_id=queue_id, index=item_id)
+
     async def transfer_music(self, source: str, dest: str) -> None:
         """Move what's playing, and its queue, from one Music Assistant speaker to another."""
         await self._call("music_assistant", "transfer_queue", {"entity_id": dest, "source_player": source, "auto_play": True}, timeout=MUSIC_TIMEOUT)
@@ -673,6 +692,9 @@ class FakeHome:
         self.playlist_names = ["Chill Evenings", "Gym", "Road Trip", "Favourite Songs 🎧"]   # their ids count from 1
         self.saved: set[str] = set()                       # uris of the songs, albums and artists in his library
         self.releases: dict[str, list[dict]] = {}          # artist id -> albums
+        self.queued = [{"queue_item_id": f"q{i}", "name": f"Demo Band - {n}", "media_item": {"name": n, "artists": [{"name": "Demo Band"}]}}
+                       for i, n in enumerate(("Next One", "Second Song", "Third Song"), 1)]   # after the one playing, "q0"
+        self.queue_now = "q0"
 
     async def refresh(self) -> Room:
         return self.room
@@ -779,8 +801,8 @@ class FakeHome:
     async def music_queue(self, entity: str) -> dict:
         d = self._dev(entity, "media")
         art = [{"name": "Demo Band"}]
-        return {"items": 12, "shuffle_enabled": d.shuffle, "repeat_mode": d.repeat or "off", "elapsed_time": 65,
-                "current_item": {"name": d.track, "duration": 200, "media_item": {"name": d.track, "artists": art, "album": {"name": "Demo Album"}}},
+        return {"queue_id": entity, "current_index": 0, "items": 12, "shuffle_enabled": d.shuffle, "repeat_mode": d.repeat or "off", "elapsed_time": 65,
+                "current_item": {"queue_item_id": self.queue_now, "name": d.track, "duration": 200, "media_item": {"name": d.track, "artists": art, "album": {"name": "Demo Album"}}},
                 "next_item": {"name": "Demo Band - Next One", "media_item": {"name": "Next One", "artists": art}}}
 
     async def song(self, uri: str) -> dict:
@@ -804,6 +826,23 @@ class FakeHome:
 
     async def artist_albums(self, artist_id: str) -> list[dict]:
         return list(self.releases.get(artist_id, []))
+
+    async def queue_items(self, queue_id: str, start: int = 0) -> list[dict]:
+        return ([{"queue_item_id": self.queue_now}] + self.queued)[start:start + QUEUE_PAGE]
+
+    async def queue_remove(self, queue_id: str, item_id: str) -> None:
+        self.calls.append(("queue_remove", queue_id, item_id))
+        self.queued = [x for x in self.queued if x["queue_item_id"] != item_id]
+
+    async def queue_move(self, queue_id: str, item_id: str, shift: int) -> None:
+        self.calls.append(("queue_move", queue_id, item_id, shift))
+        i = next(i for i, x in enumerate(self.queued) if x["queue_item_id"] == item_id)
+        self.queued.insert(i + shift, self.queued.pop(i))
+
+    async def queue_play(self, queue_id: str, item_id: str) -> None:
+        self.calls.append(("queue_play", queue_id, item_id))
+        i = next(i for i, x in enumerate(self.queued) if x["queue_item_id"] == item_id)
+        self.queue_now, self.queued = item_id, self.queued[i + 1:]
 
     async def transfer_music(self, source: str, dest: str) -> None:
         a, b = self._dev(source, "media"), self._dev(dest, "media")

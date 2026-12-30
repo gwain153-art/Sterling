@@ -199,7 +199,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
          "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library",
          "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "add_to_playlist": "Adding to your playlist",
-         "create_playlist": "Making a playlist", "delete_playlist": "Checking that playlist", "save_music": "Changing your Spotify library",
+         "edit_queue": "Looking at the queue", "create_playlist": "Making a playlist", "delete_playlist": "Checking that playlist", "save_music": "Changing your Spotify library",
          "new_releases": "Looking for new releases", "start_radio": "Finding similar songs", "move_music": "Moving the music", "sleep_timer": "Setting the sleep timer",
          "browser_open": "Opening a page", "browser_look": "Reading the page",
          "browser_fill": "Filling in the page", "browser_click": "Clicking on the page", "browser_go": "Moving between pages",
@@ -484,6 +484,16 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                               "playlist": {"type": "string", "description": "The playlist's name, in his words."},
                               "uri": {"type": "string", "description": "A song's uri, exactly as music_search listed it. Leave out for the song playing now."},
                               "device": _device_prop(adding)}, "required": ["playlist"]}})
+            tools.append({"name": "edit_queue", "description": "The songs queued after the one playing: list them in order ('what's queued?'), clear them "
+                          "all (the song playing carries on; to stop it too, pause as well), remove one, skip_to one now (the songs before it are passed over), or "
+                          "play_next to move one up. Only for songs already in the queue: to add one, use play_music with enqueue. The queue is "
+                          "checked afterwards: say it's done only if the result does.",
+                          "input_schema": {"type": "object", "properties": {
+                              "action": {"type": "string", "enum": ["list", "clear", "remove", "skip_to", "play_next"]},
+                              "song": {"type": "string", "description": "For remove, skip_to and play_next: the song's title, and its artist if he said it. "
+                                       "If he gave a number, list first and pass that song's title too."},
+                              "position": {"type": "integer", "minimum": 1, "description": "Its number in the list, only to tell apart songs that match alike."},
+                              "device": _device_prop(adding)}, "required": ["action"]}})
             tools.append({"name": "create_playlist", "description": "Make a new, empty playlist on George's Spotify, when he asks. "
                           "Playlists can't be renamed through Music Assistant: if he wants that, say so plainly and that the Spotify app can; "
                           "never make a new one and call it renamed.",
@@ -938,6 +948,8 @@ class Brain:
             return await self.a.like_song(target=dev)
         if name == "add_to_playlist":
             return await self.a.add_to_playlist(args.get("playlist", ""), str(args.get("uri") or ""), target=dev)
+        if name == "edit_queue":
+            return await self.a.edit_queue(args.get("action", ""), args.get("song") or "", int(args.get("position") or 0) or None, target=dev)
         if name == "create_playlist":
             return await self.a.create_playlist(args.get("name", ""))
         if name == "delete_playlist":

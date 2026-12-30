@@ -58,7 +58,7 @@ class Settings:
     host_socket: Path | None = None  # the host helper (deploy/host-helper.py): restarts, settings, the browser
     browser_cdp: str = "http://127.0.0.1:9333"   # Sterling's own Chrome window, started by the host helper
     look: str = "new"              # which screens to serve: "new", or "classic" for the ones before the 3D room
-    ma_url: str = "http://localhost:8095"   # Music Assistant itself: only for changing playlists and the library, which Home Assistant can't do
+    ma_url: str = "http://localhost:8095"   # Music Assistant itself: only for changing playlists, the library and the queue, which Home Assistant can't do
     ma_token: str = ""             # a long-lived token made in Music Assistant. Empty: none of that
 
     @property
