@@ -76,6 +76,7 @@ WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
 CYCLE_COLOURS = [[255, 0, 0], [255, 120, 0], [255, 230, 0], [0, 255, 0], [0, 60, 255], [140, 0, 255], [255, 0, 150]]
 CYCLE_SPEED = (1, 60, 5)   # seconds to fade from one colour to the next: fastest, slowest, default
+DUCK_TO, DUCK_LEAST, DUCK_ABOVE = 0.3, 5, 10   # the music while he and Sterling talk: this share of its volume, but no lower, and left alone if it's this quiet
 LIBRARY_ORDER = {"newest": "timestamp_added_desc", "recent": "last_played_desc", "most_played": "play_count_desc"}   # Music Assistant's names
 SOPHIE_LIGHT, SOPHIE_MUSIC = ([255, 0, 0], 40), "Earned It by The Weeknd"   # the "Sophie's here" scene: light colour and percent, song
 ALARM_WINDOW = 600  # an alarm still goes off this long after its time (e.g. after a restart); later, it's missed
@@ -523,6 +524,7 @@ class Actions:
         self.jobs = None          # big jobs for Claude Code (jobs.Jobs), set by the hub
         self.plans = Plans(memory)
         self.modes = Modes(memory)
+        self.ducked = self._was_ducked()   # the music, turned down while the voice listens or speaks
         self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
         self._was_playing: set[str] = set()   # speakers playing at the last background tick (watch_music)
         self._auto_music: dict[str, list[float]] = {}   # entity -> times watch_music restarted it (see AUTO_MUSIC)
@@ -748,7 +750,53 @@ class Actions:
             return fail("That's too cold to set.", route)
         return await self._do([self.home.set_heating(d.id, temp)], route, f"{d.name} set to {temp:g}°.")
 
+    # ---------- the music goes down while he and Sterling talk ----------
+    def _was_ducked(self) -> dict | None:
+        try:
+            return json.loads(self.mem.get("ducked", "") or "null")
+        except ValueError:
+            return None
+
+    def _set_ducked(self, d: dict | None) -> None:
+        self.ducked = d
+        self.mem.set("ducked", json.dumps(d) if d else "")   # kept, so that a restart part-way still turns it back up
+
+    async def duck(self) -> None:
+        if self.ducked or self.alarm_ringing():
+            return
+        d = next((x for x in self.room.of("media") if x.playing and (x.volume or 0) > DUCK_ABOVE), None)
+        if d is None:
+            return
+        to = max(DUCK_LEAST, round(d.volume * DUCK_TO))
+        self._set_ducked({"id": d.id, "was": d.volume, "to": to})
+        try:
+            await self.home.set_volume(d.id, to)
+        except HomeError:   # it may have gone down or not, so it's still put back afterwards
+            pass
+
+    async def unduck(self) -> None:
+        """The music back as it was, unless somebody has changed the volume meanwhile: then that's what stays."""
+        k = self.ducked
+        if not k:
+            return
+        d = next((x for x in self.room.of("media") if x.id == k["id"]), None)
+        if d is None:   # Home Assistant or the speaker has gone for now: tried again at the next look
+            return
+        if d.volume is None or min(abs(d.volume - k["to"]), abs(d.volume - k["was"])) <= 2:
+            try:
+                await self.home.set_volume(d.id, k["was"])
+            except HomeError:
+                return
+            d.volume = k["was"]
+        self._set_ducked(None)
+
+    def volume_now(self, d) -> int | None:
+        """A speaker's volume as he set it, not as it is while the music is turned down for talking."""
+        return self.ducked["was"] if self.ducked and self.ducked["id"] == d.id else d.volume
+
     async def music(self, action: str, target: str | None = None) -> Result:
+        if action in ("volume_up", "volume_down"):
+            await self.unduck()   # up or down from where he had it
         if action == "pause" and not target:
             playing = [d for d in self.room.of("media") if d.playing]
             devs, err = (playing, None) if playing else self._pick("media", None, default_all=True)
@@ -1831,6 +1879,8 @@ class Actions:
         if err:
             return err
         d = next((x for x in self.room.of("media") if x.playing and not target), devs[0])
+        if self.ducked and self.ducked["id"] == d.id:
+            self._set_ducked(None)   # what he asks for now is what it stays at
         r = await self._do([self.home.set_volume(d.id, percent)], [HA, d.name], f"{d.name} volume {percent}%.", music=True)
         if r.ok:
             self.last_music[d.id] = (f"volume {percent}%", time.time())
@@ -2255,6 +2305,7 @@ class Actions:
             r = await self.wake_light()
             done += [r.reply] if r.ok else []
         d = self.music_speaker()
+        self._set_ducked(None)   # the alarm sets its own volume
         self.ringing = {"id": a["id"], "speaker": d.id if d else None, "since": time.time(), "music": a.get("music", ""),
                         "volume": a.get("volume")}
         if d is not None:
@@ -3338,7 +3389,7 @@ class Actions:
                 else:
                     extra = ([f"shuffle {'on' if d.shuffle else 'off'}"] if d.can_shuffle else []) + \
                             ([f"repeat {d.repeat}"] if d.can_repeat and d.repeat else []) + \
-                            ([f"volume {d.volume}%"] if d.volume is not None else []) + (["plays anything from Spotify by name"] if d.search else [])
+                            ([f"volume {self.volume_now(d)}%"] if d.volume is not None else []) + (["plays anything from Spotify by name"] if d.search else [])
                     parts.append(f"- {d.name} (speaker): " + (f"playing {d.track}" if d.playing and d.track else "playing" if d.playing else "not playing")
                                  + (f"; {', '.join(extra)}" if extra else ""))
         else:

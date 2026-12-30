@@ -155,6 +155,7 @@ Plug the Jabra Speak into the Q558. `docker compose up -d --build` starts the `v
 
 - **Wake word:** "Hey Sterling" ("Sterling" by itself doesn't count, as people on the TV say it). Vosk listens for it all the time with a tiny grammar, then Whisper (`small.en`) checks it before anything lights up or chimes, so TV, music and talk pass by unnoticed. What was checked and wasn't for Sterling is thrown away, and never written down.
 - **Talking:** "Hey Sterling, lights off" in one go, or "Hey Sterling", wait for the chime, then ask. If Sterling answers with a question, just answer: no wake word needed, unless the TV or music is on.
+- **Music** on a speaker in your room goes down to about a third while Sterling listens or talks, then back to where it was. If you change the volume meanwhile, yours stays.
 - **Replies** are spoken by Kokoro (`VOICE_NAME`, default `bm_daniel`). While the voice service is running it also speaks answers to questions typed on the wall, and reminders (not at night). Phone chats are never spoken.
 - **Safety:** anyone can talk to the room, so spoken requests can't propose upgrades.
 - Settings (all optional) are in `.env.example` under Voice. Log: `docker logs -f sterling-voice` (shows what it heard and how long each step took).

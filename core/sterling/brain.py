@@ -21,7 +21,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import costs
+from . import bankholidays, costs
 from .actions import MUSIC_WINDOWS, PLAYLIST_SHOWN, SLEEP_MAX, Actions, Result, fmt_time
 from .audience import ALOUD, QUIET_TOPICS, in_room, quiet_topic
 from .fastlane import due_at
@@ -947,8 +947,7 @@ class Brain:
     def turn_note(self, device: str, text: str, relevant: str = "", chat: int = DEFAULT_CHAT) -> str:
         now = dt.datetime.now().astimezone()
         lines = [f"Now: {now:%A %d %B %Y, %H:%M}.", STYLE.get(device, STYLE["phone"]), "Room right now:", self.a.snapshot()]
-        if off := time_off(self.mem.facts(**self.a.offered), now):
-            lines.append(off)
+        lines += filter(None, [time_off(self.mem.facts(**self.a.offered), now), bankholidays.line(now.date())])
         if note := self._chat_note(chat):
             lines.insert(2, note)
         if relevant:

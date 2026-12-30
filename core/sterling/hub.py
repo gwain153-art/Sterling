@@ -172,6 +172,7 @@ class Hub:
         self._mail_status = ""
         self.proactive = Proactive(self)
         self._tasks: set = set()
+        self.duck_lock = asyncio.Lock()
         self.voice_mode = "idle"      # what the voice service says it's doing: listening, speaking or idle
         self.private_on = memory.get("private_mode", "") == "1"   # the switch on his phone: nothing about him on the wall
         self.room_rev = room_rev(settings.data_dir / "room")      # changes when the files of his room do
@@ -439,11 +440,18 @@ class Hub:
             self.mem.delete_item(table, int(msg.get("id", 0)))
         await self.push_memory()
 
+    async def make_room(self) -> None:
+        """The music down while the voice listens or speaks, so he's heard and can hear, and back up afterwards. What it should be
+        is looked at once it's this one's turn, so quick changes settle on the last."""
+        async with self.duck_lock:
+            await (self.actions.unduck() if self.voice_mode == "idle" or not self.voice_on() else self.actions.duck())
+
     def drop(self, c: Client) -> None:
         if c in self.clients:
             self.clients.remove(c)
             if c.kind == "voice":
                 self.voice_mode = "idle"   # it may have gone part-way through a sentence
+                self._background(self.make_room())
                 self._background(self.to("wall", {"t": "mode", "mode": "idle", "voice": True}))
                 self._background(self.push_state())
 
@@ -507,6 +515,7 @@ class Hub:
             m = msg.get("mode")
             if m in ("listening", "speaking", "idle"):
                 self.voice_mode = m
+                self._background(self.make_room())
                 await self.to("wall", {"t": "mode", "mode": m, "voice": True})
         elif kind == "level" and c.kind == "voice":  # how loud the sentence starting now is, moment by moment
             v = msg.get("v")
@@ -1120,6 +1129,8 @@ class Hub:
         before = self.home.room.to_dict()
         await self.home.refresh()
         changed = self.home.room.to_dict() != before
+        if self.actions.ducked and self.voice_mode == "idle":   # left down by a restart, or Home Assistant didn't answer
+            await self.make_room()
         labels = self.actions.music_labels()
         if labels != self._labels_seen:  # a speaker's "Last sent" label aged a minute or cleared
             self._labels_seen = labels
