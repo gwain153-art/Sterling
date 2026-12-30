@@ -701,7 +701,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "title": {"type": "string", "description": "Short name, e.g. 'Compare e-bikes under £1000'"},
                           "task": {"type": "string", "description": "The whole job: what he wants, why, anything he's said that matters, and what to hand back. It can't see this chat or ask questions."},
                           "folders": {"type": "array", "items": {"type": "string"}, "description": "His folders it needs, e.g. ['~/Documents/College']. As few and as narrow as will do."},
-                          "commands": {"type": "boolean", "description": "True only if it has to run commands on the mini PC itself. Its own code runs safely without this."},
+                          "commands": {"type": "boolean", "description": "True only if it has to use the mini PC itself: open an app, look at the system. Never for files: moving, renaming, converting or sorting what's in its folders, and running its own code, all work without it."},
                           "web": {"type": "boolean", "description": "With folders: whether it needs the web too. Leave it false if it doesn't."},
                           "follows": {"type": "string", "description": "To carry on from an earlier job, with its folder and report: its number from job_status, or its title."}},
                           "required": ["title", "task"]}})
