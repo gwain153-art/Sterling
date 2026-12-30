@@ -246,6 +246,7 @@ class HomeAssistant:
             timeout=8,
         )
         self.room = Room()
+        self.states: dict[str, dict] = {}   # everything in the area as Home Assistant lists it, for room_control and plans
         self._pictures: dict[str, str] = {}   # art name -> its address in Home Assistant, for what's playing now
 
     async def _get(self, path: str, **params):
@@ -334,6 +335,7 @@ class HomeAssistant:
         named = {d.name.lower() for d in devs if d.search}
         devs = [d for d in devs if d.kind != "media" or d.search or d.name.lower() not in named]
         room.devices = sort_devices(devs)
+        self.states = {e: states[e] for e in wanted if e in states}
         self._pictures = {d.art: states[d.id]["attributes"]["entity_picture"] for d in devs if d.art}
         up = states.get("sun.sun", {}).get("attributes", {}).get("elevation")
         room.sun = round(up) if isinstance(up, (int, float)) else None
@@ -659,6 +661,14 @@ class HomeAssistant:
             d.shuffle = d.shuffle if shuffle is None else shuffle
             d.repeat = d.repeat if repeat is None else repeat
 
+    async def controls(self, kind: str) -> dict:
+        """Every control Home Assistant has for one kind of device: {name: {"description", "fields"}}."""
+        return next((d["services"] for d in await self._get("/api/services") if d.get("domain") == kind), {})
+
+    async def control(self, entity: str, service: str, data: dict) -> None:
+        """Any of them. What's allowed is control.refuse's business, which must be asked first."""
+        await self._call(entity.split(".", 1)[0], service, {**data, "entity_id": entity})
+
     async def notify(self, message: str) -> None:
         if not self.s.notify_service:
             return
@@ -685,6 +695,7 @@ class FakeHome:
         self.demo_forecast = [{"date": (tomorrow.date()).isoformat(), "condition": "rainy", "high": 9, "low": 4, "rain_mm": 3.2}]
         self.notifications: list[str] = []
         self.calls: list[tuple] = []
+        self.extra: dict[str, dict] = {}
         self.stalled: set[str] = set()   # speakers that accept play but stay silent (tests)
         self.spotify_up = True           # False: Music Assistant's Spotify is still reconnecting (tests)
         self.pictures: dict[str, tuple[bytes, str]] = {}   # art name -> picture (tests)
@@ -695,6 +706,19 @@ class FakeHome:
         self.queued = [{"queue_item_id": f"q{i}", "name": f"Demo Band - {n}", "media_item": {"name": n, "artists": [{"name": "Demo Band"}]}}
                        for i, n in enumerate(("Next One", "Second Song", "Third Song"), 1)]   # after the one playing, "q0"
         self.queue_now = "q0"
+
+    @property
+    def states(self) -> dict:
+        """The demo room as Home Assistant would list it, plus whatever a test adds to extra."""
+        def state(d):
+            return ("playing" if d.playing else "paused") if d.kind == "media" else ("on" if d.on else "off") if d.kind == "light" else "heat"
+        return {d.id: {"state": state(d), "attributes": {"friendly_name": d.name}} for d in self.room.devices} | self.extra
+
+    async def controls(self, kind: str) -> dict:
+        return {"turn_on": {"description": "Turns it on.", "fields": {"transition": {}}}, "turn_off": {"description": "Turns it off.", "fields": {}}}
+
+    async def control(self, entity: str, service: str, data: dict) -> None:
+        self.calls.append(("control", entity, service, data))
 
     async def refresh(self) -> Room:
         return self.room

@@ -1,4 +1,4 @@
-"""Sterling speaks first, but only when it's useful, and it never acts on its own.
+"""Sterling speaks first, but only when it's useful, and it never acts on its own (plans, which George sets, are Hub.run_plan).
 
 - Morning briefing: the first time George shows up after night mode ends (opens the phone app, touches
   the wall, or talks to Sterling), before midday. Calendar, weather, reminders, overnight upgrade results

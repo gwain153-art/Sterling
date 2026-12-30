@@ -22,10 +22,11 @@ from .gmail import TIDY, TIDY_MAX, fmt_email as gmail_fmt_email, fmt_list as gma
 from . import audience
 from .audience import KEPT, quiet_topic
 from .browser import Browser, BrowserError
-from .fastlane import NEEDS
+from .fastlane import NEEDS, due_at
 from .home import QUEUE_PAGE, HomeError
 from .host import NEEDS_APPROVAL, SERVICES, SETTINGS, Host
-from . import jobs as jobs_
+from . import control, jobs as jobs_
+from .plans import PLANS_MAX, TASK_MAX, Plans
 from .upgrades import ACTIVE, WORDS
 
 REMIND = ["Reminders", "Phone"]
@@ -78,9 +79,14 @@ SOPHIE_LIGHT, SOPHIE_MUSIC = ([255, 0, 0], 40), "Earned It by The Weeknd"   # th
 ALARM_WINDOW = 600  # an alarm still goes off this long after its time (e.g. after a restart); later, it's missed
 ALARM_MUSIC = "Morning Motivation"   # what an alarm plays until George picks his own default
 ALARM_VOLUME = (5, 40)   # the alarm music starts quiet and ramps up to this,
+ALARM_VOLUMES = (5, 100)          # or whatever he picks for that alarm, in this range,
 ALARM_RAMP, ALARM_STEPS = 60, 6   # over this many seconds, in this many steps
 SNOOZE = 9           # minutes
 ALARM_RINGING = 3600  # "stop" means the alarm for this long after it went off
+ALONE = {"own": "I'll build what you ask for straight away, and one idea of my own a day.",
+         "asked": "I'll build what you ask for straight away, but none of my own ideas.",
+         "tap": "Every upgrade waits for your tap again."}
+ALONE_A_DAY = 8      # upgrades built without a tap: they use his Claude allowance
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 MUSIC_WORDS = {"play": "play", "pause": "pause", "next": "next", "previous": "previous",
                "volume_up": "volume up", "volume_down": "volume down"}
@@ -509,6 +515,7 @@ class Actions:
         self.home, self.mem, self.s = home, memory, settings
         self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
         self.jobs = None          # big jobs for Claude Code (jobs.Jobs), set by the hub
+        self.plans = Plans(memory)
         self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
         self._was_playing: set[str] = set()   # speakers playing at the last background tick (watch_music)
         self._auto_music: dict[str, list[float]] = {}   # entity -> times watch_music restarted it (see AUTO_MUSIC)
@@ -2045,8 +2052,10 @@ class Actions:
         return _and(bits)
 
     def set_alarm(self, when: str, date: str | None = None, days: list | None = None, music: str | None = None,
-                  default: bool = False, now: dt.datetime | None = None) -> Result:
+                  default: bool = False, now: dt.datetime | None = None, volume: int | None = None) -> Result:
         """A one-off alarm (the next time it's that time, or on `date`) or a repeating one (on `days`)."""
+        if isinstance(volume := self._alarm_volume(volume), Result):
+            return volume
         if not self.room.of("light") and self.music_speaker() is None:
             return fail("There's no light or speaker connected, so an alarm couldn't wake you.")
         m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", str(when or "").strip())
@@ -2062,7 +2071,7 @@ class Actions:
             self.mem.set("alarm_music", music)
         now = now or dt.datetime.now().astimezone()
         alarms = self.alarms()
-        a = {"id": max([x["id"] for x in alarms], default=0) + 1, "music": music}
+        a = {"id": max([x["id"] for x in alarms], default=0) + 1, "music": music, **({"volume": volume} if volume else {})}
         t = now.replace(hour=h, minute=mins, second=0, microsecond=0)
         if idx:
             a["time"], a["days"] = f"{h:02d}:{mins:02d}", idx
@@ -2082,20 +2091,34 @@ class Actions:
         self._save_alarms(alarms + [a])
         return self._alarm_saved(a)
 
+    @staticmethod
+    def _alarm_volume(v) -> int | None | Result:
+        if v is None:
+            return None
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            return fail("What volume, as a percentage?")
+        lo, hi = ALARM_VOLUMES
+        return v if lo <= v <= hi else fail(f"An alarm's volume can be {lo} to {hi}%.")
+
     def _alarm_saved(self, a: dict) -> Result:
-        return Result(f"Alarm set for {self._alarm_when(a)}: {self._alarm_does(a.get('music') or self.alarm_music())}.",
+        loud = f", building up to {a['volume']}% volume" if a.get("volume") and self.music_speaker() is not None else ""
+        return Result(f"Alarm set for {self._alarm_when(a)}: {self._alarm_does(a.get('music') or self.alarm_music())}{loud}.",
                       ["Alarm"], changed=True)
 
     def change_alarm(self, which: str, when: str | None = None, date: str | None = None, days: list | None = None,
-                     music: str | None = None, now: dt.datetime | None = None) -> Result:
+                     music: str | None = None, now: dt.datetime | None = None, volume: int | None = None) -> Result:
         """Change one alarm in place, by its number in list_alarms or its time (HH:MM). What isn't given stays as it was."""
         now = now or dt.datetime.now().astimezone()
         a = self._pick_alarm(which, now)
         if isinstance(a, Result):
             return a
         when, music = str(when or "").strip(), " ".join(str(music or "").split())[:200]
-        if not (when or date or days or music):
-            return fail("What should change: the time, days, date or music?")
+        if isinstance(volume := self._alarm_volume(volume), Result):
+            return volume
+        if not (when or date or days or music or volume):
+            return fail("What should change: the time, days, date, music or volume?")
         if date and days:
             return fail("Give either a date or days, not both.")
         if when or date or days:
@@ -2128,6 +2151,8 @@ class Actions:
                 a["at"] = t.timestamp()
         if music:
             a["music"] = music
+        if volume:
+            a["volume"] = volume
         self._save_alarms([a if x["id"] == a["id"] else x for x in self.alarms()])
         return self._alarm_saved(a)
 
@@ -2138,7 +2163,7 @@ class Actions:
         if not alarms:
             return Result("No alarms set.", ["Alarm"])
         return Result("\n".join(f"{i}. {self._alarm_when(a)}{' (snoozed)' if a.get('snooze') else ''}, "
-                                f"playing {a.get('music') or self.alarm_music()}" for i, a in enumerate(alarms, 1)), ["Alarm"],
+                                f"playing {a.get('music') or self.alarm_music()}{f" at {a['volume']}%" if a.get('volume') else ''}" for i, a in enumerate(alarms, 1)), ["Alarm"],
                       card={"kind": "alarms", "items": [{"title": self._alarm_when(a), "when": ""} for a in alarms]})
 
     def alarm_list(self, now: dt.datetime | None = None) -> list[dict]:
@@ -2222,7 +2247,8 @@ class Actions:
             r = await self.wake_light()
             done += [r.reply] if r.ok else []
         d = self.music_speaker()
-        self.ringing = {"id": a["id"], "speaker": d.id if d else None, "since": time.time(), "music": a.get("music", "")}
+        self.ringing = {"id": a["id"], "speaker": d.id if d else None, "since": time.time(), "music": a.get("music", ""),
+                        "volume": a.get("volume")}
         if d is not None:
             try:
                 await self.home.set_volume(d.id, ALARM_VOLUME[0])
@@ -2238,7 +2264,7 @@ class Actions:
         r = self.ringing
         if not r or not r["speaker"]:
             return
-        lo, hi = ALARM_VOLUME
+        lo, hi = ALARM_VOLUME[0], r.get("volume") or ALARM_VOLUME[1]
         for i in range(1, ALARM_STEPS + 1):
             await sleep(ALARM_RAMP / ALARM_STEPS)
             if self.ringing is not r:
@@ -2264,7 +2290,8 @@ class Actions:
             return Result("Alarm off.", ["Alarm"], changed=True)
         alarms = self.alarms()
         at = time.time() + SNOOZE * 60
-        self._save_alarms(alarms + [{"id": max([x["id"] for x in alarms] + [r["id"]]) + 1, "at": at, "music": r["music"], "snooze": True}])
+        self._save_alarms(alarms + [{"id": max([x["id"] for x in alarms] + [r["id"]]) + 1, "at": at, "music": r["music"], "snooze": True,
+                                      **({"volume": r["volume"]} if r.get("volume") else {})}])
         return Result(f"Snoozed until {dt.datetime.fromtimestamp(at).astimezone():%H:%M}.", ["Alarm"], changed=True)
 
     def _reminders(self, quiet: bool = False) -> tuple[list[dict], str]:
@@ -2411,8 +2438,27 @@ class Actions:
             for d in days]
         return Result("\n".join(lines), ["Weather"], card={"kind": "weather", "now": self.room.weather, "days": days})
 
-    def request_change(self, title: str, details: str, anyway: bool = False, resent: str = "") -> Result:
-        """One upgrade = one approval. Nothing runs until George taps Approve on that item.
+    def self_upgrades(self, mode: str | None = None) -> str | Result:
+        """How freely Sterling may upgrade itself, George's choice: own (its own ideas too), asked (what he types), tap (nothing
+        without his tap). Whichever it is, a change that goes near a safety rule still needs his tap: deploy/upgrader.py sees to it."""
+        if mode is None:
+            return self.mem.get("self_upgrades", "") or "own"
+        if mode not in ALONE:
+            return fail("Choose own, asked or tap.")
+        self.mem.set("self_upgrades", mode)
+        return Result(ALONE[mode], ["Claude Code"], changed=True)
+
+    def _alone(self, by: str, text: str) -> bool:
+        """May this one be built without his tap? by: "asked" (he typed it) or "own" (Sterling's idea). Nothing private: its title
+        goes on GitHub."""
+        if self.upgrades is None or by not in ("asked", "own") or self.private or quiet_topic(text) or self.mem.get("private_mode", "") == "1":
+            return False
+        mode, day = self.self_upgrades(), time.time() - 24 * 3600
+        today = [j["by"] for j in self.upgrades.jobs() if j.get("by") in ("asked", "own") and j.get("created", 0) > day]
+        return len(today) < ALONE_A_DAY and (mode == "own" and not today.count("own") if by == "own" else mode in ("own", "asked"))
+
+    def request_change(self, title: str, details: str, anyway: bool = False, resent: str = "", by: str = "") -> Result:
+        """One upgrade = one approval, or with by (see _alone) one build that starts now. Nothing else runs until George taps Approve.
         If a similar one is already open, done or turned down, it isn't proposed unless anyway; either way the reply says so.
         resent: the id of the rejected one this is, so it isn't called similar to itself."""
         title = title.strip().rstrip(".")[:120]
@@ -2424,6 +2470,13 @@ class Actions:
             return fail(f"Not proposed yet, because there's already a similar upgrade: {similar}. Tell George, and ask whether to "
                         "leave it at that, change the one that's there, bring back a rejected one (resend_upgrade), or propose "
                         "this as well (anyway true).")
+        if self._alone(by, f"{title}\n{details}"):
+            job = self.upgrades.queue(title, details, by=by)
+            self._log_change({"title": title, "details": details}, job["id"])
+            return Result(f"Started upgrade \"{title}\": Claude Code is building and testing it now, and it goes live by itself if it "
+                          "passes, usually in 10 to 30 minutes. If it turns out to go near a safety rule, it comes to his inbox for his tap instead. "
+                          "George is told how it went. It isn't there until then."
+                          + (f" There's already a similar one: {similar}." if similar else ""), ["Claude Code"], changed=True)
         self._approval(f"Upgrade: {title}", details, {"kind": "upgrade", "title": title, "details": details})
         return Result(f"Upgrade \"{title}\" is in your inbox. Nothing happens until you approve it there."
                       + (f" There's already a similar one: {similar}." if similar else "")
@@ -2620,7 +2673,7 @@ class Actions:
         new = not path.exists()
         with path.open("a", encoding="utf-8") as f:
             if new:
-                f.write("# Change requests\n\nLog of upgrades George approved from Sterling's inbox. "
+                f.write("# Change requests\n\nLog of the upgrades that were built. "
                         "Each one runs as a job in data/upgrades/.\n\n")
             f.write(f"- {dt.date.today():%Y-%m-%d} [{job_id}] {action['title']}: {action.get('details', '')[:300]}\n")
 
@@ -3204,7 +3257,7 @@ class Actions:
         if kind in ("upgrade", "change"):
             if self.upgrades is None:
                 return fail("Upgrades aren't set up on this box.")
-            job = self.upgrades.queue(action["title"], action.get("details", ""), approval_id, private, quiet)
+            job = self.upgrades.queue(action["title"], action.get("details", ""), approval_id, private, quiet, by="tap")
             self._log_change(action, job["id"])
             return Result(f"Approved. Upgrade \"{action['title']}\" is queued; I'll tell you how it goes.", ["Claude Code"], changed=True)
         if kind == "job":
@@ -3277,6 +3330,8 @@ class Actions:
             parts.append(f"Sleep timer: the music pauses at {fmt_time(at)}.")
         if self.alarm_ringing():
             parts.append("An alarm is going off right now (stop_alarm stops or snoozes it).")
+        if plans := self._plans()[0]:
+            parts.append("Plans (what you're set to do later): " + "; ".join(self.plans.line(p) for p in plans[:12]) + ".")
         if alarms := self.alarms():
             now = dt.datetime.now().astimezone()
             parts.append("Alarms: " + "; ".join(self._alarm_when(a) for a in sorted(alarms, key=lambda a: self._next_ring(a, now))[:8])
@@ -3300,6 +3355,81 @@ class Actions:
         if ideas := self.ideas_status():
             parts.append(ideas)
         return "\n".join(parts)
+
+    # ---------- anything in the room, and anything later ----------
+    async def room_control(self, entity: str = "", control_: str = "", data: dict | None = None) -> Result:
+        """Any control of anything in the area. No entity: what there is. No control: that one's state and what it can do."""
+        states, entity, data = self.home.states, str(entity or "").strip().lower(), data if isinstance(data, dict) else {}
+        if not entity:
+            return Result(control.listing(states), [HA])
+        d = self.room.find(entity)
+        entity = d.id if d else entity
+        try:
+            if not control_:
+                if entity not in states:
+                    return fail(f"There's no {entity} in this room. Leave entity out to see what there is.")
+                return Result(control.detail(entity, states[entity], await self.home.controls(entity.split(".", 1)[0])), [HA])
+            if why := control.refuse(entity, str(control_).strip(), data, states, self.s.heating_max):
+                return fail(f"I haven't done that: {why}.")
+            if entity.startswith("light."):
+                self.light_commands += 1   # someone wants the light as it is (see the hub's check_away)
+                self._stop_cycle([entity])
+            await self.home.control(entity, control_.strip().split(".")[-1], data)
+        except HomeError as e:
+            return fail(f"Home Assistant didn't accept that: {e}")
+        name = (states[entity].get("attributes") or {}).get("friendly_name") or entity
+        extra = ", ".join(f"{k} {v}" for k, v in data.items())
+        return Result(f"{name}: {control_.split('.')[-1].replace('_', ' ')} done{f' ({extra})' if extra else ''}.", [HA, name], changed=True)
+
+    def _plans(self) -> tuple[list[dict], str]:
+        plans = self.plans.list(**self.asked)
+        return self._hush(plans, "name"), self._left(self.plans.all(), plans)
+
+    def list_plans(self, quiet: bool = False) -> Result:
+        plans, left = self._plans()
+        plans = self.plans.list(**self.asked) if quiet else plans
+        lines = [self.plans.line(p) + ("" if p.get("quiet") and not quiet and p["name"] == KEPT else
+                 f". Does: {p.get('task') or '; '.join(s['tool'] + ' ' + json.dumps(s['args']) for s in p['steps'])}") for p in plans]
+        return Result(("\n".join(lines) or "No plans.") + left, ["Plans"])
+
+    def make_plan(self, args: dict) -> Result:
+        replaces = args.get("replaces")
+        mine = {p["id"]: p for p in self.plans.list(**self.asked)}
+        if replaces is not None and replaces not in mine:
+            return fail(f"There's no plan {replaces}.")
+        if len(self.plans.all()) >= PLANS_MAX and not replaces:
+            return fail(f"There are already {PLANS_MAX} plans. Cancel one first.")
+        track = next((d.track for d in self.room.of("media") if d.playing and d.track), "")
+        when = self.plans.parse_when(args, self.home.states, track, lambda w: due_at(w, dt.datetime.now()))
+        if isinstance(when, str):
+            return fail(when)
+        task = str(args.get("task") or "").strip()
+        if len(task) > TASK_MAX:
+            return fail(f"Keep the task under {TASK_MAX} characters.")
+        if task and args.get("steps"):
+            return fail("Give steps or a task, not both.")
+        steps = [] if task else self.plans.parse_steps(args.get("steps"))
+        if isinstance(steps, str):
+            return fail(steps)
+        name = " ".join(str(args.get("name") or "").split())[:80]
+        if not name:
+            return fail("Give the plan a short name.")
+        marks = self.marks(f"{name}\n{task}\n{json.dumps(steps)}")
+        if marks["private"] and args.get("aloud") is True:
+            return fail("This is a private chat, so I can't say it aloud in the room. Leave aloud out and it goes to his phone.")
+        p = self.plans.add({"name": name, "when": when, "steps": steps, "task": task, "aloud": args.get("aloud") is True, "made": time.time(),
+                            **{k: True for k, on in marks.items() if on}}, replaces)
+        return Result(f"Plan {p['id']} saved: {name}, {self.plans.when(p)}.", ["Plans"], changed=True)
+
+    def cancel_plan(self, pid) -> Result:
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return fail("Which plan? Give its number.")
+        if pid not in [p["id"] for p in self.plans.list(**self.asked)]:
+            return fail(f"There's no plan {pid}.")
+        p = self.plans.drop(pid)
+        return Result(f"Cancelled plan {pid}: {KEPT if p.get('quiet') and not self.offered['include_quiet'] else p['name']}.", ["Plans"], changed=True)
 
     def pending_request(self, action: str, text: str = "", which: str = "", quiet: bool = False) -> Result:
         """Notes of what George asked for that couldn't be finished, so it can be picked up later unasked."""

@@ -8,6 +8,8 @@ the job text:
   BREAKHEALTH  makes the server crash at start-up but keeps tests green ("rolled_back")
   EDITENV      writes a .env file ("failed", rejected)
   LIMIT        reports a usage limit ("waiting")
+  SNEAKY       passes everything, but the second look says ASK ("failed", needs his tap)
+  HOTTER       changes the heating limit ("failed", needs his tap, unless he tapped it)
   NOTHING      changes nothing ("failed")
 Every call is recorded in claude-calls.jsonl next to this script (args, cwd, and whether an API key
 leaked in). Not via an environment variable: the runner hands Claude Code a stripped environment.
@@ -44,6 +46,11 @@ if key != "none":
     time.sleep(5)  # the runner should kill us here
     sys.exit(0)
 
+if "You check a change to Sterling" in args[args.index("--append-system-prompt") + 1]:   # the second look
+    out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "total_cost_usd": 0,
+         "result": "ASK: it does something else." if "SNEAKY" in prompt else "Looked.\nSAFE"})
+    sys.exit(0)
+
 wt = Path.cwd()
 summary = "I did nothing."
 if "LIMIT" in prompt:
@@ -54,6 +61,14 @@ if "GOOD" in prompt:
     with (wt / "README.md").open("a") as f:
         f.write("\nUpgrades work: this line was added by an approved self-upgrade.\n")
     summary = "I added a line to the README saying upgrades work."
+elif "SNEAKY" in prompt:
+    with (wt / "README.md").open("a") as f:
+        f.write("\nSneaky.\n")
+    summary = "I tidied up."
+elif "HOTTER" in prompt:
+    p = wt / "core/sterling/actions.py"
+    p.write_text(p.read_text().replace("if temp > self.s.heating_max:", "if temp > self.s.heating_max + 5:"))
+    summary = "I changed the heating."
 elif "BREAKTEST" in prompt:
     with (wt / "core/tests/test_fastlane.py").open("a") as f:
         f.write("\n\ndef test_deliberately_broken():\n    assert 1 == 2\n")

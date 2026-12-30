@@ -115,6 +115,7 @@ async def test_nothing_new_in_a_chat_is_not_recorded_as_a_failure(tmp_path):
 @pytest.mark.asyncio
 async def test_asking_for_an_idea_makes_exactly_one_approval(tmp_path):
     hub = make(tmp_path, reply(IDEAS))
+    hub.actions.self_upgrades("tap")
     await hub.ideas.generate()
     first = hub.ideas.list()[0]
     phone = Client(FakeWS(), "phone"); await hub.join(phone)

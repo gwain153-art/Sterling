@@ -215,6 +215,7 @@ async def test_his_iphones_list_gives_up_money_and_health_only_when_asked(tmp_pa
 @pytest.mark.asyncio
 async def test_an_upgrade_about_money_keeps_its_place_in_the_list(tmp_path):
     hub = make(tmp_path)
+    hub.actions.self_upgrades("tap")
     phone, voice = await join(hub, "phone", "voice")
     for title in ("Rain on the wall", f"A {WORD} budget tile"):
         await say(hub, phone, "propose that", ("request_change", {"title": title, "details": "Add it."}))
@@ -622,6 +623,7 @@ async def test_an_upgrade_asked_for_privately_is_heard_about_on_his_phone(tmp_pa
 async def test_a_private_chat_doesnt_rub_off_on_the_next_thing_he_taps(tmp_path):
     """The Inbox isn't a private chat: an idea he asks for there is an ordinary approval, whatever he typed before it."""
     hub = make(tmp_path)
+    hub.actions.self_upgrades("tap")
     phone, wall = await join(hub, "phone", "wall")
     hub.mem.replace_ideas([{"title": "Rain on the wall", "why": "So he sees it.", "details": "Show the rain on the wall."}])
     await say(hub, phone, f"about the {WORD}", private=True)
@@ -793,6 +795,7 @@ async def test_the_sweep(tmp_path, monkeypatch):
               ("pending_request", {"action": "save", "text": f"The {WORD} booking failed"}),
               ("calendar_add", {"title": f"Tuesday {WORD}", "start": soon.strftime("%Y-%m-%dT%H:%M")}),
               ("cancel_reminder", {"reminder": f"no such {WORD}"}),
+              ("plan", {"name": f"Before the {WORD}", "at": soon.strftime("%Y-%m-%dT%H:%M"), "task": f"Tell him to leave for the {WORD}."}),
               private=True, reply=f"All the {WORD} business is done.")
     hub.actions.gmail = Mailbox()          # now with an email about it as well
     await hub.approve(phone, hub.mem.approvals()[0]["id"], True)
@@ -807,7 +810,7 @@ async def test_the_sweep(tmp_path, monkeypatch):
     hub.brain.client.script = [js(briefing="Good morning.", later=[])]
     await hub.proactive._brief("opened the phone app"); await settle(hub)
     nosy = [("recall", {"query": "tuesday appointment"}), ("list_reminders", {}), ("pending_request", {"action": "list"}),
-            ("calendar", {"days": 7}), ("upgrade_status", {})]
+            ("calendar", {"days": 7}), ("list_plans", {}), ("upgrade_status", {})]
     for c in (voice, wall, phone):
         await say(hub, c, "what's happening with my tuesday appointment", *nosy)
         await say(hub, c, "and what were we talking about")
@@ -817,8 +820,8 @@ async def test_the_sweep(tmp_path, monkeypatch):
         for m in c.ws.sent:
             assert WORD not in json.dumps(m, default=str), m["t"]
     # and all of it is still there for him
-    mine = await say(hub, phone, "what's happening with my tuesday appointment", *nosy[:4], private=True)
-    for kept in (f"The tuesday appointment is a {WORD}", f"Undated {WORD}", f"The {WORD} booking failed", f"Tuesday {WORD}"):
+    mine = await say(hub, phone, "what's happening with my tuesday appointment", *nosy[:5], private=True)
+    for kept in (f"Before the {WORD}", f"The tuesday appointment is a {WORD}", f"Undated {WORD}", f"The {WORD} booking failed", f"Tuesday {WORD}"):
         assert kept in mine
 
 
@@ -836,6 +839,7 @@ async def test_private_mode_leaves_nothing_about_him_on_the_wall(tmp_path):
     """The sweep again, but this time the word goes into ordinary things, which the wall may normally show. It does, until
     he flicks the switch: from then on it's nowhere in anything the wall is sent. Asked out loud, Sterling still answers."""
     hub = make(tmp_path)
+    hub.actions.self_upgrades("tap")
     phone, wall, voice = await join(hub)
     hub.actions.gmail = Letters()
     soon = (dt.datetime.now() + dt.timedelta(minutes=10)).astimezone()

@@ -5,8 +5,8 @@ Sterling can do, what George has asked for (above all what it couldn't do), and 
 already exist. Never from calendar text, emails or anything else Sterling reads from outside, and never
 from a private chat or what came of one.
 
-An idea is only a suggestion. When George taps "Ask for this" on his phone it becomes one normal
-upgrade approval (Actions.request_change), and nothing is built until he approves that too.
+When George taps "Ask for this" on his phone, an idea becomes one upgrade (Actions.request_change). If his setting is "own"
+(self_upgrades), Sterling also builds one a day by itself, when nobody is about (Hub.check_own_upgrade).
 
 Ideas are always thought up and checked by the Deep Think model, whether or not George's own Deep Think button is on.
 It doesn't touch that button or the look of the screens.
@@ -35,7 +35,7 @@ MAX_TOKENS = 16000      # its thinking counts towards this too
 TIME_LIMIT = 5 * 60     # a run that takes longer than this is stopped, and has failed
 MIN_GOOD = 2            # fewer good ideas than this, with junk among them, and the batch is thrown away
 
-SYSTEM = f"""You suggest upgrades to Sterling, George's home assistant. If George approves one, Claude Code builds it
+SYSTEM = f"""You suggest upgrades to Sterling, George's home assistant. Claude Code builds them
 in Sterling's own code: a Python (FastAPI) core with Sterling's tools for Claude, plus the phone app and the wall
 screen web pages.
 
@@ -54,7 +54,9 @@ Each idea must be buildable as a change to Sterling's code (the core, its tools,
 wall pages). The builder can't touch .env, data/, deploy/ or Docker files, install packages, or change Home
 Assistant's or Music Assistant's own configuration, so don't suggest fixes that need those; Sterling's code can
 still call their APIs, restart them through its host helper, and change its own settings. Nothing that needs new
-hardware, new accounts or keys, or that sends, buys or posts outside the house. Never suggest controlling a device
+hardware, new accounts or keys, or that sends, buys or posts outside the house, and nothing that changes what needs
+George's approval, the heating limit, or what Sterling lets other people hear or do. The code is public, so put nothing
+personal about George in an idea. Put the most useful idea first: it may be built without him choosing it. Never suggest controlling a device
 that isn't listed as connected. Never suggest anything under "Do not suggest", or anything that would do much the same in
 other words. Fewer ideas, or an empty list, is better than a repeat.
 Never suggest suggestion chips or buttons with ready-made phrases to tap (George took those out), fixed phrases, canned or hard-coded replies, keyword shortcuts or anything else that answers George
@@ -98,7 +100,9 @@ APP = """Built into the app already:
   own history and all share Sterling's memory ("Hey Sterling" voice chats carry on in a default chat).
 - Wall screen: a Deep Think button (Claude Opus and a black-and-white look), the same device tiles (clickable), a text box that opens when you type and gets a spoken reply,
   night dimming that wakes for 60 seconds on any input, captions for reminders and finished upgrades.
-- Self-upgrades: Sterling proposes, George approves, Claude Code builds, tests and deploys, and Sterling reports back."""
+- Plans: any mix of its tools at a time, regularly or when something happens, listed on the phone with a Cancel button.
+- Self-upgrades: Claude Code builds, tests and deploys what George types for, and one of these ideas a day; anything near a safety
+  rule waits for his tap."""
 
 # Ideas that would add canned answers. Thrown away whatever the prompt says.
 CANNED = re.compile(r"fixed[- ](?:phrase|answer|reply|replies|response)|canned|hard[- ]?coded|pre-?written (?:answer|reply)"
@@ -318,9 +322,9 @@ class Ideas:
         if not idea:
             return fail("That idea has gone.")
         similar = self.a.similar_upgrades(idea["title"], idea["details"])
-        r = self.a.request_change(idea["title"], idea["details"], anyway=True)   # he tapped it, so it goes in, and he's told
+        r = self.a.request_change(idea["title"], idea["details"], anyway=True, by="asked")   # he tapped it, so it goes in, and he's told
         if r.ok:
-            r.reply = "In your approvals" + (f". There's already a similar one: {similar}." if similar else "")
+            r.reply = ("Building it now" if r.reply.startswith("Started") else "In your approvals") + (f". There's already a similar one: {similar}." if similar else "")
         return r
 
     def dismiss(self, iid: int) -> Result:

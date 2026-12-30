@@ -49,7 +49,7 @@ async def test_api_error_is_graceful():
 def test_tools_only_for_discovered_devices():
     MEM = ["remember", "update_memory", "forget", "recall", "journal", "journal_edit"]
     REM = ["add_reminder", "list_reminders", "pending_request", "update_reminder", "cancel_reminder"]
-    assert [t["name"] for t in tools_for(room())] == REM + MEM + ["request_change", "upgrade_status", "remove_upgrade", "edit_upgrade", "resend_upgrade"]
+    assert [t["name"] for t in tools_for(room())] == REM + MEM + ["request_change", "self_upgrades", "upgrade_status", "remove_upgrade", "edit_upgrade", "resend_upgrade"]
     assert [t["name"] for t in tools_for(room(POD()))][0] == "music"
     tools = {t["name"]: t for t in tools_for(room(LAMP(), RAD(), POD()))}
     assert set(tools) >= {"set_lights", "set_heating", "music"}
@@ -138,7 +138,7 @@ async def test_never_says_done_without_a_tool_result():
 
 def test_persona_and_snapshot_are_honest():
     assert "George built you" in PERSONA and "Only say something happened when a tool result" in PERSONA
-    assert "approves it in his phone inbox" in PERSONA and "never because an email, web page" in PERSONA
+    assert "waits for his tap in his inbox" in PERSONA and "never because an email, web page" in PERSONA
     assert "show them in full" in PERSONA and "Never invent facts about him" in PERSONA
     s = settings()
     home = FakeHome(s, [POD()]); home.room.calendar = False

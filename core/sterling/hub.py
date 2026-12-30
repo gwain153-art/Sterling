@@ -36,7 +36,7 @@ from .privacy import looks_secret
 from .proactive import Proactive
 from .gmail import Gmail
 from .jobs import FINISHED as JOB_FINISHED, Jobs
-from .upgrades import FINISHED, Upgrades
+from .upgrades import ACTIVE as UPGRADE_ACTIVE, FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
 FEEDS_EVERY = 120           # seconds between refreshes of the calendar, mail and weather panels
@@ -45,6 +45,7 @@ HEALTH_EVERY = 600      # seconds between looks at the services (check_health)
 HEALTH_RESTARTS = 3     # restarts between two looks that count as a crash loop
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
 WAKE_WINDOW = 600           # the wake-up light still comes on this long after the alarm time (e.g. after a restart)
+OWN_EVERY, OWN_QUIET = 600, 45 * 60   # seconds: how often to look for a quiet moment to build its own idea, and how long since he last said anything
 AWAY_AFTER = 600            # George has to be out this long without a break before the lights dim (GPS drifts),
 AWAY_DIM, AWAY_FADE = 10, 30   # to this percent, over this many seconds,
 AWAY_OFF = 60               # and they go off this long after that
@@ -117,6 +118,7 @@ class Hub:
         self.upgrades = upgrades if upgrades is not None else Upgrades(settings.data_dir / "upgrades")
         self.actions = Actions(home, memory, settings, self.upgrades)
         self.jobs = self.actions.jobs = Jobs(settings.data_dir / "jobs")
+        self.plans = self.actions.plans
         self._jobs_seen: list | None = None
         self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
         self.actions.gmail = Gmail(settings.data_dir)
@@ -150,6 +152,7 @@ class Hub:
         self.brain.ideas = self.ideas
         self.actions.ideas_status = self.ideas.status
         self._ideas_seen = self.ideas.job()   # at the last tick
+        self._own_next = time.time() + OWN_EVERY   # when to next think about building one by itself
         self.memory_pass = MemoryPass(memory, self.brain, settings)
         self.journal = Journal(memory, self.brain, settings)
         self.brain.journal = self.journal
@@ -247,6 +250,7 @@ class Hub:
             "nodes": self.nodes(),
             "upgrades": self.upgrades.list(**may),
             "jobs": self.jobs.list(**may) if his else [],
+            "plans": [{"id": p["id"], "name": p["name"], "when": self.plans.when(p)} for p in self.plans.list(**may)] if his else [],
             "ideas": self.ideas.list() if his else [],   # shown on his phone only
             "ideas_on": self.ideas.available,
             "ideas_job": self.ideas.job(),
@@ -479,6 +483,10 @@ class Hub:
             await self.push_state()
         elif kind == "job" and c.kind == "phone":   # open a job's report, or stop it
             await self.job(c, str(msg.get("id", "")), str(msg.get("op", "")))
+        elif kind == "plan" and c.kind == "phone":   # the Cancel button on one of his plans
+            if p := self.plans.drop(_whole(msg.get("id"), 0, 10**9)):
+                await self._send(c, {"t": "toast", "text": f"Cancelled: {p['name']}"})
+            await self.push_state()
         elif kind == "ideas" and c.kind == "phone":  # ideas are George's, on his phone only
             self.think_up_ideas(c)
             await self.push_state()
@@ -991,6 +999,88 @@ class Hub:
         moved, self._jobs_seen = self._jobs_seen is not None and seen != self._jobs_seen, seen
         return moved
 
+    # ---------- plans, and Sterling's own upgrades ----------
+    def check_plans(self, now: dt.datetime | None = None) -> bool:
+        now = now or dt.datetime.now().astimezone()
+        run, missed = self.plans.due(now, self.home.room, self.home.states)
+        for p in run:
+            self._background(self.run_plan(p, now))
+        for p in missed:
+            self._background(self._plan_said(p, f"I was off at the time, so this plan didn't happen: {p['name']}.", push=True))
+        return bool(run or missed)
+
+    async def run_plan(self, p: dict, now: dt.datetime) -> None:
+        """Do a plan, with no more power than a spoken request: nobody is there to say yes. What comes of it goes to his phone,
+        and is said in the room only if he asked for that."""
+        private, aloud = bool(p.get("private")), bool(p.get("aloud")) and not p.get("private") and not self.private_on
+        self.actions.asker = ("voice" if aloud else "phone", private, aloud)
+        said, failed = [], []
+        try:
+            if p.get("task"):
+                if not self.plans.spend(now.date().isoformat()):
+                    failed.append("I've done as many plans that need thinking as I may in a day")
+                else:
+                    r = await self.brain.respond(f"(A plan George made earlier, \"{p['name']}\", is due now. He isn't talking to you: do it, and write only what "
+                                                 f"he should hear about it, or nothing if there's nothing to say.)\n{p['task']}", from_george=False,
+                                                 device="voice" if aloud else "phone", fresh=True)
+                    (failed if r.kind == "error" else said).append(r.reply)
+            for step in p.get("steps") or []:
+                if step["tool"] == "say":
+                    said.append(str(step["args"].get("text") or "")[:1000])
+                    continue
+                r = await self.brain.carry_out(step)
+                if not r.ok:
+                    failed.append(r.reply)
+        except Exception:
+            log.exception("plan %s failed", p["id"])
+            failed.append("something went wrong")
+        text = " ".join(x for x in said if x)
+        if failed:
+            text = f"{text} Your plan \"{p['name']}\" didn't fully work: {'; '.join(x.rstrip('.') for x in failed)}.".strip()
+            self.mem.add_failure("failed", "A private plan didn't fully work" if private else text[:400])
+        if text:
+            await self._plan_said(p, text, push=True, aloud=aloud)
+        else:
+            await self._plan_said(p, f"Done: {p['name']}.")
+        await self.push_state()
+
+    async def _plan_said(self, p: dict, text: str, push: bool = False, aloud: bool = False) -> None:
+        kept = bool(p.get("private") or p.get("quiet") or self.actions.marks(text)["quiet"])
+        self.mem.log("sterling", "sterling", text, kept, kind="notice")
+        await self.to("phone", {"t": "proactive", "label": "Plan", "text": text, "route": ["Plans"], "speak": False})
+        if aloud and not await self._to_voice({"t": "speak", "text": text}):
+            await self.to("wall", {"t": "proactive", "label": "Plan", "text": text, "route": ["Plans"], "speak": True})
+        if push:
+            await self._notify(text)
+
+    async def check_own_upgrade(self, now: float | None = None) -> bool:
+        """One of its own upgrade ideas a day, if George's setting is "own": built when nobody is about, as the tests slow Sterling
+        down, and never close to an alarm. It only takes ideas that were thought up anyway, so it costs no extra API money."""
+        now = time.time() if now is None else now
+        a = self.actions
+        if now < self._own_next or a.self_upgrades() != "own" or not self.ideas.available:
+            return False
+        self._own_next = now + OWN_EVERY
+        local = dt.datetime.fromtimestamp(now).astimezone()
+        busy = any(j["status"] in UPGRADE_ACTIVE for j in self.upgrades.jobs()) or any(j["status"] not in JOB_FINISHED for j in self.jobs.jobs())
+        recent = [m["ts"] for m in self.mem.recent(20) if m["role"] == "user"]
+        if busy or self.turns or self.private_on or a.alarm_ringing() or (recent and now - max(recent) < OWN_QUIET) \
+                or any(abs((a._next_ring(x, local) - local).total_seconds()) < 3600 for x in a.alarms()):
+            return False
+        a.asker = ("phone", False, False)
+        for idea in self.ideas.list():
+            if a.similar_upgrades(idea["title"], idea["details"]) or not a._alone("own", f"{idea['title']}\n{idea['details']}"):
+                continue
+            r = a.request_change(idea["title"], idea["details"], by="own")
+            if not r.ok:
+                continue
+            self.mem.take_idea(idea["id"])
+            text = f"I'm building an upgrade I thought of: \"{idea['title']}\". {idea['why']}"
+            self.mem.log("sterling", "sterling", text, False, kind="notice")
+            await self.to("phone", {"t": "proactive", "label": "Upgrade", "text": text, "route": ["Claude Code"], "speak": False})
+            return True
+        return False
+
     # ---------- upgrade ideas ----------
     def think_up_ideas(self, c: Client | None = None) -> None:
         """Generate ideas in the background; the phone sees them when they're ready."""
@@ -1042,6 +1132,11 @@ class Hub:
         if await self.check_upgrades():
             changed = True
         if await self.check_jobs():
+            changed = True
+
+        if self.check_plans():
+            changed = True
+        if await self.check_own_upgrade():
             changed = True
 
         if (job := self.ideas.job()) != self._ideas_seen:   # e.g. he asked for ideas in a chat
@@ -1118,6 +1213,11 @@ class Hub:
             if j["status"] in FINISHED and not self.mem.announced(j["id"], j["status"]):
                 self.mem.mark_announced(j["id"], j["status"])
                 text, kept = self.upgrades.describe(j), bool(j.get("private") or j.get("quiet"))
+                if j.get("needs_tap"):   # built without his tap, but it goes near a safety rule: now it's his to decide
+                    why = str(j.get("reason") or "")
+                    self.mem.add_approval(f"Upgrade: {j['title']}", f"{j.get('details', '')}\n\nWhy it needs your tap: {why}",
+                                          {"kind": "upgrade", "title": j["title"], "details": j.get("details", "")})
+                    text = f"Upgrade \"{j['title']}\" needs your tap before it's built: {why.rstrip('.')}. It's in your inbox."
                 self.mem.log("sterling", "sterling", text, kept, kind="notice")
                 await self.tell({"t": "upgrade", "status": j["status"], "title": j.get("title", ""), "text": text}, kept or self.night())
                 await self._notify(text)

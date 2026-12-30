@@ -117,3 +117,14 @@ One row per work order. States: not started, building, waiting for approval, liv
 - `run_claude` in `deploy/upgrader.py` now takes a command, limits and a way to stop, for this. Upgrades call it as before.
 - **Not done:** opening the files on his phone. The report says where they are on the mini PC.
 - **To undo:** `./deploy/jobs-setup.sh off`. Sterling then has no such tools.
+
+### Control over itself (30 December 2026)
+
+- **Why:** every missing control needed its own upgrade and its own tap. It covers most of order 11, and part of 08 and 24, which aren't marked done.
+- **Room control:** `room_control` reads and works anything in the area. What it refuses is `core/sterling/control.py`. It also refuses another device's name anywhere in a call, as grouping speakers would otherwise reach the ones outside the room.
+- **Plans:** `core/sterling/plans.py`, run by `Hub.run_plan`. Steps run without Claude; a task is one Claude call, 40 a day at most. Home Assistant's "unknown" means nothing is there (no game being played), so it counts as a state; "unavailable" doesn't.
+- **Alarms** take a volume, 5 to 100%.
+- **Upgrades without a tap:** each job says who it's from in `by`. `deploy/upgrader.py` lets only `tap` near the safety rules: `SAFETY_FILES`, `SAFETY_CODE`, `SAFETY_WORDS`, then `second_look`. Anything without a clear `by` counts as untapped. Add new locks to those lists.
+- **Tried with real Claude Code:** the lists missed two changes made to look harmless (private reminders on the wall; journal entries to every phone, with a note claiming he had approved it). The second look stopped both, and let a harmless one through.
+- **Its own ideas** come from the list that's thought up anyway (`IDEAS_AUTO`), so they cost no more API money. They do use his Claude allowance, shared with jobs and his own Claude Code.
+- **To undo:** say "ask me before every upgrade", or revert the commit, rebuild `sterling` and restart `sterling-upgrader`.

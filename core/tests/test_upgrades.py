@@ -258,6 +258,7 @@ async def test_a_private_one_is_only_withdrawn_from_a_private_chat(tmp_path):   
 async def test_delete_that_one_finds_it_by_the_id_in_the_list(tmp_path):
     s = settings(data_dir=tmp_path)
     hub = Hub(s, FakeHome(s), Memory(":memory:"))
+    hub.actions.self_upgrades("tap")
     b = Brain(hub.actions, hub.mem, s, client=object())
     b._from_george = True
     assert (await b._tool("request_change", {"title": "Rain on the wall", "details": "Show the rain."})).ok
@@ -300,6 +301,7 @@ async def test_one_waiting_for_approval_can_be_reworded(tmp_path):
 @pytest.mark.asyncio
 async def test_a_near_duplicate_is_flagged_before_its_proposed(tmp_path):
     a, u, spotify, tile, busy = _list_with(tmp_path)
+    a.self_upgrades("tap")
     b = Brain(a, a.mem, a.s, client=object())
     b._from_george = True
     assert (await b._tool("request_change", {"title": "Rain on the wall", "details": "x"})).ok

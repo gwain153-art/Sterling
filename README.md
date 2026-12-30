@@ -115,21 +115,27 @@ Open the **Claude** app on your iPhone. The session shows up under Code (or open
 To start it on every boot (in tmux session `claude`, restarted if it exits), run once: `./deploy/remote-control-setup.sh`. See it with `tmux attach -t claude` (detach: Ctrl+B then D). Status: `systemctl --user status sterling-remote-control`.
 
 ### 9. Self-upgrades (Claude Code on your Pro plan)
-Sterling can propose changes to itself. Each one arrives in your phone inbox as **one approval** with the full details. Nothing runs until you tap Approve, and upgrades can only be started from your own chat, never from emails, web pages or calendar text.
+Sterling can change its own code. What you type that it can't do yet, it builds: straight away, with no tap. It also builds one idea of its own a day, when nobody has talked to it for 45 minutes. Say "only build what I ask for" or "ask me before every upgrade" to change that. Upgrades can only be started from your own typed chat, never by voice, and never by emails, web pages or calendar text.
+
+**What still needs your tap** (it arrives in your phone inbox with the full details): anything near a safety rule, meaning approvals, the heating limit, email, the browser, settings, private things, or what the code can reach outside the house. Also anything from a private chat, about money or health, or asked for just after Sterling read an email or a web page, and anything past 8 in a day. The upgrader checks this itself, in code an upgrade can't touch, and then a second Claude Code reads the change and looks for ways round it. If either finds something, nothing goes live and it comes to your inbox instead.
 
 Once, at the box (needs `claude` logged in with your Pro account, step 8):
 ```bash
 cd ~/sterling && ./deploy/upgrader-setup.sh
 ```
-This installs a user service, `sterling-upgrader`, that takes approved jobs from `data/upgrades/` one at a time. For each job it:
+This installs a user service, `sterling-upgrader`, that takes jobs from `data/upgrades/` one at a time. For each job it:
 1. checks `~/sterling` is clean and on `main` (otherwise the job is **blocked**),
 2. makes a separate worktree on branch `upgrade/<id>`,
 3. runs Claude Code headless **on your subscription** (it removes `ANTHROPIC_API_KEY` and refuses to run unless `claude auth status` says claude.ai). Claude can only read and edit files and run the tests (inside Docker, with no network). No shell, git, installs or network. 60 turns, 30 minutes max,
 4. rejects any change to `.env`, `data/`, `deploy/` (the upgrader guards itself), `docker-compose.yml` or `homeassistant/`,
 5. runs the full test suite. If tests fail, the test count drops, or nothing changed, the job is **failed** and live is untouched,
-6. fast-forwards `main`, rebuilds, and waits for `/api/health` to report the new version. Healthy: pushes and marks it **done**. Not healthy: resets to the old commit, rebuilds, and marks it **rolled_back**.
+6. without your tap: compares the change with the safety rules, then has a second Claude Code look it over,
+7. fast-forwards `main`, rebuilds, and waits for `/api/health` to report the new version. Healthy: pushes and marks it **done**. Not healthy: resets to the old commit, rebuilds, and marks it **rolled_back**.
 
 If you hit the Pro usage limit, the job waits (**waiting**) and retries later. Sterling tells you when a job is done, failed or rolled back (on the wall only outside night hours), and the inbox lists every upgrade with its status and a plain-English summary. Ask "how's my upgrade going?" anytime. One you reject is kept in the list too (**rejected**, never built), and you can ask Sterling to send it to your inbox again. Ask Sterling to delete or reword one that's still waiting for your approval and it's withdrawn from the inbox, or replaced there by the new version. If you ask for one much like another that's still open, Sterling tells you before proposing it.
+
+### Plans and room control
+Ask for anything later, in any mix: "at 9 play this at 60% and put the light on", "whenever I start a game, dim the light", "every weekday at 7 tell me if I need a coat". Your plans are listed in the phone inbox with a Cancel button. A plan can do what a spoken request can and no more. Sterling can also work everything Home Assistant has in your room, not only what has a tile. It can't touch other people's devices, locks or doors.
 
 | Upgrader task | Command |
 |---|---|

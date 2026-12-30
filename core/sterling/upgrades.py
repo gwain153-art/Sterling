@@ -1,7 +1,7 @@
-"""Self-upgrades, Sterling's side: write a job when George approves one, read how it's going.
+"""Self-upgrades, Sterling's side: write a job when one is to be built, read how it's going.
 
-Sterling never builds anything itself. An approved upgrade becomes data/upgrades/<id>.json with
-status "queued"; the host runner (deploy/upgrader.py, outside Docker) picks it up, runs Claude Code,
+Sterling never builds anything itself. An upgrade that George approved, or that his
+setting lets start by itself (Actions.request_change), becomes data/upgrades/<id>.json with status "queued"; the host runner (deploy/upgrader.py, outside Docker) picks it up, runs Claude Code,
 tests, deploys or rolls back, and updates the file. Sterling only reads it back.
 
 One he rejects is kept here too, with status "rejected". The runner doesn't know that status, so it never builds it.
@@ -92,12 +92,14 @@ class Upgrades:
             self.dir.mkdir(parents=True, exist_ok=True)
             os.chmod(self.dir, 0o777)  # the runner on the host must be able to update jobs
 
-    def queue(self, title: str, details: str, approval_id: int | None = None, private: bool = False, quiet: bool = False) -> dict:
-        """One approved upgrade -> one job. Never batched. private, quiet: the marks its approval had (audience.py)."""
+    def queue(self, title: str, details: str, approval_id: int | None = None, private: bool = False, quiet: bool = False,
+              by: str = "") -> dict:
+        """One upgrade -> one job. Never batched. private, quiet: the marks its approval had (audience.py).
+        by: "tap" (George approved it), "asked" (he typed it) or "own" (Sterling's idea). The runner lets only a tapped one near the safety rules."""
         self._ensure_dir()
         now = time.time()
         job = {"id": new_id(now), "title": title.strip()[:120], "details": details.strip(), "status": "queued",
-               "approval_id": approval_id, "created": now, "updated": now, "summary": "", "reason": "",
+               "approval_id": approval_id, "by": by, "created": now, "updated": now, "summary": "", "reason": "",
                "history": [{"status": "queued", "at": now}],
                **{mark: True for mark, on in (("private", private), ("quiet", quiet)) if on}}
         write_json(self.dir / f"{job['id']}.json", job)
