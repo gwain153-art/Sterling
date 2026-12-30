@@ -23,7 +23,7 @@ from . import audience
 from .audience import KEPT, quiet_topic
 from .browser import Browser, BrowserError
 from .fastlane import NEEDS, due_at
-from .home import QUEUE_PAGE, HomeError
+from .home import QUEUE_PAGE, HomeError, hours_between
 from .host import NEEDS_APPROVAL, SERVICES, SETTINGS, Host
 from . import control, jobs as jobs_
 from .plans import PLANS_MAX, TASK_MAX, Plans
@@ -2437,6 +2437,41 @@ class Actions:
             f"{d['date']}: {d['condition']}, high {d['high']}, low {d['low']}" + (f", rain {d['rain_mm']} mm" if d.get("rain_mm") else "")
             for d in days]
         return Result("\n".join(lines), ["Weather"], card={"kind": "weather", "now": self.room.weather, "days": days})
+
+    async def weather_hours(self, day: str | None = None) -> Result:
+        """Hour by hour: the next 24 hours, or what's left of one day (YYYY-MM-DD)."""
+        if not getattr(self.room, "weather_entity", ""):
+            return fail("There's no weather in Home Assistant.")
+        now = dt.datetime.now().astimezone()
+        start, end = now, now + dt.timedelta(days=1)
+        if day:
+            try:
+                date = dt.date.fromisoformat(day)
+            except ValueError:
+                return fail("Give the day as YYYY-MM-DD.")
+            if date < now.date():
+                return fail("That day is over: there's only a forecast from now on.")
+            start = max(now, dt.datetime.combine(date, dt.time()).astimezone())
+            end = dt.datetime.combine(date + dt.timedelta(days=1), dt.time()).astimezone()
+        try:
+            f = await self.home.forecast_hours()
+        except HomeError:
+            return fail("I couldn't get the hourly forecast just now.")
+        if not f["type"]:
+            return fail("The weather in Home Assistant has no hourly forecast, only the daily one (weather_forecast).")
+        hours, u = hours_between(f["hours"], start, end), f["units"]
+        if not hours:
+            return fail("The hourly forecast doesn't cover that. weather_forecast has the next few days, a line a day.")
+        def line(h: dict) -> str:
+            parts = [h["condition"].replace("partlycloudy", "partly cloudy")] + [words.format(h[k]) for k, words in (
+                ("temp", "{:g}" + u["temp"]), ("rain_chance", "{:g}% chance of rain"), ("rain", "rain {:g} " + u["rain"]),
+                ("wind", "wind {:g} " + u["wind"]), ("gust", "gusts {:g} " + u["wind"])) if h[k] is not None]
+            return f"{dt.datetime.fromisoformat(h['time']):%a %d %b %H:%M}: " + ", ".join(p for p in parts if p)
+        lines = [line(h) for h in hours]
+        if f["type"] == "twice_daily":
+            lines.insert(0, "There's no hourly forecast here, so each line covers about 12 hours from its time:")
+        lines += [f"Next {name}: {dt.datetime.fromisoformat(f[name]).astimezone():%a %d %b %H:%M}." for name in ("sunrise", "sunset") if f[name]]
+        return Result("\n".join(lines), ["Weather"])
 
     def self_upgrades(self, mode: str | None = None) -> str | Result:
         """How freely Sterling may upgrade itself, George's choice: own (its own ideas too), asked (what he types), tap (nothing

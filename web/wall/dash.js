@@ -1,7 +1,7 @@
 // The wall's dashboard: the clock, the calendar, reminders and upgrades on the left, one tile per connected device, the
 // weather and mail on the right. Nothing that isn't connected is shown.
 import {esc} from "/s/shared/link.js";
-import {cap, IDEAS_FAILED, when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, SKIP, MUSIC_ROW, isMusic, skipOnce, upBusy, upFirst, upLine, wxCond, wxDay, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {cap, IDEAS_FAILED, when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, SKIP, MUSIC_ROW, isMusic, skipOnce, upBusy, upFirst, upLine, wxCond, wxDay, wxHours, wxTemps, wxRain} from "/s/shared/fmt.js";
 import {bindSliders, renderSliders, volumes} from "/s/shared/slider.js";
 import {plain} from "/s/shared/md.js";
 import {ICON} from "/s/shared/things.js";
@@ -40,10 +40,11 @@ function mail(m) {
     : m.items.length ? m.items.map((x) => `<div class="ml${x.unread ? " unread" : ""}"><b><span class="who">${esc(x.from)}</span><i>${esc(mailWhen(x.when))}</i></b>${x.subject ? `<span class="subj">${esc(x.subject)}</span>` : ""}</div>`).join("")
     : `<div class="none">Inbox clear</div>`);
 }
-function weather(now, days) {   // now: "Cloudy, 8°C", already tidied by Sterling
+function weather(now, hours, days) {   // now: "Cloudy, 8°C", already tidied by Sterling
   $("w-wx").hidden = !now && !days.length;
   $("wxNow").hidden = !now;
   $("wxNow").textContent = cap(now);
+  patch($("hrs"), wxHours(hours));
   patch($("fc"), days.map((d) => `<div class="fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b><em>${esc(wxRain(d))}</em><i>${esc(wxTemps(d))}</i></div>`).join(""));
 }
 
@@ -54,7 +55,7 @@ export function renderDash(s) {
   $("w-vol").hidden = !renderSliders($("w-vol"), volumes(s));            // Sterling's voice
   agenda(s.calendar_on ?? s.room.calendar, s.agenda || []);
   mail(s.mail || {status: "not set up", items: []});
-  weather(s.room.weather || "", s.forecast || []);
+  weather(s.room.weather || "", s.hours || [], s.forecast || []);
   $("w-rem").hidden = !s.reminders.length;                               // no empty panel
   patch($("rems"), s.reminders.slice(0, 3).map((x) => `<div class="rem">${esc(x.text)}${x.when ? `<small>${esc(x.when)}</small>` : ""}</div>`).join(""));
   const ups = upFirst(s.upgrades || []).slice(0, 3), job = s.ideas_job || {};

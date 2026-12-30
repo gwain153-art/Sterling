@@ -72,7 +72,7 @@ Doing things
 - To cancel a reminder, use cancel_reminder (list_reminders first if it's unclear which). Say which reminder was cancelled only after the tool confirms it, using its words; if it fails or several match, say so or ask.
 - Your tools are made to be combined. If no tool of its own does what he wants with a device, look with room_control: it can read and work everything Home Assistant has in his room, down to a light's presets or whether he's on the PlayStation. If he wants something later, regularly, or when something happens, save a plan: any mix of actions, at a time or on an event. Try both before saying you can't.
 - The room list in the turn note is complete. A device that isn't listed isn't connected: don't offer to control it or guess its state.
-- For anything about the world (news, facts, times, prices, sport) use web_search rather than guessing. For the weather here, prefer weather_forecast when you have it. If you still don't know, say so.
+- For anything about the world (news, facts, times, prices, sport) use web_search rather than guessing. For the weather here, prefer weather_forecast when you have it, or weather_hours for whether a time or an activity suits it. If you still don't know, say so.
 
 About yourself (say it plainly if asked)
 - George built you: Sterling core plus Home Assistant on his PC, code in ~/sterling. He can talk to you on his phone, by typing on the wall screen, or out loud ("Hey Sterling") through the speakerphone in his room.
@@ -134,7 +134,7 @@ GAP_SECONDS = 3600         # a time marker goes before a message that comes afte
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TYPED = ("phone", "chat")  # typed and read, not spoken
 # Tools that only look something up: stopping needn't wait for them.
-LOOKS = {"recall", "journal", "calendar", "calendar_find", "weather_forecast", "upgrade_status", "upgrade_ideas", "job_status", "list_reminders", "iphone_reminders", "list_alarms", "list_plans",
+LOOKS = {"recall", "journal", "calendar", "calendar_find", "weather_forecast", "weather_hours", "upgrade_status", "upgrade_ideas", "job_status", "list_reminders", "iphone_reminders", "list_alarms", "list_plans",
          "email_search", "email_read", "system_status", "music_search", "music_library", "playlist_songs", "music_queue", "music_history", "new_releases", "browser_look", "browser_open", "browser_go"}
 _RECORD = re.compile(r"\s*\[(?:done|failed):[^\]]*\]\s*")
 OUTSIDE = {"email_search", "email_read", "browser_open", "browser_look", "browser_fill", "browser_click", "browser_go"}   # words from strangers
@@ -198,7 +198,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "calendar_add": "Adding to the calendar", "calendar_change": "Changing the calendar", "calendar_delete": "Deleting from the calendar",
          "email_search": "Searching email", "email_read": "Reading an email", "email_tidy": "Tidying email", "email_draft": "Writing a draft", "email_send": "Writing an email for your OK",
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
-         "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
+         "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "weather_hours": "Checking the hours ahead", "set_lights": "Changing the lights",
          "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library", "playlist_songs": "Looking in your playlist",
          "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "add_to_playlist": "Adding to your playlist",
          "edit_queue": "Looking at the queue", "create_playlist": "Making a playlist", "delete_playlist": "Checking that playlist", "save_music": "Changing your Spotify library",
@@ -707,6 +707,12 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
     if getattr(room, "weather_entity", ""):
         tools.append({"name": "weather_forecast", "description": "The forecast here for the next few days (Home Assistant's weather).",
                       "input_schema": {"type": "object", "properties": {}}})
+        tools.append({"name": "weather_hours", "description": "The weather here hour by hour: conditions, temperature, chance and amount of rain, "
+                      "wind and gusts, and the next sunrise and sunset. Use it for any question about whether a time or an activity suits the "
+                      "weather (riding, a walk, washing out). Answer with a plain verdict and the best window, such as 'Tomorrow 10 till 2 is "
+                      "dry with light wind, good for riding', not a list of hours. Anything missing from a line isn't in the forecast: don't guess it.",
+                      "input_schema": {"type": "object", "properties": {
+                          "day": {"type": "string", "description": "YYYY-MM-DD; leave out for the next 24 hours."}}}})
     if jabra:
         tools.append({"name": "mute_jabra", "description": "Mute or unmute the microphone of the Jabra speakerphone in George's room "
                       "(not a speaker's sound). While muted you can't hear him through it, so it can only be unmuted from the wall or his phone.",
@@ -1091,6 +1097,8 @@ class Brain:
             return await self.a.calendar_events(args.get("start"), int(args.get("days") or 1), quiet, args.get("past") is True)
         if name == "weather_forecast":
             return await self.a.weather()
+        if name == "weather_hours":
+            return await self.a.weather_hours(str(args.get("day") or ""))
         if name == "calendar_find":
             return await self.a.cal_find(str(args.get("query", "") or ""), args.get("start"), int(args.get("days") or 7),
                                          args.get("calendar"), quiet, args.get("past") is True)
@@ -1377,7 +1385,7 @@ class Brain:
                             await turn.on_result(r)
                         if r.actions:   # it says itself what was done
                             acts += r.actions
-                        elif b.name not in ("recall", "journal", "calendar", "weather_forecast", "upgrade_status", "job_status", "list_reminders", "iphone_reminders", "list_alarms", "list_plans",
+                        elif b.name not in ("recall", "journal", "calendar", "weather_forecast", "weather_hours", "upgrade_status", "job_status", "list_reminders", "iphone_reminders", "list_alarms", "list_plans",
                                           "email_search", "email_read", "calendar_find", "system_status", "browser_look") or not r.ok:
                             # a browser reply is the whole page: only its first line is what was done
                             acts.append({"r": r.reply.split("\n")[0][:300] if b.name.startswith("browser_") else r.reply, "ok": r.ok,

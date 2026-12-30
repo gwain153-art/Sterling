@@ -219,6 +219,23 @@ def event_of(e: dict) -> dict:
             "uid": e.get("uid") or "", "recurrence_id": e.get("recurrence_id") or "", "location": e.get("location") or ""}
 
 
+# Home Assistant weather supported_features bits.
+FORECAST_HOURLY, FORECAST_TWICE_DAILY = 2, 4
+
+
+def hour_of(f: dict) -> dict:
+    """One entry of an hourly (or twice_daily) forecast, in local time. What the forecast doesn't give is None."""
+    return {"time": dt.datetime.fromisoformat(f["datetime"]).astimezone().isoformat(), "condition": f.get("condition") or "",
+            "temp": f.get("temperature"), "rain_chance": f.get("precipitation_probability"), "rain": f.get("precipitation"),
+            "wind": f.get("wind_speed"), "gust": f.get("wind_gust_speed")}
+
+
+def hours_between(hours: list[dict], start: dt.datetime, end: dt.datetime) -> list[dict]:
+    """The hours from start to end, with the one start falls in (each lasts until the next). hours: in order, as hour_of gives them."""
+    at = [dt.datetime.fromisoformat(h["time"]) for h in hours]
+    return [h for h, t, until in zip(hours, at, at[1:] + at[-1:]) if t < end and (until > start or t >= start)]
+
+
 def sort_devices(devs: list[Device]) -> list[Device]:
     return sorted(devs, key=lambda d: (KIND_ORDER[d.kind], d.name.lower(), d.id))
 
@@ -248,6 +265,8 @@ class HomeAssistant:
         self.room = Room()
         self.states: dict[str, dict] = {}   # everything in the area as Home Assistant lists it, for room_control and plans
         self._pictures: dict[str, str] = {}   # art name -> its address in Home Assistant, for what's playing now
+        self._weather: dict = {}   # the weather entity's attributes: its units, and which forecasts it offers
+        self._sun: dict = {}       # sun.sun's attributes
 
     async def _get(self, path: str, **params):
         try:
@@ -337,7 +356,8 @@ class HomeAssistant:
         room.devices = sort_devices(devs)
         self.states = {e: states[e] for e in wanted if e in states}
         self._pictures = {d.art: states[d.id]["attributes"]["entity_picture"] for d in devs if d.art}
-        up = states.get("sun.sun", {}).get("attributes", {}).get("elevation")
+        self._sun = states.get("sun.sun", {}).get("attributes", {})
+        up = self._sun.get("elevation")
         room.sun = round(up) if isinstance(up, (int, float)) else None
 
         live = lambda e: e in states and states[e].get("state") not in GONE
@@ -355,7 +375,7 @@ class HomeAssistant:
             st = states[weather]
             t, unit = st.get("attributes", {}).get("temperature"), st.get("attributes", {}).get("temperature_unit", "°C")
             room.weather = st["state"].replace("partlycloudy", "partly cloudy").replace("clear-night", "clear") + (f", {t:g}{unit}" if isinstance(t, (int, float)) else "")
-            room.weather_entity = weather
+            room.weather_entity, self._weather = weather, st.get("attributes", {})
         room.presence_entity, room.presence = presence_of(states, getattr(self.s, "presence_entity", ""))
         room.alarm_entity, room.next_alarm = alarm_of(states)
         room.phone = phone_of(states)
@@ -453,6 +473,19 @@ class HomeAssistant:
         data = r.json().get("service_response", {}).get(self.room.weather_entity, {}).get("forecast", [])
         return [{"date": f.get("datetime", "")[:10], "condition": f.get("condition", ""), "high": f.get("temperature"),
                  "low": f.get("templow"), "rain_mm": f.get("precipitation")} for f in data[:5]]
+
+    async def forecast_hours(self) -> dict:
+        """The hours ahead from the same weather entity: {"type": "hourly", or "twice_daily" if that's all it has, or "" for neither,
+        "hours": [see hour_of], "units": {"temp", "rain", "wind"}, "sunrise", "sunset": the next of each, "" if unknown}."""
+        has = self._weather.get("supported_features") or 0
+        kind = "hourly" if has & FORECAST_HOURLY else "twice_daily" if has & FORECAST_TWICE_DAILY else ""
+        rows = []
+        if kind and (entity := self.room.weather_entity):
+            data = await self._call_response("weather", "get_forecasts", {"entity_id": entity, "type": kind})
+            rows = sorted((hour_of(f) for f in data.get(entity, {}).get("forecast") or []), key=lambda h: dt.datetime.fromisoformat(h["time"]))
+        return {"type": kind, "hours": rows, "sunrise": self._sun.get("next_rising") or "", "sunset": self._sun.get("next_setting") or "",
+                "units": {"temp": self._weather.get("temperature_unit") or "°C", "rain": self._weather.get("precipitation_unit") or "mm",
+                          "wind": self._weather.get("wind_speed_unit") or "km/h"}}
 
     async def _refresh_calendar(self, room: Room, entity: str) -> None:
         now = dt.datetime.now().astimezone()
@@ -693,6 +726,10 @@ class FakeHome:
         self.room.weather, self.room.weather_entity = "cloudy, 8°C", "weather.demo"
         self.demo_events: list[dict] | None = None   # None: just the demo "Work" event
         self.demo_forecast = [{"date": (tomorrow.date()).isoformat(), "condition": "rainy", "high": 9, "low": 4, "rain_mm": 3.2}]
+        hour = dt.datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+        self.demo_hours = {"type": "hourly", "units": {"temp": "°C", "rain": "mm", "wind": "km/h"}, "sunrise": "", "sunset": "", "hours": [
+            {"time": (hour + dt.timedelta(hours=n)).isoformat(), "condition": "cloudy", "temp": 8, "rain_chance": 10, "rain": 0, "wind": 12, "gust": 20}
+            for n in range(48)]}
         self.notifications: list[str] = []
         self.calls: list[tuple] = []
         self.extra: dict[str, dict] = {}
@@ -745,6 +782,9 @@ class FakeHome:
 
     async def forecast(self) -> list[dict]:
         return list(self.demo_forecast) if self.room.weather else []
+
+    async def forecast_hours(self) -> dict:
+        return self.demo_hours
 
     async def add_event(self, summary: str, start: dict, end: dict, location: str = "", notes: str = "") -> None:
         s = start.get("dateTime") or start["date"]

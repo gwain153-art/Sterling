@@ -3,7 +3,7 @@ import {mountOrb} from "/s/classic/shared/orb.js";
 import {connect, esc, savePin, savedPin, reloadWhenUp} from "/s/classic/shared/link.js";
 import {chatLog, sendOnEnter} from "/s/classic/shared/chatlog.js";
 import {plain} from "/s/classic/shared/md.js";
-import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/classic/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, statusText, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxHours, wxTemps, wxRain} from "/s/classic/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), chat = $("chat");
@@ -187,9 +187,10 @@ function renderSugg(s) {
 }
 
 // ---------- weather ----------
-// Now, then a row per day: Home Assistant's forecast, the same as the weather_forecast tool.
+// Now, the next few hours, then a row per day: Home Assistant's forecast, the same as the weather tools.
 function renderWeather(s) {
   const days = s.forecast || [];
+  patch($("hrs"), wxHours(s.hours || []));
   $("wxNow").innerHTML = `<b>${esc(s.room.weather ? cap(s.room.weather) : "No weather from Home Assistant")}</b>`;
   $("fcWrap").hidden = !days.length;
   patch($("fc"), days.map((d) => `<div class="item fd"><small>${esc(wxDay(d.date))}</small><b>${esc(wxCond(d.condition))}</b>`

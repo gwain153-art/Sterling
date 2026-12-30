@@ -94,6 +94,8 @@ body.pointer .tile{cursor:pointer}
 .ml:not(.unread) .subj{color:var(--mute)}
 /* weather: now, then one row per day (day, conditions, rain, high / low); the first day in white */
 .wxnow{font-size:22px;font-weight:500;line-height:1.1;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hours{list-style:none;margin:0 0 10px;padding:0;display:flex;gap:6px;font:400 12px var(--mono);text-align:center;color:var(--mute)}
+.hours li{flex:1}.hours small,.hours b,.hours em{display:block;font-style:normal;white-space:nowrap}.hours small{font-size:11px;color:var(--ice)}.hours b{font:500 16px var(--disp);color:var(--ink)}
 .fc{display:flex;flex-direction:column;gap:5px}
 .fd{display:flex;align-items:baseline;gap:10px;font:400 12px var(--mono);letter-spacing:.06em;color:var(--mute)}
 .fd small{flex:none;width:78px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ice)}

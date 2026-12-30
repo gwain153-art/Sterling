@@ -35,12 +35,14 @@ from .recall import Embedder, Recall
 from .privacy import looks_secret
 from .proactive import Proactive
 from .gmail import Gmail
+from .home import hours_between
 from .jobs import FINISHED as JOB_FINISHED, Jobs
 from .upgrades import ACTIVE as UPGRADE_ACTIVE, FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
 FEEDS_EVERY = 120           # seconds between refreshes of the calendar, mail and weather panels
 AGENDA_ITEMS, MAIL_ITEMS = 4, 4
+WEATHER_HOURS = 6           # how many hours the weather panels' strip shows
 HEALTH_EVERY = 600      # seconds between looks at the services (check_health)
 HEALTH_RESTARTS = 3     # restarts between two looks that count as a crash loop
 RECALL_EVERY = 300          # seconds between refreshes of the recall index (new chat, changed vault notes)
@@ -165,6 +167,7 @@ class Hub:
         self.agenda: list[dict] = []  # the wall's calendar panel: the next few events
         self.mail: list[dict] = []    # the mail panel: the newest inbox emails (snapshot leaves the subject off the wall)
         self.forecast: list[dict] = []  # the Weather panels: the next few days from Home Assistant's weather entity
+        self.hours: list[dict] = []     # and hour by hour, if it has that
         self._feeds_next = 0.0
         self._mail_status = ""
         self.proactive = Proactive(self)
@@ -230,7 +233,7 @@ class Hub:
         coming = {"summary": room.get("next_event", "")}
         if self.mem.events_for([coming], **may) != [coming]:
             room["next_event"] = room["next_event_when"] = ""
-        a = self.actions
+        a, now = self.actions, dt.datetime.now().astimezone()
         state = {
             "t": "state",
             "room": room,
@@ -265,6 +268,7 @@ class Hub:
             "mail": {"status": self.actions.gmail.status() if self.actions.gmail else "not set up",
                      "items": mail if his else [{**m, "subject": ""} for m in mail]},
             "forecast": self.forecast if self.home.room.weather_entity else [],
+            "hours": hours_between(self.hours, now, now + dt.timedelta(hours=WEATHER_HOURS))[:WEATHER_HOURS] if self.home.room.weather_entity else [],
             # The two sliders: the music (the Soundbar's own volume, in room) and Sterling's speaking voice.
             "volume": {"music": music.id if (music := self.actions.music_speaker()) else None,
                        "voice": self.actions.voice_volume()},
@@ -1454,7 +1458,7 @@ class Hub:
 
     async def refresh_feeds(self) -> None:
         """The calendar, mail and weather panels. Each fails on its own: a broken one keeps its last list."""
-        agenda, mail, forecast = self.agenda, self.mail, self.forecast
+        agenda, mail, forecast, hours = self.agenda, self.mail, self.forecast, self.hours
         g = self.actions.gmail
         google = g is not None and g.connected
         if google or self.home.room.calendar:
@@ -1482,9 +1486,14 @@ class Hub:
                 forecast = await self.home.forecast()
             except Exception as e:
                 log.warning("weather panel: %s", e)
+            try:
+                f = await self.home.forecast_hours()
+                hours = f["hours"] if f["type"] == "hourly" else []   # half-days aren't the next few hours
+            except Exception as e:
+                log.warning("weather panel, hours: %s", e)
         status = g.status() if g is not None else ""
-        if (agenda, mail, forecast, status) != (self.agenda, self.mail, self.forecast, self._mail_status):
-            self.agenda, self.mail, self.forecast, self._mail_status = agenda, mail, forecast, status
+        if (agenda, mail, forecast, hours, status) != (self.agenda, self.mail, self.forecast, self.hours, self._mail_status):
+            self.agenda, self.mail, self.forecast, self.hours, self._mail_status = agenda, mail, forecast, hours, status
             await self.push_state()
 
     async def run_forever(self, every: float = 10) -> None:

@@ -5,7 +5,7 @@ import {mountOrb} from "/s/classic/shared/orb.js";
 import {connect, esc, reloadWhenUp} from "/s/classic/shared/link.js";
 import {chatLog, sendOnEnter} from "/s/classic/shared/chatlog.js";
 import {plain} from "/s/classic/shared/md.js";
-import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxTemps, wxRain} from "/s/classic/shared/fmt.js";
+import {when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, renderVolume, bindVolume, midDrag, SKIP, MUSIC_ROW, isMusic, skipOnce, wxCond, wxDay, wxHours, wxTemps, wxRain} from "/s/classic/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const stage = $("stage");
@@ -220,8 +220,9 @@ function renderMail(m) {
     : `<div class="none">Inbox clear</div>`);
 }
 
-// Weather: what it's like now, then a row per day (Home Assistant's forecast, the same as the weather_forecast tool).
-function renderWeather(now, days) {
+// Weather: what it's like now, the next few hours, then a row per day (Home Assistant's forecast, the same as the weather tools).
+function renderWeather(now, hours, days) {
+  patch($("hrs"), wxHours(hours));
   $("w-wx").hidden = !now && !days.length;
   $("wxNow").hidden = !now;
   $("wxNow").textContent = now.charAt(0).toUpperCase() + now.slice(1);  // "Cloudy, 8°C", already tidied by Sterling
@@ -279,7 +280,7 @@ function render(s) {
   $("mic").textContent = jabra.muted ? "JABRA MUTED" : "JABRA MIC ON";
   stage.classList.toggle("night", !!s.night);
   stage.classList.toggle("away", !!s.screen_away);  // dark while George is out
-  renderWeather(r.weather || "", s.forecast || []);
+  renderWeather(r.weather || "", s.hours || [], s.forecast || []);
   $("where").textContent = (s.area || "Home").toUpperCase();
   const badge = s.demo ? "Demo mode" : !r.online ? "Home Assistant offline" : "";
   $("badge").hidden = !badge;

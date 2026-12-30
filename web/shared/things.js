@@ -1,7 +1,7 @@
 // The things in the room he can go up close to, and their controls: the same on the wall and the phone. A thing is only
 // here if it's really connected, and only has the buttons it really has.
 import {esc} from "./link.js";
-import {cap, devColour, fmtDeg, isMusic, skipOnce} from "./fmt.js";
+import {cap, devColour, fmtDeg, isMusic, skipOnce, wxHours} from "./fmt.js";
 import {wxDays} from "./cards.js";
 import {bindSliders, renderSliders, sliderRow} from "./slider.js";
 import {roomLight} from "./accent.js";
@@ -125,7 +125,7 @@ const PANEL = {
   window(_, s) {
     const now = s.room.weather || "", days = s.forecast || [];
     return (now ? `<p class="lead" data-key="now">${esc(cap(now))}</p>` : "")
-      + (days.length ? wxDays(days) : "");
+      + wxHours(s.hours || []) + (days.length ? wxDays(days) : "");
   },
 };
 const dayOf = (iso) => { const t = new Date(iso), d = new Date(); if (t.toDateString() === d.toDateString()) return "today"; d.setDate(d.getDate() + 1); return t.toDateString() === d.toDateString() ? "tomorrow" : t.toLocaleDateString("en-GB", {weekday: "long"}); };

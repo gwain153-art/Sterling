@@ -18,6 +18,10 @@ svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke
 .warn{color:var(--alert)}
 .warn.soft{color:var(--text)}
 
+/* the weather's next few hours, side by side */
+.hours{list-style:none;margin:10px 0 12px;padding:0;display:flex;justify-content:space-between;gap:6px;font-size:15px;text-align:center;font-variant-numeric:tabular-nums}
+.hours li{flex:1}.hours small,.hours b,.hours em{display:block;font-style:normal;white-space:nowrap}.hours small,.hours em{color:var(--quiet)}
+
 /* ---------- buttons ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:0 22px;border:0;border-radius:14px;background:var(--raised);color:var(--text);font-weight:var(--firm);cursor:pointer;text-align:center}
 .btn.go{background:var(--accent);color:#17191B}
