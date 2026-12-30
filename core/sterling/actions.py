@@ -25,6 +25,7 @@ from .browser import Browser, BrowserError
 from .fastlane import NEEDS
 from .home import HomeError
 from .host import NEEDS_APPROVAL, SERVICES, SETTINGS, Host
+from . import jobs as jobs_
 from .upgrades import ACTIVE, WORDS
 
 REMIND = ["Reminders", "Phone"]
@@ -505,6 +506,7 @@ class Actions:
     def __init__(self, home, memory, settings, upgrades=None):
         self.home, self.mem, self.s = home, memory, settings
         self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
+        self.jobs = None          # big jobs for Claude Code (jobs.Jobs), set by the hub
         self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
         self._was_playing: set[str] = set()   # speakers playing at the last background tick (watch_music)
         self._auto_music: dict[str, list[float]] = {}   # entity -> times watch_music restarted it (see AUTO_MUSIC)
@@ -2958,6 +2960,95 @@ class Actions:
         except BrowserError as e:
             return fail(str(e))
 
+    # ---------- big jobs for Claude Code (jobs.py) ----------
+    def claude_job(self, title: str, task: str, folders: list | None = None, commands: bool = False, web: bool = True,
+                   follows: str = "", typed: bool = True, outside: bool = False) -> Result:
+        """Hand Claude Code a job. With nothing but the web and its own folder it starts now; anything more waits for his tap.
+        typed: by George himself, on a screen. outside: this answer has read an email or a web page, whose words could be behind
+        the request, so it waits for his tap too."""
+        if self.jobs is None or not self.jobs.available:
+            return fail("Handing jobs to Claude Code isn't set up on this box.")
+        title, task = " ".join(title.split()).rstrip(".")[:80], task.strip()
+        if not title or not task:
+            return fail("I need a title and the full details of the job.")
+        if len(task) > jobs_.TASK_MAX:   # he has to be able to read what he's approving
+            return fail(f"That's too long: keep the details under {jobs_.TASK_MAX} characters.")
+        if commands and not typed:
+            return fail("Refused: a job that runs commands on the mini PC can only be asked for in George's own typed chat.")
+        folders = list(dict.fromkeys(str(f).strip().rstrip("/") for f in folders or [] if str(f).strip()))
+        for f in folders:
+            if why := jobs_.folder_problem(f):
+                return fail(f"A job can't have {f}: {why}.")
+        if len(folders) > jobs_.FOLDERS_MAX:
+            return fail(f"That's too many folders: {jobs_.FOLDERS_MAX} at most.")
+        before = None
+        if follows:
+            before, err = self._find_job(follows)
+            if before is None:
+                return fail(err)
+        if sum(j["status"] in jobs_.ACTIVE for j in self.jobs.jobs()) >= jobs_.OPEN_MAX:
+            return fail(f"There are already {jobs_.OPEN_MAX} jobs on the go. One has to finish or be stopped first.")
+        own = not folders and not commands
+        access = {"folders": folders, "commands": commands, "web": web or own}
+        marks = self.marks(f"{title}\n{task}")
+        for mark in marks:   # carrying on with a private one is private too
+            marks[mark] = marks[mark] or bool(before and before.get(mark))
+        if own and not outside:
+            self.jobs.queue(title, task, access, before["id"] if before else "", **marks)
+            return Result(f"Claude Code has the job \"{title}\". It works in the background, and I'll say when it's finished.",
+                          ["Claude Code"], changed=True)
+        can = ["Claude Code will be able to:", "- use its own folder in Sterling Jobs"]
+        can += [f"- read, change and delete anything in {f}" for f in folders]
+        if commands:
+            can.append("- run any command on the mini PC as you, so it can reach all your files, your apps and the internet")
+        elif access["web"]:
+            can.append("- read the web" + (" (a bad page could try to trick it while it has those folders)" if folders else ""))
+        if outside:
+            can.append("Asking because I read an email or a web page just before this.")
+        self.mem.add_approval(f"Job: {title}", f"{task}\n\n" + "\n".join(can),
+                              {"kind": "job", "title": title, "task": task, "access": access, "follows": before["id"] if before else ""}, **marks)
+        return Result(f"The job \"{title}\" is waiting for George's tap in his approvals. It hasn't started.", ["Claude Code", "Phone"], changed=True)
+
+    def _jobs(self, quiet: bool = False) -> tuple[list[dict], str]:
+        every, mine = self.jobs.jobs(), self.jobs.jobs(**self.asked)
+        return self._hush(mine, "title", "task", "summary", "reason", "report", "files", "folder", quiet=quiet), self._left(every, mine)
+
+    def _find_job(self, which: str) -> tuple[dict | None, str]:
+        """One by its number (newest first, as job_status lists them) or its title."""
+        jobs, which = self._jobs(quiet=True)[0], str(which or "").strip().strip('"').lower()
+        if which.isdigit():
+            return (jobs[int(which) - 1], "") if 0 < int(which) <= len(jobs) else (None, f"There's no job {which}.")
+        hits = [j for j in jobs if j.get("title", "").lower() == which] or [j for j in jobs if which and which in j.get("title", "").lower()]
+        if len(hits) == 1:
+            return hits[0], ""
+        return None, "More than one job matches. Which number?" if hits else f"There's no job matching '{which}'."
+
+    def job_status(self, which: str = "", quiet: bool = False) -> Result:
+        """All of them, numbered, or everything about one."""
+        if self.jobs is None or not self.jobs.available:
+            return fail("Handing jobs to Claude Code isn't set up on this box.")
+        jobs, left = self._jobs(quiet)
+        if which:
+            j, err = self._find_job(which)
+            if j is None:
+                return fail(err)
+            return Result(self.jobs.report(next(x for x in jobs if x["id"] == j["id"])))
+        if not jobs:
+            return Result("There are no jobs yet." if not left else f"None to list here.{left}")
+        return Result("\n".join(f"{i}. {self.jobs.describe(j)}" for i, j in enumerate(jobs[:20], 1)) + left)
+
+    def stop_job(self, which: str) -> Result:
+        if self.jobs is None or not self.jobs.available:
+            return fail("Handing jobs to Claude Code isn't set up on this box.")
+        j, err = self._find_job(which)
+        if j is None:
+            return fail(err)
+        name = self._hush([j], "title")[0]["title"]
+        if j["status"] not in jobs_.ACTIVE:
+            return fail(f"The job \"{name}\" isn't running: it {jobs_.WORDS[j['status']]}.")
+        self.jobs.stop(j["id"])
+        return Result(f"Stopping the job \"{name}\". What it had already done stays in its folder.", ["Claude Code"], changed=True)
+
     async def run_approved(self, action: dict, approval_id: int | None = None, private: bool = False, quiet: bool = False) -> Result:
         """private, quiet: the approval's marks, for what comes of it."""
         kind = action.get("kind")
@@ -2978,6 +3069,11 @@ class Actions:
             job = self.upgrades.queue(action["title"], action.get("details", ""), approval_id, private, quiet)
             self._log_change(action, job["id"])
             return Result(f"Approved. Upgrade \"{action['title']}\" is queued; I'll tell you how it goes.", ["Claude Code"], changed=True)
+        if kind == "job":
+            if self.jobs is None or not self.jobs.available:
+                return fail("Handing jobs to Claude Code isn't set up on this box.")
+            self.jobs.queue(action["title"], action["task"], action["access"], action.get("follows", ""), approval_id, private, quiet)
+            return Result(f"Approved. Claude Code has the job \"{action['title']}\"; I'll say when it's finished.", ["Claude Code"], changed=True)
         if kind == "heating":
             d = self.room.find(action.get("entity"), "heating") or (None if action.get("entity") else (self.room.of("heating") or [None])[0])
             if d is None:
@@ -3061,6 +3157,8 @@ class Actions:
                 parts.append(self.upgrades.summary_for_claude(jobs))
             if waiting := self._hush(self.mem.waiting_upgrades(**self.asked), "title"):
                 parts.append("Upgrades waiting for his approval: " + "; ".join(f"A{w['id']} \"{w['title']}\"" for w in waiting))
+        if self.jobs is not None and self.jobs.available and (jobs := self._jobs()[0]):
+            parts.append(self.jobs.for_claude(jobs))
         if ideas := self.ideas_status():
             parts.append(ideas)
         return "\n".join(parts)

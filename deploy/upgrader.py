@@ -262,12 +262,14 @@ def claude_cmd(wt: Path, job: Job) -> list[str]:
     return cmd
 
 
-def run_claude(job: Job, wt: Path) -> str:
-    """Run Claude Code on the worktree. Returns its summary. Raises Failed or Waiting."""
+def run_claude(job: Job, wt: Path, cmd: list[str] | None = None, env: dict | None = None, turns: int = MAX_TURNS,
+               timeout: int = TIMEOUT, stopped=None) -> str:
+    """Run Claude Code on the worktree. Returns its summary. Raises Failed or Waiting.
+    The rest is for jobs.py: its own command, environment and limits, and stopped(), asked every few seconds."""
     check_auth(job)
-    cmd = claude_cmd(wt, job)
-    job.log(f"running Claude Code (max {MAX_TURNS} turns, {TIMEOUT // 60} min timeout)")
-    proc = subprocess.Popen(cmd, cwd=wt, env=subscription_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    cmd = cmd or claude_cmd(wt, job)
+    job.log(f"running Claude Code (max {turns} turns, {timeout // 60} min timeout)")
+    proc = subprocess.Popen(cmd, cwd=wt, env=env or subscription_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
     result, limited, other = None, "", []
     timed_out = threading.Event()
@@ -280,8 +282,18 @@ def run_claude(job: Job, wt: Path) -> str:
         except ProcessLookupError:
             pass
 
-    timer = threading.Timer(TIMEOUT, lambda: (timed_out.set(), kill()))
+    timer = threading.Timer(timeout, lambda: (timed_out.set(), kill()))
     timer.start()
+
+    def watch():
+        while proc.poll() is None:
+            if stopped():
+                kill()
+                return
+            time.sleep(2)
+
+    if stopped:
+        threading.Thread(target=watch, daemon=True).start()
     try:
         for line in proc.stdout:
             line = line.strip()
@@ -338,11 +350,11 @@ def run_claude(job: Job, wt: Path) -> str:
         retry = float(m.group(1)) + 60 if m else job.d.get("retry_at") or now() + LIMIT_RETRY
         raise Waiting(limited or (text or " ".join(other))[:200] or "Claude usage limit", max(retry, now() + 60))
     if timed_out.is_set():
-        raise Failed(f"Claude Code took longer than {TIMEOUT // 60} minutes")
+        raise Failed(f"Claude Code took longer than {timeout // 60} minutes")
     if not result:
         raise Failed("Claude Code stopped without finishing: " + " ".join(other)[-300:])
     if result.get("subtype") == "error_max_turns":
-        raise Failed(f"Claude Code ran out of turns ({MAX_TURNS}) before finishing")
+        raise Failed(f"Claude Code ran out of turns ({turns}) before finishing")
     if result.get("is_error") or result.get("subtype") != "success":
         raise Failed(f"Claude Code failed: {text[:300] or result.get('subtype')}")
     return text.strip()

@@ -106,3 +106,14 @@ One row per work order. States: not started, building, waiting for approval, liv
 - The Jabra's volume on the desktop now applies to Sterling too.
 - **The microphone** is still opened directly, so games can't use the Jabra's mic while Sterling is running.
 - **To undo:** revert the commit and rebuild `voice`.
+
+### Big jobs for Claude Code (30 December 2026)
+
+- **What it is:** `claude_job`, `job_status` and `stop_job` in the brain; `core/sterling/jobs.py` writes the job; `deploy/jobs.py` runs it on the host as the service `sterling-jobs`. It overlaps orders 18 and 23, which aren't marked done.
+- **What a job can touch** is at the top of `deploy/jobs.py`. Tried with real jobs: files outside its folders were refused, through a link too, and its container couldn't reach the internet or the home network.
+- **A job with commands isn't fenced in.** It can read everything he can. Claude Code's auto mode is the only check once he has tapped, so it's only offered when he typed the request himself.
+- **After an email or a web page has been read** in the same answer, even a plain job waits for his tap.
+- **His allowance:** jobs, upgrades and his own Claude Code share one subscription. At the limit a job waits and tries again.
+- `run_claude` in `deploy/upgrader.py` now takes a command, limits and a way to stop, for this. Upgrades call it as before.
+- **Not done:** opening the files on his phone. The report says where they are on the mini PC.
+- **To undo:** `./deploy/jobs-setup.sh off`. Sterling then has no such tools.

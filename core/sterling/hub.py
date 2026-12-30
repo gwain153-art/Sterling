@@ -35,6 +35,7 @@ from .recall import Embedder, Recall
 from .privacy import looks_secret
 from .proactive import Proactive
 from .gmail import Gmail
+from .jobs import FINISHED as JOB_FINISHED, Jobs
 from .upgrades import FINISHED, Upgrades
 
 log = logging.getLogger("sterling.hub")
@@ -115,6 +116,8 @@ class Hub:
         self.s, self.home, self.mem = settings, home, memory
         self.upgrades = upgrades if upgrades is not None else Upgrades(settings.data_dir / "upgrades")
         self.actions = Actions(home, memory, settings, self.upgrades)
+        self.jobs = self.actions.jobs = Jobs(settings.data_dir / "jobs")
+        self._jobs_seen: list | None = None
         self.actions.voice_on, self.actions.to_voice = self.voice_on, self._to_voice
         self.actions.gmail = Gmail(settings.data_dir)
         self.actions.screen = self._screen
@@ -243,6 +246,7 @@ class Hub:
             "claude": self.brain.available,
             "nodes": self.nodes(),
             "upgrades": self.upgrades.list(**may),
+            "jobs": self.jobs.list(**may) if his else [],
             "ideas": self.ideas.list() if his else [],   # shown on his phone only
             "ideas_on": self.ideas.available,
             "ideas_job": self.ideas.job(),
@@ -473,6 +477,8 @@ class Hub:
         elif kind == "done":
             self.mem.finish_reminder(int(msg.get("id", 0)))
             await self.push_state()
+        elif kind == "job" and c.kind == "phone":   # open a job's report, or stop it
+            await self.job(c, str(msg.get("id", "")), str(msg.get("op", "")))
         elif kind == "ideas" and c.kind == "phone":  # ideas are George's, on his phone only
             self.think_up_ideas(c)
             await self.push_state()
@@ -959,6 +965,32 @@ class Hub:
         await self._send(c, {"t": "msg", "role": "sterling", "text": text, "chips": ["Approvals"]})
         await self.push_state()
 
+    # ---------- jobs for Claude Code ----------
+    async def job(self, c: Client, jid: str, op: str) -> None:
+        j = self.jobs.get(jid)
+        if j is None:
+            await self._send(c, {"t": "toast", "text": "That job isn't there any more."})
+        elif op == "stop":
+            self.jobs.stop(jid)
+            await self.push_state()
+        else:
+            await self._send(c, {"t": "job_report", "id": jid, "title": j.get("title", ""), "text": j.get("report", ""),
+                                 "files": j.get("files", []), "folder": j.get("folder", "")})
+
+    async def check_jobs(self) -> bool:
+        """Tell him about each job that finished, once, the way upgrades are."""
+        jobs = self.jobs.jobs()
+        for j in reversed(jobs):
+            if j["status"] in JOB_FINISHED and not self.mem.announced(j["id"], j["status"]):
+                self.mem.mark_announced(j["id"], j["status"])
+                text, kept = self.jobs.describe(j), bool(j.get("private") or j.get("quiet"))
+                self.mem.log("sterling", "sterling", text, kept, kind="notice")
+                await self.tell({"t": "upgrade", "status": j["status"], "title": j.get("title", ""), "text": text}, kept or self.night())
+                await self._notify(text)
+        seen = [(j["id"], j["status"], j.get("updated")) for j in jobs]
+        moved, self._jobs_seen = self._jobs_seen is not None and seen != self._jobs_seen, seen
+        return moved
+
     # ---------- upgrade ideas ----------
     def think_up_ideas(self, c: Client | None = None) -> None:
         """Generate ideas in the background; the phone sees them when they're ready."""
@@ -1008,6 +1040,8 @@ class Hub:
             changed = True
 
         if await self.check_upgrades():
+            changed = True
+        if await self.check_jobs():
             changed = True
 
         if (job := self.ideas.job()) != self._ideas_seen:   # e.g. he asked for ideas in a chat

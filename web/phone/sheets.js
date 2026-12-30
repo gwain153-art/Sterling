@@ -1,7 +1,8 @@
 // The phone's windows: the inbox (what needs his OK, reminders, ideas, upgrades and the settings), Sterling's memory, and
 // the work journal. They slide up over whatever he was looking at.
 import {esc} from "/s/shared/link.js";
-import {IDEAS_FAILED, patch, upLine} from "/s/shared/fmt.js";
+import {md} from "/s/shared/md.js";
+import {IDEAS_FAILED, jobBusy, jobLine, patch, upLine} from "/s/shared/fmt.js";
 
 const $ = (id) => document.getElementById(id);
 const none = (text) => `<div class="none">${text}</div>`;
@@ -10,7 +11,7 @@ const press = (box, on) => box.querySelectorAll("button").forEach((b) => b.setAt
 /** send(msg): to the core. toast(text). */
 export function makeSheets({send, toast}) {
   const show = (id) => $(id).classList.add("open"), shut = (id) => $(id).classList.remove("open");
-  for (const [id, x] of [["inbox", "closeInbox"], ["memory", "closeMemory"], ["journal", "closeJournal"], ["jEntry", "closeEntry"]]) {
+  for (const [id, x] of [["inbox", "closeInbox"], ["memory", "closeMemory"], ["journal", "closeJournal"], ["jEntry", "closeEntry"], ["jobSheet", "closeJob"]]) {
     $(x).addEventListener("click", () => shut(id));
     $(id).addEventListener("click", (e) => { if (e.target === $(id)) shut(id); });     // the space around it
   }
@@ -25,6 +26,12 @@ export function makeSheets({send, toast}) {
     patch($("reminders"), rems.length ? rems.map((x) => `<div class="item row" data-id="${x.id}"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("") : none("No reminders"));
     $("upWrap").hidden = !ups.length;
     patch($("upgrades"), ups.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(upLine(u))}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join(""));
+    const jobs = s.jobs || [];
+    $("jobWrap").hidden = !jobs.length;
+    patch($("jobs"), jobs.map((j) => `<div class="item" data-id="${esc(j.id)}"><b>${esc(j.title)}</b><span class="st-${esc(j.status)}">${esc(jobLine(j))}</span>`
+      + (j.summary ? `<p class="sum">${esc(j.summary)}</p>` : "")
+      + (jobBusy(j) ? `<div class="acts"><button data-job="${esc(j.id)}" data-op="stop">Stop</button></div>`
+        : j.report ? `<div class="acts"><button data-job="${esc(j.id)}" data-op="open">Read the report</button></div>` : "") + "</div>").join(""));
     const told = (m) => `<div class="item"><b>${esc(m.text)}</b><span>${esc(m.when)}</span></div>`;
     $("pendWrap").hidden = !pend.length;                     // things Sterling couldn't finish yet; it offers to pick them up again
     patch($("pending"), pend.map(told).join(""));
@@ -51,8 +58,9 @@ export function makeSheets({send, toast}) {
       : failed ? "" : none(busy ? "Thinking up ideas" : "No ideas right now")));
   }
   $("inbox").addEventListener("click", (e) => {
-    const of = (sel) => e.target.closest(sel), a = of("[data-a]"), i = of("[data-idea]"), r = of("[data-r]"), v = of("[data-v]");
+    const of = (sel) => e.target.closest(sel), a = of("[data-a]"), i = of("[data-idea]"), r = of("[data-r]"), v = of("[data-v]"), j = of("[data-job]");
     if (a) { send({t: "approve", id: Number(a.dataset.a), ok: a.dataset.ok === "1"}); toast(a.dataset.ok === "1" ? "Approved" : "Rejected"); }
+    else if (j) { send({t: "job", id: j.dataset.job, op: j.dataset.op}); if (j.dataset.op === "stop") toast("Stopping it"); }
     else if (i) send({t: "idea", id: Number(i.dataset.idea), action: i.dataset.do});
     else if (r) send({t: "done", id: Number(r.dataset.r)});
     else if (of("#moreIdeas")) send({t: "ideas"});
@@ -131,7 +139,7 @@ export function makeSheets({send, toast}) {
       if (at) $(at).scrollIntoView();
       if (which === "journal") listJournal();
     },
-    close() { for (const id of ["inbox", "memory", "journal", "jEntry"]) shut(id); },
+    close() { for (const id of ["inbox", "memory", "journal", "jEntry", "jobSheet"]) shut(id); },
     /** The latest from the core. */
     state(s) { inbox(s); journal(s); },
     memory,
@@ -144,6 +152,14 @@ export function makeSheets({send, toast}) {
       $("jeT").textContent = e.title;
       $("jeBody").innerHTML = `<p class="jwhen">${esc(e.when)}</p><div class="jnotes">${esc(e.notes)}</div><details class="jtrans"><summary>What you said</summary><p>${esc(e.transcript)}</p></details>`;
       show("jEntry");
+    },
+    /** What a job for Claude Code found. */
+    job(m) {
+      $("joT").textContent = m.title;
+      $("joBody").innerHTML = `<div class="md">${md(m.text)}</div>`
+        + (m.files.length ? `<h3>Files</h3><p class="hint">On the mini PC, in ${esc(m.folder)}</p><div class="jnotes">${esc(m.files.join("\n"))}</div>` : "");
+      show("jobSheet");
+      $("jobSheet").querySelector(".sheet").scrollTop = 0;
     },
     /** An entry is new or has been changed. */
     saved(m) {

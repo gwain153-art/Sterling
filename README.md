@@ -39,6 +39,8 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Its own systems:** ask Sterling how it's doing, to restart something that's stuck, or to change a setting. Needs the host helper (`./deploy/host-helper-setup.sh`), which only does a short fixed list of things. `HEATING_MAX` and `MONTHLY_TOKEN_CAP` wait for your approval, settings can't be changed by voice, and Sterling can't approve anything itself.
 
+**Big jobs:** ask for something that takes real work ("research e-bikes under £1000 and make me a spreadsheet") and Sterling hands it to Claude Code on the mini PC, on your Claude subscription. It works in the background, Sterling tells you when it's done, and the report is in the phone's Inbox. Files go in `~/Sterling Jobs`. With only the web and its own folder a job starts straight away; one that needs your folders, or to run commands on the PC, waits for your tap and says exactly what it'll have. Commands can only be asked for by typing. Set it up once with `./deploy/jobs-setup.sh` (after the upgrader), and `./deploy/jobs-setup.sh off` turns it off.
+
 **Self-upgrades work:** ask Sterling for a change from your phone, approve it in the inbox, and Claude Code builds, tests and deploys it.
 
 ---
@@ -195,6 +197,7 @@ Your data (chat log, memory facts and rules, reminders, approvals, usage) lives 
 - Tests: `cd core && pip install -r requirements-dev.txt && pytest`. Run locally in demo mode: `cd core && uvicorn sterling.main:get_app --factory --port 8000`.
 - **No canned answers.** The fast lane is for device commands only. Questions, small talk and anything needing judgement go to Claude; don't add fixed replies (the idea generator is told the same and filters them out).
 - **No fixed text about the room.** Devices come from the `STERLING_AREA` area (`home.py`, `Room.devices`), and the tiles, what can be tapped in the room and Claude's tools (`brain.tools_for`) are all built from them. If a device isn't connected, it doesn't exist anywhere.
+- **Jobs:** `core/sterling/jobs.py` writes `data/jobs/<id>.json`, and `deploy/jobs.py` runs it (read the top of it for what a job can touch). Its code runs in `deploy/jobs-image`. Tests: `core/tests/test_jobs.py`.
 - **Upgrades:** approved changes become jobs in `data/upgrades/<id>.json`, run by `deploy/upgrader.py` (see step 9). `data/change-requests.md` is only a log.
 - Tests: `docker build --target test -t sterling-test . && docker run --rm sterling-test`. Browser tests: `core/tests/e2e/run.sh` (phone and wall, fake HA), `run_chat.sh` (chats) and `run_look.sh` (the four views). `LOOK=classic` in front of the first two tests the old screens. Upgrader end to end with a fake claude: `core/tests/e2e/upgrader_e2e.sh`.
 - `voice/`: the voice service (`sterling_voice/`: `main.py` turn logic, `audio.py` ALSA, `engines.py` Vosk/Whisper/Kokoro, `text.py`, `listen.py`). It connects to core as device `voice`. Tests: `docker build --target test -t sterling-voice-test voice && docker run --rm sterling-voice-test`.

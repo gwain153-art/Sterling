@@ -8,6 +8,10 @@ const UP_STATUS = {queued: "Queued", running: "Building", testing: "Testing", de
   failed: "Failed", rolled_back: "Rolled back", waiting: "Waiting (usage limit)", blocked: "Blocked", rejected: "Rejected"};
 export const upBusy = (u) => ["queued", "running", "testing", "deploying", "waiting"].includes(u.status);
 export const upLine = (u) => (UP_STATUS[u.status] || u.status) + (u.when ? `, ${u.when}` : "");
+// Jobs Claude Code is doing for him, in his phone's inbox.
+const JOB_STATUS = {queued: "Queued", running: "Working on it", waiting: "Waiting (usage limit)", done: "Finished", failed: "Didn't work", stopped: "Stopped"};
+export const jobBusy = (j) => ["queued", "running", "waiting"].includes(j.status);
+export const jobLine = (j) => (JOB_STATUS[j.status] || j.status) + (j.when ? `, ${j.when}` : "");
 /** Any being built first, then the latest, however long ago that was. */
 export const upFirst = (list) => [...list.filter(upBusy), ...list.filter((u) => !upBusy(u))];
 
