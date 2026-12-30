@@ -10,6 +10,8 @@ ARG STT_MODEL=small.en
 COPY fetch_models.py .
 RUN python fetch_models.py ${STT_MODEL}
 ENV VOICE_STT_MODEL=${STT_MODEL} HF_HUB_OFFLINE=1
+# paplay and pactl, for sharing the Jabra with the desktop. Down here so the models above needn't be fetched again.
+RUN apt-get update && apt-get install -y --no-install-recommends pulseaudio-utils && rm -rf /var/lib/apt/lists/*
 COPY sterling_voice sterling_voice
 
 FROM base AS test

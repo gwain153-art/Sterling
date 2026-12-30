@@ -168,6 +168,34 @@ def test_core_mutes_and_unmutes_the_jabra_mic():
     assert svc.mic.off is False
 
 
+def test_speaks_through_the_desktops_mixer_and_falls_back_to_alsa(monkeypatch):
+    from types import SimpleNamespace
+    from sterling_voice import audio
+    sinks = "56\talsa_output.pci-0000.analog-stereo\tPipeWire\n58\talsa_output.usb-0b0e_Jabra_SPEAK_510.analog-stereo\tPipeWire\n"
+    assert audio.pick_sink(sinks, "jabra") == "alsa_output.usb-0b0e_Jabra_SPEAK_510.analog-stereo"
+    assert audio.pick_sink(sinks, "Sonos") is None and audio.pick_sink("", "Jabra") is None
+    ran, code = [], 0
+    def run(cmd, **kw):
+        ran.append(cmd[0])
+        return SimpleNamespace(returncode=code if cmd[0] == "paplay" else 0, stdout=b"", stderr=b"")
+    monkeypatch.setattr(audio.subprocess, "run", run)
+    monkeypatch.setattr(audio, "find_card", lambda want: 1)
+    monkeypatch.setattr(audio, "desktop_sink", lambda card: ({}, "jabra"))
+    quiet = np.zeros(10, dtype=np.float32)
+    audio.Speaker("Jabra").play(quiet, 24000)
+    assert ran == ["paplay"]                  # once, not twice
+    ran.clear(); code = 1
+    audio.Speaker("Jabra").play(quiet, 24000)
+    assert ran == ["paplay", "aplay"]         # the mixer refused: straight to the card
+    ran.clear()
+    audio.Speaker("Jabra", "soundbar").play(quiet, 24000)
+    assert ran == ["aplay"]                   # the soundbar has its own mixer
+    monkeypatch.setattr(audio, "desktop_sink", lambda card: None)
+    ran.clear()
+    audio.Speaker("Jabra").play(quiet, 24000)
+    assert ran == ["aplay"]                   # nobody logged in to the desktop
+
+
 def test_voice_volume_turns_only_sterlings_speech_down():
     from sterling_voice.audio import Speaker
     svc, _ = make(FakeHearing())

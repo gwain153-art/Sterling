@@ -36,6 +36,7 @@ services:
       - /dev/snd:/dev/snd       # sound devices, kept live so unplugging and replugging the Jabra works
       - /proc/asound:/host/asound:ro   # the card list (Docker hides /proc/asound), to find the Jabra by name
       - ./soundbar/asound.conf:/etc/asound.conf:ro   # the soundbar mixer, for VOICE_OUT=soundbar
+      - /run/user:/host/run-user:ro,rslave   # the desktop's sound mixer, to share the Jabra with games. rslave: it appears after login
     ipc: host                   # shares the soundbar mixer with the soundbar player
     device_cgroup_rules:
       - "c 116:* rmw"           # ALSA devices

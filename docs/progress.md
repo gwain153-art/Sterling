@@ -98,3 +98,11 @@ One row per work order. States: not started, building, waiting for approval, liv
 - **Seen on the way, and left:** the screens show when an upgrade finished, but Sterling can't say. The list `upgrade_status` gives it has no dates.
 - **The phone page as an iPhone app** is on the branch `iphone-app`, in `ios/`: read `ios/README.md`. It's a web view, so an upgrade to the page needs nothing doing to the app. GitHub's Macs build it when that branch is pushed.
 - **Not checked yet:** a real iPhone (its keyboard, dictation, and dropping the 3D in the background are only imitated), him talking to it in the room, and a night of running.
+
+### Sterling's voice shares the Jabra (28 December 2026)
+
+- **What was wrong:** the voice opened the Jabra directly, which only works when nothing else has it. A game, a browser or Ubuntu's read-aloud program was enough to silence every reply ("aplay failed ... Device or resource busy").
+- **Now** it plays through the desktop's sound mixer (PipeWire), found under `/run/user`, so it mixes with whatever else is on. If the desktop isn't running, it opens the Jabra directly as before. `VOICE_OUT=soundbar` hasn't changed.
+- The Jabra's volume on the desktop now applies to Sterling too.
+- **The microphone** is still opened directly, so games can't use the Jabra's mic while Sterling is running.
+- **To undo:** revert the commit and rebuild `voice`.

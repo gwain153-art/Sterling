@@ -1,4 +1,5 @@
-"""Sound in and out through ALSA (arecord/aplay), so there is no PortAudio or PulseAudio in the container.
+"""Sound in through ALSA (arecord). Sound out through the desktop's sound mixer (PipeWire) when it's running, so a
+game or a browser using the Jabra can't lock Sterling out of it, and straight through ALSA (aplay) when it isn't.
 
 The speakerphone is found by name in /proc/asound/cards every time it is opened, so it keeps working if
 the card number changes after a reboot or a replug."""
@@ -55,6 +56,30 @@ def find_card(want: str) -> int | None:
     for idx, desc in cards:
         if want.lower() in desc.lower():
             return idx
+    return None
+
+
+def pick_sink(listing: str, want: str) -> str | None:
+    """`pactl list short sinks` -> the name of the output that is the `want` card, e.g. "Jabra"."""
+    for line in listing.splitlines():
+        cols = line.split("\t")
+        if len(cols) > 1 and want.strip() and want.lower() in cols[1].lower():
+            return cols[1]
+    return None
+
+
+def desktop_sink(card: str) -> tuple[dict, str] | None:
+    """(environment, output name) for playing to `card` through the desktop's mixer. None if there's no desktop
+    running or it doesn't have the card. Looked up every time: the desktop can start after this does."""
+    for sock in sorted(Path(os.getenv("VOICE_RUN_USER", "/host/run-user")).glob("*/pulse/native")):
+        env = {**os.environ, "PULSE_SERVER": f"unix:{sock}"}
+        try:
+            r = subprocess.run(["pactl", "list", "short", "sinks"], env=env, capture_output=True, timeout=3)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.warning("couldn't ask the desktop for its speakers: %s", e)
+            continue
+        if sink := pick_sink(r.stdout.decode(errors="replace"), card):
+            return env, sink
     return None
 
 
@@ -176,7 +201,26 @@ class Speaker:
         x = pcm.astype(np.float32) / 32768 if pcm.dtype == np.int16 else pcm
         return (np.clip(x * self.volume ** 2, -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
+    def play_shared(self, data: bytes, rate: int) -> bool:
+        """Through the desktop's mixer, alongside whatever else is using the speakerphone. False if it didn't play."""
+        found = desktop_sink(self.card)
+        if not found:
+            return False
+        env, sink = found
+        cmd = ["paplay", "--raw", f"--rate={rate}", "--channels=1", "--format=s16le", "--client-name=Sterling", "-d", sink]
+        try:
+            r = subprocess.run(cmd, input=data, env=env, capture_output=True, timeout=len(data) / 2 / rate + 5)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.warning("the desktop's mixer didn't play it: %s", e)
+            return False
+        if r.returncode:
+            log.warning("paplay failed: %s", r.stderr.decode(errors="replace").strip())
+        return r.returncode == 0
+
     def play(self, pcm: np.ndarray, rate: int) -> None:
+        data = self.pcm_bytes(pcm)
+        if not self.device and self.play_shared(data, rate):
+            return
         if self.device:
             dev = self.device
         elif (idx := find_card(self.card)) is not None:
@@ -184,7 +228,6 @@ class Speaker:
         else:
             log.warning("no sound card matching %r; can't speak", self.card)
             return
-        data = self.pcm_bytes(pcm)
         cmd = ["aplay", "-q", "-D", dev, "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "raw"]
         r = subprocess.run(cmd, input=data, capture_output=True)
         if r.returncode:
