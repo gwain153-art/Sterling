@@ -26,6 +26,9 @@ export function makeSheets({send, toast}) {
     patch($("reminders"), rems.length ? rems.map((x) => `<div class="item row" data-id="${x.id}"><div><b>${esc(x.text)}</b>${x.when ? `<span>${esc(x.when)}</span>` : ""}</div><button class="done" data-r="${x.id}">Done</button></div>`).join("") : none("No reminders"));
     $("upWrap").hidden = !ups.length;
     patch($("upgrades"), ups.map((u) => `<div class="item"><b>${esc(u.title)}</b><span class="st-${esc(u.status)}">${esc(upLine(u))}</span>${u.summary ? `<p class="sum">${esc(u.summary)}</p>` : ""}</div>`).join(""));
+    const modes = s.modes || [];
+    $("modeWrap").hidden = !modes.length;
+    patch($("modes"), modes.map((m) => `<button data-id="${m.id}" data-mode="${m.id}">${esc(m.name[0].toUpperCase() + m.name.slice(1))}</button>`).join(""));
     const plans = s.plans || [];
     $("planWrap").hidden = !plans.length;
     patch($("plans"), plans.map((p) => `<div class="item row" data-id="${p.id}"><div><b>${esc(p.name)}</b><span>${esc(p.when)}</span></div><button class="done" data-plan="${p.id}">Cancel</button></div>`).join(""));
@@ -61,9 +64,10 @@ export function makeSheets({send, toast}) {
       : failed ? "" : none(busy ? "Thinking up ideas" : "No ideas right now")));
   }
   $("inbox").addEventListener("click", (e) => {
-    const of = (sel) => e.target.closest(sel), a = of("[data-a]"), i = of("[data-idea]"), r = of("[data-r]"), v = of("[data-v]"), j = of("[data-job]"), p = of("[data-plan]");
+    const of = (sel) => e.target.closest(sel), a = of("[data-a]"), i = of("[data-idea]"), r = of("[data-r]"), v = of("[data-v]"), j = of("[data-job]"), p = of("[data-plan]"), m = of("[data-mode]");
     if (a) { send({t: "approve", id: Number(a.dataset.a), ok: a.dataset.ok === "1"}); toast(a.dataset.ok === "1" ? "Approved" : "Rejected"); }
     else if (j) { send({t: "job", id: j.dataset.job, op: j.dataset.op}); if (j.dataset.op === "stop") toast("Stopping it"); }
+    else if (m) send({t: "set_mode", id: Number(m.dataset.mode)});
     else if (p) send({t: "plan", id: Number(p.dataset.plan)});
     else if (i) send({t: "idea", id: Number(i.dataset.idea), action: i.dataset.do});
     else if (r) send({t: "done", id: Number(r.dataset.r)});

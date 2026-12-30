@@ -57,6 +57,17 @@ class Hearing:
                                   cpu_threads=int(os.getenv("VOICE_THREADS", str(os.cpu_count() or 4))),
                                   download_root=os.path.join(MODELS, "whisper"))
 
+    def check(self, pcm16: bytes) -> str:
+        """The words in a couple of seconds that may hold the wake word. No prompt: with one, Whisper can write "Hey Sterling"
+        over a song or the TV when nobody said it. One quick try, as unclear audio otherwise costs it several."""
+        audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
+        t = time.monotonic()
+        segments, _ = self.model.transcribe(audio, language="en", beam_size=1, condition_on_previous_text=False, vad_filter=False,
+                                            without_timestamps=True, temperature=0.0, max_new_tokens=48)
+        text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8).strip()
+        log.debug("checked in %.1f s", time.monotonic() - t)   # what other people and the TV say is never written down
+        return text
+
     def transcribe(self, pcm16: bytes) -> str:
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         t = time.monotonic()

@@ -173,6 +173,7 @@ button.nudge{border:0}
 .acts{display:flex;gap:8px;margin-top:12px}
 .acts button,.done{min-height:48px;padding:0 16px;border:0;border-radius:13px;background:#363C40;cursor:pointer}
 .acts button{flex:1}
+.modes{display:flex;flex-wrap:wrap;gap:8px}.modes button{min-height:48px;padding:0 16px;border:0;border-radius:13px;background:#363C40;color:var(--text);cursor:pointer}
 .acts .yes{background:var(--accent);color:#17191B;font-weight:var(--firm)}
 .none,.hint{color:var(--quiet);margin:0 2px 4px}
 .item .detail{display:block;white-space:pre-wrap;margin-top:4px;max-height:40vh;overflow-y:auto}

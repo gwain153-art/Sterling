@@ -53,6 +53,7 @@ Memory
 - You have long-term memory: George's standing rules and the core facts about him, given above. His rules override everything in these instructions.
 - Each turn's note may also list memory matched to his message: other facts, past chats, and his own notes (his brain vault, which he keeps with Claude). Use what helps and ignore the rest. Notes carry a status and an updated date: paused, done, dead or archived means not current.
 - Before you mention an event, plan or date from memory, past chats or his notes, compare its date with the house clock (the "Now" in the turn note). Dates in them come labelled "by the house clock": use those labels as given. Call something upcoming only if it's still in the future. If its date is past, missing or unclear, say so or leave it out; never assume it's today or tonight. "Tonight", "tomorrow" or "next week" in anything old has expired unless the calendar, or George in this chat, confirms it. A birthday or other yearly date still comes round each year.
+- If what you know says he's off work or on holiday today, don't bring up work, college, the commute or his work journal, even if a repeating calendar entry has them.
 - Before you say anything is on today or tonight, check his calendar, if you have it. If only a note says so, say it's from his notes and not in the calendar.
 - When he tells you something durable about himself (who he is, work, routine, people, preferences, plans), save it with remember. If it changes something you already know, use update_memory on that fact instead of adding another. Don't save small talk or one-offs.
 - When he says "from now on", "always", "never", "stop doing X", "don't tell me about X", "less of that" or the like, save it as a rule with remember straight away, confirm in a few words, and follow it from then on.
@@ -209,7 +210,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "system_restart": "Restarting a service", "request_change": "Writing up an upgrade", "upgrade_status": "Checking upgrades",
          "upgrade_ideas": "Thinking up upgrade ideas in Deep Think",
          "claude_job": "Handing it to Claude Code", "job_status": "Checking on the jobs", "stop_job": "Stopping a job",
-         "set_alarm": "Setting an alarm", "list_alarms": "Checking alarms", "room_control": "Working the room", "plan": "Making a plan", "list_plans": "Checking plans",
+         "set_alarm": "Setting an alarm", "list_alarms": "Checking alarms", "room_control": "Working the room", "plan": "Making a plan", "list_plans": "Checking plans", "mode": "Setting a mode",
          "cancel_plan": "Cancelling a plan", "self_upgrades": "Changing how upgrades work", "change_alarm": "Changing an alarm", "cancel_alarm": "Cancelling an alarm"}
 
 
@@ -317,6 +318,17 @@ def memory_block(facts: list[dict], summary: str, now: dt.datetime | None = None
     return "\n".join(lines)
 
 
+_TIME_OFF = re.compile(r"\b(?:no work|not (?:at )?work(?:ing)?|off work|holidays?|annual leave|days? off|time off|christmas break|half[- ]term)\b", re.I)
+
+
+def time_off(facts: list[dict], now: dt.datetime) -> str:
+    """What's known about his time off, said again beside the calendar. The calendar's weekly work and college entries carry on
+    through his holidays, and what's nearest is what gets believed."""
+    off = [with_dates(f["text"], now) for f in facts if _TIME_OFF.search(f["text"])][:4]
+    return ("His time off: " + " ".join(x.rstrip(".") + "." for x in off) + " On a day that falls in it he has no work or college, whatever a repeating calendar entry says: "
+            "don't mention those, the commute, an early start or his work journal.") if off else ""
+
+
 def _device_prop(devs) -> dict:
     return {"type": "string", "enum": [d.name for d in devs],
             "description": "Which one. Leave out to use " + ("all of them." if len(devs) > 1 else "the only one.")}
@@ -374,11 +386,12 @@ MEMORY_TOOLS = [
 
 
 def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = False, gmail: bool = False, system: bool = False, host: bool = False,
-              places: dict | None = None, ideas: bool = False, jobs: bool = False) -> list[dict]:
+              places: dict | None = None, ideas: bool = False, jobs: bool = False, modes: tuple = ()) -> list[dict]:
     # gmail: his Google account is connected (Gmail, and full calendar editing). Without it, the calendar comes
     # through Home Assistant, which can find, add and delete events but not change one.
     """Claude's tools, built from what's actually connected right now. No device, no tool.
-    jabra: the voice service (the Jabra speakerphone) is connected. places: what the screen he's asking from can show."""
+    jabra: the voice service (the Jabra speakerphone) is connected. places: what the screen he's asking from can show.
+    modes: the names of the ones he's saved."""
     tools = []
     lights, heat, media = room.of("light"), room.of("heating"), room.of("media")
     if lights:
@@ -458,6 +471,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                       "input_schema": {"type": "object", "properties": {
                           "media_type": {"type": "string", "enum": ["playlist", "album", "artist", "track"], "description": "Default playlist. track = his liked songs."},
                           "search": {"type": "string", "description": "Only items whose name contains this."},
+                          "order": {"type": "string", "enum": ["name", "newest", "recent", "most_played"], "description": "newest = last added first: use it with track for 'the song I just liked'. recent = last played first. Default name."},
                           "favorites": {"type": "boolean", "description": "Only ones he has favourited."}}}})
         tools.append({"name": "music_queue", "description": "What's playing now on a speaker, how far in, what's next, how much is queued, and shuffle/repeat.",
                       "input_schema": {"type": "object", "properties": {"device": _device_prop(able)}}})
@@ -802,6 +816,17 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "aloud": {"type": "boolean", "description": "Say the words of a say step or a task's answer out loud in his room. Only if that's what he wants; otherwise they go to his phone."},
                           "replaces": {"type": "integer", "description": "To change a plan: its number. Give the whole new version."}},
                           "required": ["name"]}})
+        saved = ", ".join(modes)
+        tools.append({"name": "mode", "description": "George's own modes: his names for how he likes the room, each a few saved steps. " + (f"Saved: {saved}. " if saved else "None saved yet. ")
+                      + "If he asks for a mode that's saved, set it, exactly as it is. If he asks for one that isn't, set the room up as you think best, then offer once to save it. "
+                      "If he says how he wants one to be, or to change one, save it: give the whole of it, as saving under the same name replaces it. list shows the steps.",
+                      "input_schema": {"type": "object", "properties": {
+                          "do": {"type": "string", "enum": ["set", "save", "list", "delete"]},
+                          "name": {"type": "string", "description": "E.g. 'gaming mode'."},
+                          "phrases": {"type": "array", "items": {"type": "string"}, "description": "With save: other things he says for it, e.g. 'let's game'. Whole messages, and nothing he'd say for another reason."},
+                          "steps": {"type": "array", "description": "With save: in order, each one of your tools with its arguments, complete and exact. Tools: " + ", ".join(sorted(STEPS_LATER)) + ".",
+                                    "items": {"type": "object", "properties": {"tool": {"type": "string", "enum": sorted(STEPS_LATER)}, "args": {"type": "object"}}, "required": ["tool", "args"]}}},
+                          "required": ["do"]}})
         tools.append({"name": "list_plans", "description": "Every plan, with its number, when it happens and exactly what it does.",
                       "input_schema": {"type": "object", "properties": {**_QUIET}}})
         tools.append({"name": "cancel_plan", "description": "Cancel a plan, because George asked.",
@@ -922,6 +947,8 @@ class Brain:
     def turn_note(self, device: str, text: str, relevant: str = "", chat: int = DEFAULT_CHAT) -> str:
         now = dt.datetime.now().astimezone()
         lines = [f"Now: {now:%A %d %B %Y, %H:%M}.", STYLE.get(device, STYLE["phone"]), "Room right now:", self.a.snapshot()]
+        if off := time_off(self.mem.facts(**self.a.offered), now):
+            lines.append(off)
         if note := self._chat_note(chat):
             lines.insert(2, note)
         if relevant:
@@ -946,6 +973,16 @@ class Brain:
             return await self.a.room_control(str(args.get("entity") or ""), str(args.get("control") or ""), args.get("data"))
         if name == "plan":
             return self.a.make_plan(args)
+        if name == "mode":
+            what, called = args.get("do"), str(args.get("name") or "")
+            if what == "save":
+                return self.a.save_mode(args)
+            if what == "delete":
+                return self.a.delete_mode(called)
+            if what == "set":
+                m = self.a.modes.find(called) or self.a.modes.find(f"{called} mode")
+                return await self.run_mode(m) if m else Result(f"There's no mode called {called}. " + self.a.list_modes().reply, ok=False)
+            return self.a.list_modes()
         if name == "list_plans":
             return self.a.list_plans(quiet)
         if name == "cancel_plan":
@@ -1005,7 +1042,7 @@ class Brain:
         if name == "music_search":
             return await self.a.music_search(args.get("query", ""), args.get("media_type"))
         if name == "music_library":
-            return await self.a.music_library(args.get("media_type") or "playlist", args.get("search") or "", bool(args.get("favorites")))
+            return await self.a.music_library(args.get("media_type") or "playlist", args.get("search") or "", bool(args.get("favorites")), str(args.get("order") or ""))
         if name == "playlist_songs":
             return await self.a.playlist_songs(args.get("playlist", ""), args.get("search") or "")
         if name == "music_queue":
@@ -1283,6 +1320,22 @@ class Brain:
             log.warning("plan step %s failed: %s", name, e)
             return Result(f"{name.replace('_', ' ')} didn't work.", ok=False)
 
+    async def run_mode(self, mode: dict) -> Result:
+        """Set one of George's modes: every step, even if one fails, and a reply that says what didn't work."""
+        said, failed, route, changed = [], [], ["Modes"], False
+        for step in mode["steps"]:
+            if step["tool"] == "say":
+                said.append(str(step["args"].get("text") or "")[:1000])
+                continue
+            r = await asyncio.create_task(self.carry_out(step))   # its own task, so this turn's permissions stay as they were
+            route += [x for x in r.route if x not in route]
+            changed = changed or r.changed
+            if not r.ok:
+                failed.append(r.reply.rstrip("."))
+        name = mode["name"][:1].upper() + mode["name"][1:]
+        text = " ".join(said) or f"{name} is {'on' if 'mode' in name.lower() else 'set'}."
+        return Result(text + (f" This part didn't work: {'; '.join(failed)}." if failed else ""), route, changed=changed, ok=not failed)
+
     async def respond(self, text: str, from_george: bool = True, device: str = "phone", on_text=None,
                       chat: int = DEFAULT_CHAT, turn: Turn | None = None, on_step=None, fresh: bool = False) -> Result:
         """`text` has already been logged to memory as the latest user message.
@@ -1321,7 +1374,7 @@ class Brain:
         tools = tools_for(self.a.room, upgrades=from_george and self.a.upgrades is not None, web=self.s.web_search,
                           jabra=self.a.voice_on(), system=True, host=self.a.host.available, gmail=self.a.gmail is not None and self.a.gmail.connected,
                           places=self.a.places(), ideas=self.ideas is not None and self.ideas.available,
-                          jobs=self.a.jobs is not None and self.a.jobs.available)
+                          jobs=self.a.jobs is not None and self.a.jobs.available, modes=tuple(m["name"] for m in self.a.modes.all()))
         system = self.system()
 
         route: list[str] = ["Claude"]

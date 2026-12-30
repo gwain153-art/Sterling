@@ -7,7 +7,7 @@ import pytest
 from sterling_voice.audio import FRAME_BYTES, chime, loudness, parse_cards
 from sterling_voice.listen import Endpointer
 from sterling_voice.main import Service
-from sterling_voice.text import for_speech, sentences, split_wake, worth_sending
+from sterling_voice.text import for_speech, said_wake, sentences, split_wake, worth_sending
 
 SPEECH, QUIET = b"S" * FRAME_BYTES, b"q" * FRAME_BYTES
 is_speech = lambda f: f[:1] == b"S"
@@ -108,7 +108,11 @@ class FakeVoice:
 
 
 class FakeHearing:
-    def __init__(self, *texts): self.texts = list(texts)
+    """check: what the silent check of the wake word hears. By default it hears it."""
+    def __init__(self, *texts, check="Hey Sterling."): self.texts, self.checked, self.said = list(texts), 0, check
+    def check(self, pcm):
+        self.checked += 1
+        return self.said
     def transcribe(self, pcm): return self.texts.pop(0)
 
 
@@ -230,10 +234,10 @@ def test_muted_mic_drops_every_frame(monkeypatch):
 
 
 def test_false_wake_sends_nothing():
-    svc, sent = make(FakeHearing("It's fine, come back later."), [QUIET] * 40)
+    """Even in a quiet room: nothing shows, chimes, is recorded or is sent."""
+    svc, sent = make(FakeHearing(check="It's fine, come back later."), [QUIET] * 40)
     svc.turn([SPEECH] * 20)
-    assert not any(m["t"] == "say" for m in sent) and sent[-1] == {"t": "mode", "mode": "idle"}
-    assert svc.voice.said == []
+    assert sent == [] and svc.voice.said == [] and svc.false_wakes == 1
 
 
 def test_wake_word_alone_then_request():
@@ -314,16 +318,34 @@ def test_sentences_are_made_while_the_one_before_plays():
 
 def test_music_waking_vosk_shows_nothing():
     """A song wakes Vosk on a lyric: Whisper hears no "Sterling", so no listening light, no chime, no recording."""
-    svc, sent = make(FakeHearing("I'm gonna love you if you love me"), [SPEECH] * 300)
+    svc, sent = make(FakeHearing(check="I'm gonna love you if you love me"), [SPEECH] * 300)
     svc.turn([SPEECH] * 66)
     assert sent == [] and svc.mic.q.qsize() == 300 - 20  # only the short check was read
 
 
 def test_wake_word_over_music_still_works():
-    svc, sent = make(FakeHearing("Hey Sterling", "Hey Sterling, pause the music."), [SPEECH] * 300, ["Paused."])
+    svc, sent = make(FakeHearing("Hey Sterling, pause the music."), [SPEECH] * 300, ["Paused."])
     svc.turn([SPEECH] * 66)
     assert {"t": "say", "text": "pause the music"} in sent and svc.voice.said == ["Paused."]
     assert [m["mode"] for m in sent if m["t"] == "mode"][0] == "listening"
+
+
+def test_over_the_tv_it_doesnt_wait_for_an_answer_the_tv_would_give():
+    svc, sent = make(FakeHearing("Hey Sterling, set the lights to a colour", "And now the weather."), [SPEECH] * 700, ["Which colour?"])
+    svc.turn([SPEECH] * 66)
+    assert [m["text"] for m in sent if m["t"] == "say"] == ["set the lights to a colour"] and sent[-1] == {"t": "mode", "mode": "idle"}
+
+
+@pytest.mark.parametrize("heard,yes", [
+    ("Hey Sterling.", True), ("Hey, Sterling, lights off", True), ("so I told him hey Stirling what's on", True), ("Okay Sterling", True),
+    ("Sterling silver earrings", False), ("The pound sterling fell", False), ("He's still in the kitchen", False), ("He's filling it up", False),
+    ("Hey, darling.", False), ("Raheem Sterling scores", False), ("a sterling effort", False), ("", False)])
+def test_only_hey_sterling_wakes_it(heard, yes):
+    assert said_wake(heard) is yes
+
+
+def test_talking_before_hey_sterling_isnt_part_of_the_request():
+    assert split_wake("and then she said hey Sterling, lights off") == (True, "lights off")
 
 
 # ---------- what the wall moves with ----------

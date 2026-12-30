@@ -588,8 +588,8 @@ class HomeAssistant:
         r = await self._call_response("todo", "get_items", {"entity_id": e, "status": ["needs_action"]})
         return (r.get(e) or {}).get("items") or [] if isinstance(r, dict) else []
 
-    async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
-        data = {"config_entry_id": entry, "media_type": media_type, "limit": limit, "order_by": "name"}
+    async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25, order: str = "name") -> dict:
+        data = {"config_entry_id": entry, "media_type": media_type, "limit": limit, "order_by": order}
         if search:
             data["search"] = search
         if favorite:
@@ -858,8 +858,8 @@ class FakeHome:
     async def spotify_ready(self, entry: str) -> bool:
         return self.spotify_up
 
-    async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25) -> dict:
-        self.calls.append(("music_library", entry, media_type, search, favorite))
+    async def music_library(self, entry: str, media_type: str, search: str = "", favorite: bool = False, limit: int = 25, order: str = "name") -> dict:
+        self.calls.append(("music_library", entry, media_type, search, favorite) + ((order,) if order != "name" else ()))
         return {"items": [{"name": n, "uri": f"library://playlist/{i}"} for i, n in enumerate(self.playlist_names, 1) if n and search.lower() in n.lower()]}
 
     async def music_queue(self, entity: str) -> dict:

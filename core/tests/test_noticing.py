@@ -29,7 +29,7 @@ class LibraryHome(FakeHome):
     def __init__(self, s):
         super().__init__(s, [Device(SB, "media", "Soundbar", search=True, ma_entry="ma")])
 
-    async def music_library(self, entry, media_type, search="", favorite=False, limit=25):
+    async def music_library(self, entry, media_type, search="", favorite=False, limit=25, order="name"):
         self.calls.append(("music_library", entry, media_type, search, favorite))
         return {"items": [{"name": n, "uri": f"spotify:playlist:{i}"} for i, n in enumerate(self.PLAYLISTS)
                           if search.lower() in n.lower()]}

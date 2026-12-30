@@ -63,11 +63,11 @@ async def test_first_phone_open_of_the_morning_gets_a_spoken_briefing_once():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", [dt.time(6, 30), dt.time(13, 0)])
-async def test_no_briefing_at_night_or_in_the_afternoon(when):
+@pytest.mark.parametrize("when", [dt.time(6, 30), dt.time(18, 0)])
+async def test_no_briefing_at_night_or_in_the_evening(when):
     hub = make([])
     hub.proactive.clock = lambda: MORNING.replace(hour=when.hour, minute=when.minute)
-    hub.night_override = None if when.hour == 13 else True
+    hub.night_override = None if when.hour == 18 else True
     await hub.join(Client(FakeWS(), "phone"))
     await settle(hub)
     assert hub.brain.client.calls == []

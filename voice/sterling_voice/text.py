@@ -7,6 +7,7 @@ import re
 # How speech-to-text tends to spell the wake word.
 WAKE_WORDS = {"sterling", "stirling", "starling", "sterlin", "stirlin", "sterlings", "sterlin'"}
 GREETINGS = {"hey", "hi", "hay", "a", "ok", "okay", "oi", "right"}
+CALLS = {"hey", "hi", "hay", "hei", "ok", "okay", "oi", "hello"}   # what has to come straight before the name to wake it
 # Whisper "hears" these in silence or noise. Never send them to Sterling on their own.
 HALLUCINATIONS = {"", "you", "thank you", "thanks", "thank you very much", "thanks for watching",
                   "thank you for watching", "bye", "okay", "ok", "hmm", "uh", "um", "so"}
@@ -27,13 +28,21 @@ def split_wake(transcript: str) -> tuple[bool, str]:
     lead = True  # every word so far in this sentence is a greeting
     for i, tok in enumerate(tokens):
         word = _norm(tok)
-        if lead and word in WAKE_WORDS:
+        called = i > 0 and _norm(tokens[i - 1]) in CALLS   # "hey Sterling" counts even mid-sentence: someone was talking over it
+        if (lead or called) and word in WAKE_WORDS:
             rest = " ".join(tokens[i + 1:])
             return True, rest.lstrip(" ,.!?;:-–—").rstrip(" ,.;:-–—")
         lead = (lead and word in GREETINGS) or tok[-1:] in ".!?"
     if any(_norm(tok) in WAKE_WORDS for tok in tokens):  # "Sterling" was heard clearly, just not as a wake word
         return False, transcript.strip()
     return _fuzzy_wake(tokens, transcript)
+
+
+def said_wake(transcript: str) -> bool:
+    """Was "Hey Sterling" really said? A greeting straight before the name, anywhere in it: the check that comes before
+    Sterling shows or plays anything. "Sterling" by itself isn't enough, as people on the TV say it too."""
+    words = [_norm(t) for t in transcript.split()]
+    return any(a in CALLS and b in WAKE_WORDS for a, b in zip(words, words[1:]))
 
 
 def _letters(s: str) -> str:

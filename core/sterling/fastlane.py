@@ -73,7 +73,7 @@ _RULES += [
 ]
 # One example phrase per kind of fixed command (a test checks each one really parses to its kind).
 EXAMPLES = {
-    "lights": ["lights off", "lights to 30%", "dim the lights"],
+    "lights": ["lights off", "lights to 30%", "dim the lights", "lights blue", "warm light"],
     "heating": ["heating to 21", "heating up"],
     "music": ["pause", "play", "next track", "previous track", "volume up", "volume down"],
     "jabra": ["mute Jabra", "unmute Jabra"],
@@ -179,7 +179,44 @@ def _strip(body: str, m: re.Match) -> str:
     return re.sub(r"\s+", " ", out).strip(" ,")
 
 
+# Colours and whites he can have at once, without Claude. The brightness stays as it is.
+_COLOURS = {"red": [255, 0, 0], "green": [0, 255, 0], "blue": [0, 0, 255], "purple": [140, 0, 255], "pink": [255, 0, 150],
+            "orange": [255, 120, 0], "yellow": [255, 200, 0], "cyan": [0, 255, 255], "turquoise": [0, 255, 200]}
+_WHITES = {"warm": 2700, "warm white": 2700, "white": 4000, "cool": 6500, "cool white": 6500, "cold white": 6500}
+_SHADE = "|".join(sorted([*_COLOURS, *_WHITES], key=len, reverse=True))
+_COLOUR = re.compile(rf"(?:(?:make|turn|set|change) )?(?:(?:the|my) )?(?:lights?|lamp) (?:to )?({_SHADE})|(?:some )?({_SHADE}) lights?")
+_FULL = re.compile(r"(?:max|maximum|full) (?:brightness|lights?)|(?:the )?lights? (?:to )?max(?:imum)?(?: brightness)?")
+
+# Slips of the fingers in the words commands are made of: a letter missed, doubled up or swapped with the next ("pasue").
+# Never one letter for another, which is usually a different word.
+_WORDS = ("pause", "music", "light", "lights", "volume", "heating", "resume", "brightness")
+_REAL = {"flight", "flights", "slight", "slights", "plight", "alight", "blight"}
+
+
+def _slip(word: str, right: str) -> bool:
+    if len(word) == len(right):
+        return any(word == right[:i] + right[i + 1] + right[i] + right[i + 2:] for i in range(len(right) - 1))
+    a, b = sorted((word, right), key=len)
+    return len(b) - len(a) == 1 and any(a == b[:i] + b[i + 1:] for i in range(len(b)))
+
+
+def untypo(t: str) -> str:
+    def fix(w: str) -> str:
+        if len(w) < 4 or w in _WORDS or w in _REAL:
+            return w
+        return next((r for r in _WORDS if _slip(w, r)), w)
+    return " ".join(fix(w) for w in t.split(" "))
+
+
 def parse(text: str, speakers: dict[str, str] | None = None) -> Intent | None:
+    """parse_exact, then once more with typing slips put right."""
+    hit = parse_exact(text, speakers)
+    if hit is None and (t := clean(text)) and (fixed := untypo(t)) != t:
+        hit = parse_exact(fixed, speakers)
+    return hit
+
+
+def parse_exact(text: str, speakers: dict[str, str] | None = None) -> Intent | None:
     """speakers maps each connected speaker's name to its id, for "play <speaker>" and "pause <speaker>".
     The hub still checks the device is connected (and, for a bare "stop", that something is playing)."""
     t = clean(text)
@@ -188,6 +225,11 @@ def parse(text: str, speakers: dict[str, str] | None = None) -> Intent | None:
     m = _BRIGHT.fullmatch(t)
     if m:
         return Intent("lights", {"on": True, "brightness": int(m.group(1) or m.group(2))})
+    if m := _COLOUR.fullmatch(t):
+        shade = m.group(1) or m.group(2)
+        return Intent("lights", {"on": True, "rgb": list(_COLOURS[shade])} if shade in _COLOURS else {"on": True, "kelvin": _WHITES[shade]})
+    if _FULL.fullmatch(t):
+        return Intent("lights", {"on": True, "brightness": 100})
     m = _HEAT.fullmatch(t)
     if m:
         return Intent("heating", {"temp": float(m.group(1))})

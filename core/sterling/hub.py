@@ -254,6 +254,7 @@ class Hub:
             "upgrades": self.upgrades.list(**may),
             "jobs": self.jobs.list(**may) if his else [],
             "plans": [{"id": p["id"], "name": p["name"], "when": self.plans.when(p)} for p in self.plans.list(**may)] if his else [],
+            "modes": [{"id": m["id"], "name": m["name"]} for m in self.actions.modes.all()] if his else [],
             "ideas": self.ideas.list() if his else [],   # shown on his phone only
             "ideas_on": self.ideas.available,
             "ideas_job": self.ideas.job(),
@@ -487,6 +488,8 @@ class Hub:
             await self.push_state()
         elif kind == "job" and c.kind == "phone":   # open a job's report, or stop it
             await self.job(c, str(msg.get("id", "")), str(msg.get("op", "")))
+        elif kind == "set_mode" and c.kind == "phone":   # a tap on one of his modes
+            await self.press(c, fastlane.Intent("mode", {"id": _whole(msg.get("id"), 0, 10**9)}), say=True)
         elif kind == "plan" and c.kind == "phone":   # the Cancel button on one of his plans
             if p := self.plans.drop(_whole(msg.get("id"), 0, 10**9)):
                 await self._send(c, {"t": "toast", "text": f"Cancelled: {p['name']}"})
@@ -724,6 +727,8 @@ class Hub:
     def _intent(self, text: str, private: bool) -> fastlane.Intent | None:
         """The fixed command in `text`, if it is one that can be carried out; otherwise None: Claude answers."""
         intent = fastlane.parse(text, speakers={d.name: d.id for d in self.home.room.of("media")})
+        if intent is None and (m := self.actions.modes.find(text)):
+            return fastlane.Intent("mode", {"id": m["id"]})
         ringing = self.actions.alarm_ringing()
         if intent and ringing and intent.name == "music" and intent.args.get("bare"):
             intent = fastlane.Intent("alarm", {"action": "stop"})   # "stop" while the alarm goes off
@@ -903,6 +908,9 @@ class Hub:
             return await self.actions.stop_alarm(snooze=a["action"] == "snooze")
         if n == "sophie":
             return await self.actions.sophie()
+        if n == "mode":
+            m = self.actions.modes.get(a["id"])
+            return await self.brain.run_mode(m) if m else fail("That mode isn't there any more.")
         if n == "journal":
             # Started by voice or on the wall: the Jabra writes it down (if the voice service is there).
             return await self.journal_cmd(a["action"], jabra=self.actions.asker[0] in ("voice", "wall") and self.voice_on())

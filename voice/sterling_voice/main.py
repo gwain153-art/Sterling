@@ -21,13 +21,13 @@ import websockets
 
 from .audio import FRAME_MS, RATE, Mic, Ring, Speaker, chime, loudness
 from .listen import Endpointer
-from .text import for_speech, sentences, split_wake, worth_sending
+from .text import for_speech, said_wake, sentences, split_wake, worth_sending
 
 log = logging.getLogger("voice")
 FOLLOW_UPS = 3      # Sterling asked a question: listen again without the wake word, up to this many times
 REPLY_WAIT = 60
 NOISY = 0.75       # share of the two seconds before a wake that sounded like voices: music, TV, people talking
-CHECK_MS = 600      # in a noisy room, a little more audio to check the wake word in before showing anything
+CHECK_MS = 600      # a little more audio to check the wake word in before showing anything
 TAIL_MS = 800       # quiet after speech that means George has finished (was 1.2 s: felt slow)     # seconds to wait for Sterling core to start (and keep) answering
 
 
@@ -58,6 +58,7 @@ class Service:
         self.awaiting = False
         self.journal = False           # a work journal entry is open: write down everything, no wake word
         self.talk = threading.Lock()   # one utterance at a time
+        self.false_wakes = 0
         self.pressed = 0.0             # when the talk button on the wall was last pressed
 
     # ---------- talking to Sterling core ----------
@@ -286,16 +287,16 @@ class Service:
             log.warning("woke, but Sterling core isn't connected")
             return
         heard: list[bytes] = []
-        if self.noisy(before):
-            # Music with singing wakes Vosk on lyrics all the time. Check with Whisper that "Sterling" was said
-            # before lighting up or chiming, so a song doesn't leave Sterling "listening" for ten seconds.
-            for _ in range(CHECK_MS // FRAME_MS):
-                f = self.mic.read(timeout=1.0)
-                if f is not None:
-                    heard.append(f)
-            if not split_wake(self.hearing.transcribe(b"".join(before + heard)))[0]:
-                log.info("false wake (noisy room)")
-                return
+        # Vosk wakes on TV, songs and talk all the time (over a hundred times an hour). Nothing is shown, chimed or recorded
+        # until Whisper has heard "Hey Sterling" too. He can carry on talking meanwhile: the microphone's queue keeps it.
+        for _ in range(CHECK_MS // FRAME_MS):
+            f = self.mic.read(timeout=1.0)
+            if f is not None:
+                heard.append(f)
+        if not said_wake(self.hearing.check(b"".join(before + heard))):
+            self.false_wakes += 1
+            log.info("false wake (%d since starting)", self.false_wakes)
+            return
         self.send({"t": "mode", "mode": "listening"})
         self.ding()
         # The wake word ends `before`, which may start with silence: keep it as audio, but only let live audio
@@ -313,7 +314,7 @@ class Service:
             if request is None:
                 self.send({"t": "mode", "mode": "idle"})
                 return
-        self.ask(request)
+        self.ask(request, follow=not self.noisy(before))
 
     def jot(self) -> None:
         """One stretch of the work journal: wait for speech, write it down, send it. Core adds it to the entry,
@@ -342,7 +343,9 @@ class Service:
         self.post({"t": "hush"})
         return self.hearing.transcribe(audio)
 
-    def ask(self, text: str) -> None:
+    def ask(self, text: str, follow: bool = True) -> None:
+        """follow: if Sterling asks something back, listen for the answer without the wake word. Not over music or the TV,
+        which would answer for him: he says "Hey Sterling" again."""
         for _ in range(1 + FOLLOW_UPS):
             while not self.replies.empty():
                 self.replies.get_nowait()
@@ -357,6 +360,9 @@ class Service:
                 self.awaiting = False
             reply = done[0] if done else ""
             if not reply.rstrip().endswith("?"):
+                return
+            if not follow:
+                self.send({"t": "mode", "mode": "idle"})
                 return
             self.send({"t": "mode", "mode": "listening"})
             self.ding()

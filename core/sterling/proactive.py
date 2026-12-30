@@ -25,11 +25,11 @@ import time
 from . import costs
 from .actions import fmt_cal, fmt_due
 from .audience import ALOUD
-from .brain import rules_block, memory_block
+from .brain import memory_block, rules_block, time_off
 
 log = logging.getLogger("sterling.proactive")
 
-BRIEFING_UNTIL = 12          # no "morning" briefing after midday
+BRIEFING_UNTIL = 17          # his day often starts after midday when he's off: his first appearance before this still gets it
 EVENT_AHEAD = 15 * 60        # heads-up this long before a calendar event
 CALENDAR_EVERY = 300         # read the calendar for upcoming events at most this often
 WELCOME_DELAY = 5 * 60       # and only once he's been in this long: let him get through the door
@@ -45,6 +45,8 @@ and if nothing worth saying is left, return an empty message. Never invent facts
 Dates in what you know about him are labelled by the house clock: call an event or plan from there upcoming only if
 its label says it's still ahead. If its date is past, missing or unclear, leave it out. "Tonight", "tomorrow" or
 "next week" in a fact has expired. Say something is on today or tonight only if the calendar you're given has it.
+If what you know says he's off work or on holiday today, leave out work, college, the commute and his work journal, even if
+a repeating calendar entry has them.
 Never suggest that you did or will do anything to the room by yourself."""
 
 BRIEFING_SCHEMA = {
@@ -126,6 +128,8 @@ class Proactive:
                              + (f" ({left} private, left out: don't call the day clear, and say no more than that.)" if left else ""))
             except Exception as e:
                 log.warning("briefing calendar: %s", e)
+        if off := time_off(self.mem.facts(**ALOUD), now):
+            lines.append(off)
         if r.weather:
             try:
                 days = await self.hub.home.forecast()
@@ -180,8 +184,8 @@ class Proactive:
         try:
             facts = await self._facts_for_today()
             out = await self._ask(
-                "George has just appeared for the first time this morning (" + where + ").\n" + facts +
-                "\n\nWrite his morning briefing: a greeting and what matters today, in two to four short spoken sentences. "
+                "George has just appeared for the first time today (" + where + ").\n" + facts +
+                "\n\nWrite his first briefing of the day: a greeting that fits the time it is now, and what still matters today, in two to four short spoken sentences. "
                 "Lead with what's most useful. Skip anything empty; don't say 'nothing in the calendar' unless it's worth knowing.\n"
                 "Also plan up to three heads-ups for later today, only where the facts about him or his calendar make one clearly "
                 "useful (for example, time to leave for work on a work day, if you know when he starts and how he gets there). "
@@ -253,8 +257,9 @@ class Proactive:
                 continue
             told.append(key)
             self.mem.set("events_told", json.dumps(told[-50:]))
-            out = await self._ask(f"Now: {self.clock():%H:%M}. Coming up in George's calendar: {fmt_cal(e)}.\n"
-                                  "Give him a one-sentence heads-up, or an empty message if his rules say not to.", SAY_SCHEMA)
+            out = await self._ask(f"Now: {self.clock():%A %d %B, %H:%M}. Coming up in George's calendar: {fmt_cal(e)}.\n"
+                                  + (f"{off}\n" if (off := time_off(self.mem.facts(**ALOUD), self.clock().astimezone())) else "") +
+                                  "Give him a one-sentence heads-up, or an empty message if his rules say not to, or it's for work or college and he's off.", SAY_SCHEMA)
             if out.get("say", "").strip():
                 await self.deliver(out["say"].strip() + self._battery(), "Heads-up", route=["Calendar"],
                                    kept=self.mem.events_for([e], **ALOUD) != [e])

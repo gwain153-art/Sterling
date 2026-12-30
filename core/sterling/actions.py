@@ -22,10 +22,11 @@ from .gmail import TIDY, TIDY_MAX, fmt_email as gmail_fmt_email, fmt_list as gma
 from . import audience
 from .audience import KEPT, quiet_topic
 from .browser import Browser, BrowserError
-from .fastlane import NEEDS, due_at
+from .fastlane import NEEDS, due_at, parse as parse_command
 from .home import QUEUE_PAGE, HomeError, hours_between
 from .host import NEEDS_APPROVAL, SERVICES, SETTINGS, Host
 from . import control, jobs as jobs_
+from .modes import MODES_MAX, Modes, NAME_MAX, PHRASES_MAX, key as mode_key
 from .plans import PLANS_MAX, TASK_MAX, Plans
 from .upgrades import ACTIVE, WORDS
 
@@ -75,6 +76,7 @@ WAKE_FADE = 60       # fading up to bright over this many seconds
 # The colour cycle: red, orange, yellow, green, blue, purple, pink and back to red, each fading into the next.
 CYCLE_COLOURS = [[255, 0, 0], [255, 120, 0], [255, 230, 0], [0, 255, 0], [0, 60, 255], [140, 0, 255], [255, 0, 150]]
 CYCLE_SPEED = (1, 60, 5)   # seconds to fade from one colour to the next: fastest, slowest, default
+LIBRARY_ORDER = {"newest": "timestamp_added_desc", "recent": "last_played_desc", "most_played": "play_count_desc"}   # Music Assistant's names
 SOPHIE_LIGHT, SOPHIE_MUSIC = ([255, 0, 0], 40), "Earned It by The Weeknd"   # the "Sophie's here" scene: light colour and percent, song
 ALARM_WINDOW = 600  # an alarm still goes off this long after its time (e.g. after a restart); later, it's missed
 ALARM_MUSIC = "Morning Motivation"   # what an alarm plays until George picks his own default
@@ -152,6 +154,10 @@ def cal_label(e: dict, day: dt.date, now: dt.datetime) -> str:
     if cal_past(e, now):
         return f"{label}, past"
     return f"started {label}, still on" if n < 0 else label
+
+
+def mode_steps(m: dict) -> str:
+    return "; ".join(x["tool"] + " " + json.dumps(x["args"]) for x in m["steps"])
 
 
 def fmt_cal(e: dict, now: dt.datetime | None = None) -> str:
@@ -516,6 +522,7 @@ class Actions:
         self.upgrades = upgrades  # set by the hub (Part 5: self-upgrades)
         self.jobs = None          # big jobs for Claude Code (jobs.Jobs), set by the hub
         self.plans = Plans(memory)
+        self.modes = Modes(memory)
         self.last_music: dict[str, tuple[str, float]] = {}  # entity -> (action, time), in memory only
         self._was_playing: set[str] = set()   # speakers playing at the last background tick (watch_music)
         self._auto_music: dict[str, list[float]] = {}   # entity -> times watch_music restarted it (see AUTO_MUSIC)
@@ -1258,21 +1265,22 @@ class Actions:
                 lines.append(f"{label}: " + "; ".join(items))
         return Result(f"Spotify results for '{query}': " + (" | ".join(lines) if lines else "nothing found."), [HA, "Spotify"])
 
-    async def music_library(self, media_type: str = "playlist", search: str = "", favorites: bool = False) -> Result:
+    async def music_library(self, media_type: str = "playlist", search: str = "", favorites: bool = False, order: str = "") -> Result:
         """George's own Spotify library: playlists, saved albums, followed artists, liked songs."""
+        order = LIBRARY_ORDER.get(order, "name")
         d, err = self._music_player(None)
         if err:
             return err
         kind = media_type if media_type in ("playlist", "album", "artist", "track", "radio") else "playlist"
         search = " ".join(str(search or "").split())[:100]
-        if kind == "playlist" and search and not favorites:
+        if kind == "playlist" and search and not favorites and order == "name":
             return await self._playlists_like(d, search)
-        res, err = await self._ask(self.home.music_library(d.ma_entry, kind, search, favorites), [HA, "Spotify"])
+        res, err = await self._ask(self.home.music_library(d.ma_entry, kind, search, favorites, order=order), [HA, "Spotify"])
         if err:
             return err
         items = [_item(x) for x in (res or {}).get("items") or []]
         what = {"playlist": "playlists", "album": "albums", "artist": "artists", "track": "songs", "radio": "radio stations"}[kind]
-        head = f"George's {'favourite ' if favorites else ''}{what}" + (f" matching '{search}'" if search else "")
+        head = f"George's {'favourite ' if favorites else ''}{what}" + (f" matching '{search}'" if search else "") + {"timestamp_added_desc": ", newest first", "last_played_desc": ", last played first", "play_count_desc": ", most played first"}.get(order, "")
         return Result(f"{head} ({len(items)}{'+' if len(items) >= 25 else ''}): " + ("; ".join(items) if items else "none."), [HA, "Spotify"])
 
     async def _playlists_like(self, d, search: str) -> Result:
@@ -3419,6 +3427,38 @@ class Actions:
     def _plans(self) -> tuple[list[dict], str]:
         plans = self.plans.list(**self.asked)
         return self._hush(plans, "name"), self._left(self.plans.all(), plans)
+
+    def save_mode(self, args: dict) -> Result:
+        """One of George's own names for how he likes the room, and the steps it stands for."""
+        name = " ".join(str(args.get("name") or "").split())
+        if not mode_key(name) or len(name) > NAME_MAX:
+            return fail(f"Give the mode a name of a few words, up to {NAME_MAX} characters.")
+        phrases = [" ".join(str(p).split())[:80] for p in args.get("phrases") or [] if mode_key(str(p))][:PHRASES_MAX]
+        for p in [name, *phrases]:
+            if parse_command(p) is not None:
+                return fail(f"\"{p}\" is already an instant command. Use another name for the mode.")
+            if (other := self.modes.find(p)) and mode_key(other["name"]) != mode_key(name):
+                return fail(f"\"{p}\" already means {other['name']}.")
+        steps = self.plans.parse_steps(args.get("steps"))
+        if isinstance(steps, str):
+            return fail(steps.replace(": give that as a task instead", ""))
+        if any(self.marks(f"{name} {' '.join(phrases)} {json.dumps(steps)}").values()):
+            return fail("A mode's name shows in the room, so I can't make one from a private chat or about money or health.")
+        if len(self.modes.all()) >= MODES_MAX and not any(mode_key(m["name"]) == mode_key(name) for m in self.modes.all()):
+            return fail(f"There are already {MODES_MAX} modes. Delete one first.")
+        m = self.modes.save(name, phrases, steps)
+        return Result(f"Saved {m['name']}: {mode_steps(m)}. Saying or typing its name sets it straight away.", ["Modes"], changed=True)
+
+    def list_modes(self) -> Result:
+        return Result("\n".join(f"{m['name']}" + (f" (also: {', '.join(m['phrases'])})" if m["phrases"] else "") + f": {mode_steps(m)}"
+                                for m in self.modes.all()) or "No modes saved.", ["Modes"])
+
+    def delete_mode(self, name: str) -> Result:
+        m = self.modes.find(name) or self.modes.find(f"{name} mode")
+        if not m:
+            return fail(f"There's no mode called {name}.")
+        self.modes.drop(m["id"])
+        return Result(f"Deleted {m['name']}.", ["Modes"], changed=True)
 
     def list_plans(self, quiet: bool = False) -> Result:
         plans, left = self._plans()
