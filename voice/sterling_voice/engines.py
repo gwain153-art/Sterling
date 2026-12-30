@@ -19,7 +19,10 @@ class Wake:
     """Listens for "Hey Sterling" with Vosk restricted to a tiny grammar. Cheap enough to run nonstop.
     It errs towards waking: speech-to-text then checks the wake word was really said."""
 
-    GRAMMAR = ["hey sterling", "sterling", "[unk]"]
+    # The other words are there to be heard instead of "sterling" when they, or something like them, are what was said.
+    # On two hours of talk they take the wakes to check from 345 an hour to 65, and miss 1 real one in 126.
+    GRAMMAR = ["hey sterling", "sterling", "hey", "[unk]", "darling", "starting", "still in", "string", "telling", "filling", "staring",
+               "standing", "sterile", "during", "certainly", "the", "a", "and", "he", "they"]
 
     def __init__(self):
         from vosk import KaldiRecognizer, Model, SetLogLevel
@@ -58,12 +61,12 @@ class Hearing:
                                   download_root=os.path.join(MODELS, "whisper"))
 
     def check(self, pcm16: bytes) -> str:
-        """The words in a couple of seconds that may hold the wake word. No prompt: with one, Whisper can write "Hey Sterling"
-        over a song or the TV when nobody said it. One quick try, as unclear audio otherwise costs it several."""
+        """The words in a couple of seconds that may hold the wake word. The prompt stays: without it,
+        far fewer real ones are heard over a TV (13 in 28, not 21). One quick try, as unclear audio otherwise costs it several."""
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         t = time.monotonic()
-        segments, _ = self.model.transcribe(audio, language="en", beam_size=1, condition_on_previous_text=False, vad_filter=False,
-                                            without_timestamps=True, temperature=0.0, max_new_tokens=48)
+        segments, _ = self.model.transcribe(audio, language="en", beam_size=1, initial_prompt=self.PROMPT,
+                                            condition_on_previous_text=False, vad_filter=False, without_timestamps=True, temperature=0.0, max_new_tokens=48)
         text = " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.8).strip()
         log.debug("checked in %.1f s", time.monotonic() - t)   # what other people and the TV say is never written down
         return text

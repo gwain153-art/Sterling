@@ -287,7 +287,7 @@ class Service:
             log.warning("woke, but Sterling core isn't connected")
             return
         heard: list[bytes] = []
-        # Vosk wakes on TV, songs and talk all the time (over a hundred times an hour). Nothing is shown, chimed or recorded
+        # Vosk wakes on TV, songs and talk all the time (65 times an hour of talk). Nothing is shown, chimed or recorded
         # until Whisper has heard "Hey Sterling" too. He can carry on talking meanwhile: the microphone's queue keeps it.
         for _ in range(CHECK_MS // FRAME_MS):
             f = self.mic.read(timeout=1.0)

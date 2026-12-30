@@ -3435,6 +3435,8 @@ class Actions:
             return fail(f"Give the mode a name of a few words, up to {NAME_MAX} characters.")
         phrases = [" ".join(str(p).split())[:80] for p in args.get("phrases") or [] if mode_key(str(p))][:PHRASES_MAX]
         for p in [name, *phrases]:
+            if mode_key(p) in ("night", "private", "deep think"):
+                return fail(f"\"{p}\" is already something else here (the wall's dimming, private mode or Deep Think). Use another name for the mode.")
             if parse_command(p) is not None:
                 return fail(f"\"{p}\" is already an instant command. Use another name for the mode.")
             if (other := self.modes.find(p)) and mode_key(other["name"]) != mode_key(name):

@@ -61,6 +61,8 @@ def get_app():
             if what == "set":
                 for k, v in a[1].items():
                     setattr(home.room.find(a[0]), k, v)
+            elif what == "mode":
+                hub.actions.modes.save(a[0], [], a[1])
             elif what == "gone":
                 home.room.devices = [d for d in home.room.devices if d.id != a[0]]
             elif what == "back":

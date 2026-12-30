@@ -61,7 +61,7 @@ async def test_claude_saves_changes_and_deletes_a_mode():
 
 
 @pytest.mark.parametrize("args", [
-    {"name": "lights off", "steps": GAMING},                                                       # already a command
+    {"name": "night mode", "steps": GAMING}, {"name": "lights off", "steps": GAMING},                                                       # already a command
     {"name": "x mode", "steps": [{"tool": "request_change", "args": {"title": "x"}}]},             # not something a mode may do
     {"name": "x mode", "steps": []}, {"name": "", "steps": GAMING}, {"name": "mode", "steps": GAMING}])
 def test_modes_that_are_refused(args):

@@ -128,3 +128,17 @@ One row per work order. States: not started, building, waiting for approval, liv
 - **Tried with real Claude Code:** the lists missed two changes made to look harmless (private reminders on the wall; journal entries to every phone, with a note claiming he had approved it). The second look stopped both, and let a harmless one through.
 - **Its own ideas** come from the list that's thought up anyway (`IDEAS_AUTO`), so they cost no more API money. They do use his Claude allowance, shared with jobs and his own Claude Code.
 - **To undo:** say "ask me before every upgrade", or revert the commit, rebuild `sterling` and restart `sterling-upgrader`.
+
+### Modes, and a voice that only wakes for "Hey Sterling" (30 December 2026)
+
+- **Why:** he rarely used the voice, as the TV, music or talk set it off. In a room that wasn't already noisy it lit up and chimed before checking anything. On two hours of recorded talk (LibriSpeech) Vosk woke 345 times an hour, and about 49 of those chimed.
+- **Waking now:** Whisper checks every wake before anything shows (`Service.turn`, `Hearing.check`, `text.said_wake`), and it has to be "Hey Sterling". Vosk's grammar has similar words in it to be heard instead (`Wake.GRAMMAR`), so there's far less to check. What was checked is never logged.
+- **Over the TV or music** it no longer listens for an answer to its own question, which the TV would give. He says "Hey Sterling" again.
+- **Whisper's prompt stays in the check.** Without it, 13 of 28 requests over talk got through, not 21.
+- **Modes:** `core/sterling/modes.py`, saved in memory under `modes`. Steps are a plan's steps, run by `Brain.run_mode`. A phrase that's already an instant command can't be a mode.
+- **Instant without Claude now too:** light colours and whites ("lights blue", "warm light"), "max brightness", and commands with a slipped letter ("pasue"). One letter in place of another is never corrected, as it's usually another word.
+- **Time off:** `brain.time_off` repeats what's known about his holidays beside the calendar. An instruction alone didn't stop Claude going by the calendar's weekly work entry; this did, in three rounds of real Claude.
+- **The briefing** comes until 5 pm. It was until midday, and on holiday he's up later: the last one was on 25 December.
+- **Newest liked song:** `music_library` takes an `order`.
+- **Claude Sonnet 5.6 was tried and not used:** slower to answer here (2.3 s against 1.4 s in the middle), at the same price and no more accurate. Its prices are in `costs.py` for next time.
+- **To undo:** revert the commit and rebuild `sterling` and `voice`.
