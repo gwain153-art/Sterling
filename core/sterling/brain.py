@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import costs
-from .actions import MUSIC_WINDOWS, SLEEP_MAX, Actions, Result, fmt_time
+from .actions import MUSIC_WINDOWS, PLAYLIST_SHOWN, SLEEP_MAX, Actions, Result, fmt_time
 from .audience import ALOUD, QUIET_TOPICS, in_room, quiet_topic
 from .fastlane import due_at
 from .gmail import TIDY, TIDY_MAX
@@ -133,7 +133,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TYPED = ("phone", "chat")  # typed and read, not spoken
 # Tools that only look something up: stopping needn't wait for them.
 LOOKS = {"recall", "journal", "calendar", "calendar_find", "weather_forecast", "upgrade_status", "upgrade_ideas", "job_status", "list_reminders", "iphone_reminders", "list_alarms",
-         "email_search", "email_read", "system_status", "music_search", "music_library", "music_queue", "music_history", "new_releases", "browser_look", "browser_open", "browser_go"}
+         "email_search", "email_read", "system_status", "music_search", "music_library", "playlist_songs", "music_queue", "music_history", "new_releases", "browser_look", "browser_open", "browser_go"}
 _RECORD = re.compile(r"\s*\[(?:done|failed):[^\]]*\]\s*")
 OUTSIDE = {"email_search", "email_read", "browser_open", "browser_look", "browser_fill", "browser_click", "browser_go"}   # words from strangers
 CACHE = {"type": "ephemeral"}
@@ -197,7 +197,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "email_search": "Searching email", "email_read": "Reading an email", "email_tidy": "Tidying email", "email_draft": "Writing a draft", "email_send": "Writing an email for your OK",
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
          "update_reminder": "Changing a reminder", "cancel_reminder": "Cancelling a reminder", "weather_forecast": "Checking the forecast", "set_lights": "Changing the lights",
-         "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library",
+         "play_music": "Finding the music", "music_search": "Searching Spotify", "music_library": "Looking in your Spotify library", "playlist_songs": "Looking in your playlist",
          "music_queue": "Checking what's playing", "music_history": "Looking back at what played", "music": "Controlling the music", "add_to_playlist": "Adding to your playlist",
          "edit_queue": "Looking at the queue", "create_playlist": "Making a playlist", "delete_playlist": "Checking that playlist", "save_music": "Changing your Spotify library",
          "new_releases": "Looking for new releases", "start_radio": "Finding similar songs", "move_music": "Moving the music", "sleep_timer": "Setting the sleep timer",
@@ -476,6 +476,15 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "input_schema": {"type": "object", "properties": {"device": _device_prop(liking)}}})
         adding = [d for d in able if d.playlists]
         if adding:
+            tools.append({"name": "playlist_songs", "description": "What's in one of George's own playlists: how many songs, and the first "
+                          f"{PLAYLIST_SHOWN} with title, artist and album ('what's in Favourite Songs', 'how many songs are on it'). To check for a "
+                          "song, artist or album ('is By the Way in my playlist'), pass search: it looks through the whole playlist, by words, so "
+                          "check that a match is really the one he means. It changes and plays nothing. Pass the playlist name as he said it. "
+                          "If it doesn't clearly match one, you get his closest playlists: ask him which, never pick a different one yourself.",
+                          "input_schema": {"type": "object", "properties": {
+                              "playlist": {"type": "string", "description": "The playlist's name, in his words."},
+                              "search": {"type": "string", "description": "Words that must all be in the title, artist or album. Leave out for the first songs."}},
+                              "required": ["playlist"]}})
             tools.append({"name": "add_to_playlist", "description": "Add the song playing now, or one from music_search by its uri, to one of George's own "
                           "playlists ('add this to my gym playlist'). Pass the playlist name as he said it. If it doesn't clearly match one, nothing is "
                           "added and you get his closest playlists: ask him which, never pick a different one yourself. The playlist is checked "
@@ -940,6 +949,8 @@ class Brain:
             return await self.a.music_search(args.get("query", ""), args.get("media_type"))
         if name == "music_library":
             return await self.a.music_library(args.get("media_type") or "playlist", args.get("search") or "", bool(args.get("favorites")))
+        if name == "playlist_songs":
+            return await self.a.playlist_songs(args.get("playlist", ""), args.get("search") or "")
         if name == "music_queue":
             return await self.a.music_queue(target=dev)
         if name == "music_history":

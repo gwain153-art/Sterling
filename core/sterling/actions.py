@@ -56,7 +56,8 @@ LIBRARY = {"track": "liked songs", "album": "saved albums", "artist": "followed 
 DELETE_WAIT = 600       # his yes to deleting a playlist counts for this many seconds after he was asked
 NEW_ARTISTS = 20        # how many artists are checked for new releases at a time, as Spotify limits requests
 QUEUE_SHOWN = 30        # how many queued songs are listed at once
-SLEEP_MAX, SLEEP_LATE = 720, 600  # the longest sleep timer (minutes), and how long after its time it still pauses the music (seconds)
+PLAYLIST_SHOWN = 30     # and how many of a playlist's songs
+SLEEP_MAX, SLEEP_LATE = 720, 600 # the longest sleep timer (minutes), and how long after its time it still pauses the music (seconds)
 TITLE_CLOSE = 0.85     # the same for an upgrade's title, and how alike two titles are when one is probably a repeat
 DETAILS_CLOSE = 0.7     # and how much of their wording two upgrades' details share when one is probably a repeat
 TITLE_FILLER = {"a", "an", "the", "to", "on", "in", "for", "of", "and", "add"}   # words that don't tell two upgrades apart
@@ -1476,6 +1477,35 @@ class Actions:
         why = "Music Assistant couldn't add it (it may be a playlist he follows, not his own)" if refused else \
             "Music Assistant accepted it, but it isn't showing there"
         return fail(f"{label} isn't in {name}: {why}.", route)
+
+    async def playlist_songs(self, playlist: str, search: str = "") -> Result:
+        """What's in one of George's own playlists: how many songs, and the first PLAYLIST_SHOWN of them, or of those with
+        every word of `search` in the title, artist or album. Read-only."""
+        playlist, search = (" ".join(str(x or "").split())[:200] for x in (playlist, search))
+        if not playlist:
+            return fail("Look in which playlist?")
+        d, err = self._music_player(None, need="playlists")
+        if err:
+            return err
+        route = [HA, "Spotify"]
+        name, pid, err = await self._which_playlist(d, playlist, route, "read")
+        if err:
+            return err
+        tracks, err = await self._ask(self.home.playlist_tracks(pid), route)
+        if err:
+            return err
+        total = f"{name} has {len(tracks)} song{'' if len(tracks) == 1 else 's'}"
+        found = list(enumerate(tracks, 1))
+        if search:
+            words = re.findall(r"\w+", _plain(search)) or [_plain(search)]
+            found = [(i, x) for i, x in found if all(w in _plain(_item(x)) for w in words)]
+            found.sort(key=lambda p: _plain(p[1].get("name") or "") != _plain(search))   # that very title first
+            total += f"; {len(found) or 'none'} of them match{'es' if len(found) == 1 else ''} '{search}'"
+        if not found:
+            return Result(total + ".", route)
+        lines = [f"{i}. {song_label(x)}" for i, x in found[:PLAYLIST_SHOWN]]
+        more = f"\n{len(found) - PLAYLIST_SHOWN} more not shown: search to find one." if len(found) > PLAYLIST_SHOWN else ""
+        return Result(f"{total} (numbered by place in the playlist):\n" + "\n".join(lines) + more, route)
 
     async def _which_playlist(self, d, playlist: str, route: list, done: str) -> tuple[str, str, Result | None]:
         """(name, library id, None) of the one playlist of his that `playlist` clearly names, or what to say if there isn't
