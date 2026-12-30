@@ -207,7 +207,7 @@ STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "j
          "browser_open": "Opening a page", "browser_look": "Reading the page",
          "browser_fill": "Filling in the page", "browser_click": "Clicking on the page", "browser_go": "Moving between pages",
          "remember": "Saving to memory", "update_memory": "Updating memory", "forget": "Forgetting that", "system_status": "Checking my systems",
-         "system_restart": "Restarting a service", "request_change": "Writing up an upgrade", "upgrade_status": "Checking upgrades",
+         "system_restart": "Restarting a service", "open_app": "Opening it on the mini PC", "request_change": "Writing up an upgrade", "upgrade_status": "Checking upgrades",
          "upgrade_ideas": "Thinking up upgrade ideas in Deep Think",
          "claude_job": "Handing it to Claude Code", "job_status": "Checking on the jobs", "stop_job": "Stopping a job",
          "set_alarm": "Setting an alarm", "list_alarms": "Checking alarms", "room_control": "Working the room", "plan": "Making a plan", "list_plans": "Checking plans", "mode": "Setting a mode",
@@ -750,7 +750,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "title": {"type": "string", "description": "Short name, e.g. 'Compare e-bikes under £1000'"},
                           "task": {"type": "string", "description": "The whole job: what he wants, why, anything he's said that matters, and what to hand back. It can't see this chat or ask questions."},
                           "folders": {"type": "array", "items": {"type": "string"}, "description": "His folders it needs, e.g. ['~/Documents/College']. As few and as narrow as will do."},
-                          "commands": {"type": "boolean", "description": "True only if it has to use the mini PC itself: open an app, look at the system. Never for files: moving, renaming, converting or sorting what's in its folders, and running its own code, all work without it."},
+                          "commands": {"type": "boolean", "description": "True only if it has to use the mini PC itself, e.g. to look at the system (open_app opens apps). Never for files: moving, renaming, converting or sorting what's in its folders, and running its own code, all work without it."},
                           "web": {"type": "boolean", "description": "With folders: whether it needs the web too. Leave it false if it doesn't."},
                           "follows": {"type": "string", "description": "To carry on from an earlier job, with its folder and report: its number from job_status, or its title."}},
                           "required": ["title", "task"]}})
@@ -853,6 +853,12 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
         tools.append({"name": "system_restart", "description": "Restart one of your own services because it has stopped responding or George asked. "
                       "Restarting sterling is you: you're gone for about 20 seconds after this reply.",
                       "input_schema": {"type": "object", "properties": {"service": {"type": "string", "enum": list(SERVICES)}}, "required": ["service"]}})
+        tools.append({"name": "open_app", "description": "Open an app or game on the mini PC's screen because George asked: anything in its app menu, such as Roblox, "
+                      "Chrome or a game of his own. For a website use browser_open, and for music the music tools. It can't close, install or delete anything. Speech is "
+                      "often misheard: \"roadblocks\" is Roblox. Say only what the result confirms. With no name: the list of apps. With also_called: saves his own name for that app instead of opening it.",
+                      "input_schema": {"type": "object", "properties": {
+                          "name": {"type": "string", "description": "The app, e.g. 'Roblox'."},
+                          "also_called": {"type": "string", "description": "What he wants to call it, e.g. 'the car game'. Only when he asks for a name to be added."}}}})
         if upgrades:   # typed by George: anyone can talk to the room, so not by voice
             tools.append({"name": "system_setting", "description": "Change one of your settings because George asked. See system_status for what each "
                           "does and allows. HEATING_MAX and MONTHLY_TOKEN_CAP wait for his approval.",
@@ -998,6 +1004,8 @@ class Brain:
             return await self.a.system_status()
         if name == "system_restart":
             return await self.a.system_restart(args.get("service", ""))
+        if name == "open_app":
+            return await self.a.open_app(str(args.get("name") or ""), str(args.get("also_called") or ""))
         if name == "system_setting":
             if not self._from_george:
                 return Result("Refused: settings can only be changed from George's own chat.", ok=False)

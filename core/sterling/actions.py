@@ -17,6 +17,7 @@ from email.utils import parseaddr
 import time
 from dataclasses import dataclass, field
 
+from . import apps as app_names
 from .gmail import CONNECT_PATH, TZ as GOOGLE_TZ, UNTRUSTED, GmailError, NeedsSignIn, NoCalendarList, reply_line, valid_addresses
 from .gmail import TIDY, TIDY_MAX, fmt_email as gmail_fmt_email, fmt_list as gmail_fmt_list, fmt_tidy as gmail_fmt_tidy
 from . import audience
@@ -3254,6 +3255,25 @@ class Actions:
                "Settings (an empty one uses its default):"]
             + [f"- {k} = {v['value'] or '(default)'}: {v['what']}; {v['allowed']}" + ("; needs George's approval" if k in NEEDS_APPROVAL else "")
                for k, v in r["settings"].items()]))
+
+    async def open_app(self, name: str = "", also_called: str = "") -> Result:
+        """Open an app on the mini PC, save his own name for one, or (with nothing) list them. The helper only opens what's in its menu."""
+        r = await self.host.ask("apps")
+        if not r.get("ok"):
+            return fail(f"I couldn't look at the mini PC's apps: {r.get('error', 'no reason given')}.")
+        found, names = r["apps"], app_names.nicknames(self.mem)
+        if not str(name).strip():
+            own = [f"{n} = {a['name']}" for n, i in names.items() for a in found if a["id"] == i]
+            return Result("Apps on the mini PC: " + ", ".join(sorted(a["name"] for a in found)) + "." + (f" His own names: {', '.join(own)}." if own else ""))
+        app, near = app_names.match(name, found, names)
+        if app is None:
+            return fail(f"Nothing was opened. No app on the mini PC is clearly \"{name}\". "
+                        + (f"It could be: {', '.join(a['name'] for a in near)}. Ask which he means." if near else "It doesn't look installed: say so, and don't offer to install it yourself."))
+        if str(also_called).strip():
+            if not app_names.add_nickname(self.mem, also_called, app["id"]):
+                return fail("I couldn't save that name.")
+            return Result(f"Saved: \"{str(also_called).strip()[:40]}\" now means {app['name']}. Nothing was opened.", ["Memory"], changed=True)
+        return self._from_host(await self.host.ask("open_app", id=app["id"]))
 
     async def system_restart(self, service: str) -> Result:
         service = str(service).strip().lower()

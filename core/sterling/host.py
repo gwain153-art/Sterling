@@ -1,5 +1,5 @@
 """Asks the host helper (deploy/host-helper.py) to do the few things Sterling can't do from inside Docker:
-see and restart its own services, change its settings, and open its browser window. The helper decides what's allowed."""
+see and restart its own services, change its settings, open its browser window, and open the apps in the mini PC's menu. The helper decides what's allowed."""
 from __future__ import annotations
 
 import asyncio

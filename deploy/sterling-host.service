@@ -10,7 +10,7 @@ ExecStart=/usr/bin/python3 @REPO@/deploy/host-helper.py
 Environment=PYTHONUNBUFFERED=1
 Restart=always
 RestartSec=5
-# Restarting the helper must not close the browser window George is logged in to
+# Restarting the helper must not close the browser window George is logged in to, or an app it opened
 KillMode=process
 
 [Install]

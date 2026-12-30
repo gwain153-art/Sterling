@@ -8,6 +8,8 @@ for one of a short fixed list of things and nothing else:
   restart {service}            restart one of Sterling's own services
   set {key, value}             change one of the settings below in .env (checked here) and apply it
   browser {open: true|false}   start or close Sterling's own Chrome window
+  apps                         the apps in George's own app menu: id, name, keywords
+  open_app {id}                open one of those, just as clicking it in the menu does: no file, address or option goes with it
 There is deliberately no way to run a command, read another file, see a secret, install or delete anything.
 An upgrade can't change this file (deploy/ is off limits to the upgrader).
 
@@ -19,6 +21,8 @@ import json
 import os
 import re
 import secrets
+import shlex
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -185,6 +189,100 @@ class Browser:
         return "The browser is closed."
 
 
+# ---------------------------------------------------------------- apps
+SESSION = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "PATH", "LANG")   # and every XDG_ one
+
+
+def session_env() -> dict[str, str]:
+    """George's desktop as it is now: the helper may have started before he logged in."""
+    out = {k: v for k, v in os.environ.items() if not k.startswith("STERLING")}
+    for line in run(["systemctl", "--user", "show-environment"], 10).stdout.splitlines():
+        k, _, v = line.partition("=")
+        if k in SESSION or k.startswith("XDG_"):
+            out[k] = (shlex.split(v[1:]) or [""])[0] if v.startswith("$'") else v
+    return out
+
+
+def app_dirs(env: dict[str, str]) -> list[Path]:
+    home = Path.home()
+    data = [env.get("XDG_DATA_HOME") or home / ".local/share", home / ".local/share/flatpak/exports/share",
+            *(env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"), "/var/lib/flatpak/exports/share", "/var/lib/snapd/desktop"]
+    return list(dict.fromkeys(Path(d) / "applications" for d in data if d))
+
+
+def read_app(path: Path, desktop: list[str]) -> dict | None:
+    """One launcher, or None if it isn't something in the app menu that can be opened."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    d, inside = {}, False
+    for line in text.splitlines():
+        if line.startswith("["):
+            inside = line.strip() == "[Desktop Entry]"
+        elif inside and "=" in line and not line.startswith("#"):
+            k, _, v = line.partition("=")
+            d.setdefault(k.strip(), v.strip())
+    yes = lambda k: d.get(k, "").lower() == "true"
+    listed = lambda k: [x.lower() for x in d.get(k, "").split(";") if x]
+    if d.get("Type", "Application") != "Application" or not d.get("Name") or not (d.get("Exec") or yes("DBusActivatable")):
+        return None
+    if yes("NoDisplay") or yes("Hidden") or yes("Terminal"):
+        return None
+    if (d.get("OnlyShowIn") and not set(listed("OnlyShowIn")) & set(desktop)) or set(listed("NotShowIn")) & set(desktop):
+        return None
+    return {"id": path.stem, "name": d["Name"], "words": [w for w in (d.get("GenericName", ""), *d.get("Keywords", "").split(";")) if w.strip()],
+            "path": str(path), "exec": d.get("Exec", "")}
+
+
+def apps(env: dict[str, str]) -> dict[str, dict]:
+    """id -> app. The first folder with an id decides, as on the desktop, so one he's hidden stays hidden."""
+    seen, out = set(), {}
+    desktop = env.get("XDG_CURRENT_DESKTOP", "ubuntu:GNOME").lower().split(":")
+    for folder in app_dirs(env):
+        for path in sorted(folder.glob("*.desktop")) if folder.is_dir() else []:
+            if path.stem not in seen:
+                seen.add(path.stem)
+                app = read_app(path, desktop)
+                if app:
+                    out[app["id"]] = app
+    return out
+
+
+def app_running(app: dict) -> bool:
+    """Whether a program of this app's is running: its script or program, or its Flatpak or Snap box."""
+    try:
+        words = [w for w in shlex.split(app["exec"]) if not w.startswith("%")]
+    except ValueError:
+        words = []
+    program = next((w for w in words[1:] if w.startswith("/")), "") if words and re.search(r"(python[\d.]*|sh|env)$", words[0]) else (words or [""])[0]
+    real = os.path.realpath(shutil.which(program) or program) if program else ""
+    folder = str(Path(real).parent) + "/" if real.startswith("/opt/") else None   # Chrome's launcher starts a program beside it
+    boxes = [f"app-flatpak-{app['id']}-"] if "flatpak" in program else [f"snap.{Path(program).name}."] if program.startswith("/snap/bin/") else []
+    for p in Path("/proc").glob("[0-9]*"):
+        try:
+            if p.stat().st_uid != os.getuid():
+                continue
+            if boxes:
+                if boxes[0] in (p / "cgroup").read_text():
+                    return True
+            elif program:
+                args = (p / "cmdline").read_bytes().decode(errors="replace").split("\0")[:2]
+                if program in args or ("/" not in program and Path(args[0]).name == program) or (folder and args[0].startswith(folder)):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def screen_locked() -> bool:
+    for line in run(["loginctl", "list-sessions", "--no-legend"], 10).stdout.splitlines():
+        s = run(["loginctl", "show-session", line.split()[0], "-p", "User", "-p", "Type", "-p", "LockedHint"], 10).stdout.splitlines()
+        if f"User={os.getuid()}" in s and ("Type=wayland" in s or "Type=x11" in s):
+            return "LockedHint=yes" in s
+    raise Refused("nobody is logged in to the mini PC's desktop")
+
+
 # ---------------------------------------------------------------- what Sterling may ask for
 def upgrading() -> bool:
     for f in (REPO / "data" / "upgrades").glob("*.json"):
@@ -269,7 +367,33 @@ def op_browser(a: dict) -> dict:
     return {"ok": True, "text": Browser.open() if a.get("open") is True else Browser.close()}
 
 
-OPS = {"status": op_status, "restart": op_restart, "set": op_set, "browser": op_browser}
+def op_apps(_: dict) -> dict:
+    return {"ok": True, "apps": [{k: a[k] for k in ("id", "name", "words")} for a in apps(session_env()).values()]}
+
+
+def op_open_app(a: dict) -> dict:
+    env = session_env()
+    app = apps(env).get(str(a.get("id", "")))
+    if app is None:
+        raise Refused("that isn't an app in the mini PC's menu")
+    locked, was = screen_locked(), app_running(app)
+    # Its own scope, so it isn't part of this helper and stays open when the helper restarts.
+    unit = f"sterling-app-{secrets.token_hex(4)}.scope"
+    r = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "gio", "launch", app["path"]],
+                       cwd=Path.home(), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    if r.returncode:
+        raise Refused(f"{app['name']} didn't start")
+    name, tail = app["name"], " The mini PC's screen is locked, so it's behind the lock screen." if locked else ""
+    if was:
+        return {"ok": True, "text": f"{name} was already running, so I asked it to open again.{tail}"}
+    for _ in range(6):   # it has to still be there after a moment: one that crashes at once has gone by then
+        time.sleep(0.5)
+        up = run(["systemctl", "--user", "is-active", unit], 10).stdout.strip() == "active" or app_running(app)
+    return {"ok": True, "text": f"{name} is running on the mini PC.{tail}" if up else
+            f"I asked {name} to open and got no error, but I can't see it running. It may have closed again.{tail}"}
+
+
+OPS = {"status": op_status, "restart": op_restart, "set": op_set, "browser": op_browser, "apps": op_apps, "open_app": op_open_app}
 LOCK = threading.Lock()   # one change at a time
 
 
@@ -277,8 +401,8 @@ def handle(req: dict) -> dict:
     op = OPS.get(str(req.get("op"))) if isinstance(req, dict) else None
     if op is None:
         return {"ok": False, "error": "unknown request"}
-    if op is not op_status:
-        print(json.dumps({k: req[k] for k in ("op", "service", "key", "value", "open") if k in req}), flush=True)
+    if op not in (op_status, op_apps):
+        print(json.dumps({k: req[k] for k in ("op", "service", "key", "value", "open", "id") if k in req}), flush=True)
     try:
         with LOCK:
             return op(req)
