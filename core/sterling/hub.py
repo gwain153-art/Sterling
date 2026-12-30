@@ -217,6 +217,8 @@ class Hub:
         """The room, with each speaker's "Last sent" label (the last command sent, not its live state), and a
         note on each light that went off because George was out."""
         room, labels, away = self.home.room.to_dict(), self.actions.music_labels(), self.actions.away_note()
+        if (main := self.actions.music_speaker()) and any(d["kind"] == "media" and d.get("pair") for d in room["devices"]):
+            room["devices"] = [d for d in room["devices"] if d["kind"] != "media" or d["id"] == main.id]   # one tile: the speaker he's using
         for d in room["devices"]:
             if d["kind"] == "media":
                 d["last_sent"] = labels.get(d["id"], "")

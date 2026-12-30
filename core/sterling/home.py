@@ -48,6 +48,7 @@ class Device:
     search: bool = False       # media: can play anything by name (a Music Assistant player: Spotify and more)
     ma_entry: str = ""         # media: Music Assistant's config entry (for search and library), if it's an MA player
     like_button: str = ""      # media: Music Assistant's "favorite current song" button for this player
+    pair: bool = False         # media: two speakers playing together in time (PAIR_PLAYER with PAIR_WITH)
     playlists: bool = False    # media: a Music Assistant player, and his playlists and library can be changed (MA_TOKEN is set)
     can_shuffle: bool = False  # media: supports shuffle on/off
     can_repeat: bool = False   # media: supports repeat off/all/one
@@ -267,6 +268,8 @@ class HomeAssistant:
         self._pictures: dict[str, str] = {}   # art name -> its address in Home Assistant, for what's playing now
         self._weather: dict = {}   # the weather entity's attributes: its units, and which forecasts it offers
         self._sun: dict = {}       # sun.sun's attributes
+        self._main = ""            # the speaker last played on: the one meant when he doesn't name one
+        self.pair_apart = ""       # the other half of the pair, if it couldn't be joined on the last play
 
     async def _get(self, path: str, **params):
         try:
@@ -349,11 +352,14 @@ class HomeAssistant:
             if p := players.get(d.id):
                 d.search, d.ma_entry, d.like_button = True, p.get("entry") or "", p.get("like") or ""
                 d.playlists = bool(self.s.ma_token)
+            if d.id == self.s.pair_player:
+                d.pair = True
+                d.idle = d.idle and not d.track   # paused, this kind of player says idle but keeps its song
         # Music Assistant adds its own copy of a speaker (the HomePod over AirPlay). Keep that one, which can
         # also play things by name, and drop the plain one with the same name so there is one tile per speaker.
         named = {d.name.lower() for d in devs if d.search}
         devs = [d for d in devs if d.kind != "media" or d.search or d.name.lower() not in named]
-        room.devices = sort_devices(devs)
+        room.devices = self._order(sort_devices(devs))
         self.states = {e: states[e] for e in wanted if e in states}
         self._pictures = {d.art: states[d.id]["attributes"]["entity_picture"] for d in devs if d.art}
         self._sun = states.get("sun.sun", {}).get("attributes", {})
@@ -382,6 +388,44 @@ class HomeAssistant:
         room.todo_entity = next((e for e in sorted(states) if e.startswith("todo.") and live(e)), "")
         self.room = room
         return room
+
+    def _order(self, devs: list[Device]) -> list[Device]:
+        """With a pair, the speaker he's using comes first among the speakers, as everything that isn't told which one
+        takes the first: the one playing, else the one last played on, else the plain one."""
+        if any(d.pair for d in devs):
+            media = sorted((d for d in devs if d.kind == "media"), key=lambda d: (not d.playing, d.id != self._main, d.pair))
+            if media[0].playing:
+                self._main = media[0].id
+            devs = [d for d in devs if d.kind != "media"] + media
+        return devs
+
+    def _both(self, entity: str) -> str | list[str]:
+        """What to send a volume to: both halves, for the pair."""
+        return [entity, self.s.pair_with] if entity == self.s.pair_player and self.s.pair_with else entity
+
+    async def _take_over(self, entity: str) -> None:
+        """Before music starts on one speaker. The pair and the plain speaker are the same soundbar, and Spotify plays one
+        stream at a time, so the other is paused; and the pair's halves are joined, as a restart of either parts them. If
+        one can't be, the music still plays on the soundbar and pair_apart says so."""
+        if not any(d.pair for d in self.room.of("media")):
+            return
+        for d in [d for d in self.room.of("media") if d.playing and d.id != entity]:
+            await self._call("media_player", "media_pause", {"entity_id": d.id}, timeout=MUSIC_TIMEOUT)
+            d.playing = False
+        self.pair_apart = ""
+        if entity != self.s.pair_player or not self.s.pair_with:
+            return
+        try:
+            st = await self._get(f"/api/states/{entity}")
+            if self.s.pair_with not in (((st or {}).get("attributes") or {}).get("group_members") or []):
+                await self._call("media_player", "join", {"entity_id": entity, "group_members": [self.s.pair_with]}, timeout=MUSIC_TIMEOUT)
+        except HomeError as e:
+            log.warning("the speakers couldn't be joined: %s", e)
+            self.pair_apart = "the other speaker"
+
+    def _now_on(self, entity: str) -> None:
+        self._main = entity
+        self.room.devices = self._order(self.room.devices)
 
     async def picture(self, name: str) -> tuple[bytes, str] | None:
         """The picture of what's playing, by its Device.art name: (bytes, media type). Only one that's playing now."""
@@ -536,9 +580,14 @@ class HomeAssistant:
     async def music(self, entity: str, action: str) -> None:
         services = {"play": "media_play", "pause": "media_pause", "stop": "media_stop", "next": "media_next_track",
                     "previous": "media_previous_track", "volume_up": "volume_up", "volume_down": "volume_down"}
-        await self._call("media_player", services[action], {"entity_id": entity}, timeout=MUSIC_TIMEOUT)
+        if action == "play":
+            await self._take_over(entity)
+        await self._call("media_player", services[action], {"entity_id": self._both(entity) if action.startswith("volume") else entity},
+                         timeout=MUSIC_TIMEOUT)
         if action in ("play", "pause", "stop") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"
+            if d.playing:
+                self._now_on(entity)
 
     async def player_state(self, entity: str) -> str:
         """The speaker's real state from Home Assistant now ("playing", "paused", "idle", "buffering"...), not the
@@ -546,8 +595,8 @@ class HomeAssistant:
         st = await self._get(f"/api/states/{entity}")
         state = str((st or {}).get("state") or "")
         if d := self.room.find(entity, "media"):
-            d.playing, d.idle = state == "playing", state == "idle"
             a = (st or {}).get("attributes") or {}
+            d.playing, d.idle = state == "playing", state == "idle" and not (d.pair and a.get("media_title"))
             d.track = " - ".join(x for x in (a.get("media_title"), a.get("media_artist")) if x) or d.track
         return state
 
@@ -561,9 +610,12 @@ class HomeAssistant:
             data["media_type"] = media_type
         if radio:
             data["radio_mode"] = True
+        if enqueue == "replace":
+            await self._take_over(entity)
         await self._call("music_assistant", "play_media", data, timeout=PLAY_TIMEOUT)
         if enqueue == "replace" and (d := self.room.find(entity, "media")):
             d.playing, d.idle = True, False
+            self._now_on(entity)
 
     async def music_search(self, entry: str, query: str, media_type: str | None = None, limit: int = 5) -> dict:
         data = {"config_entry_id": entry, "name": query, "limit": limit}
@@ -672,15 +724,19 @@ class HomeAssistant:
 
     async def transfer_music(self, source: str, dest: str) -> None:
         """Move what's playing, and its queue, from one Music Assistant speaker to another."""
+        await self._take_over(dest)
         await self._call("music_assistant", "transfer_queue", {"entity_id": dest, "source_player": source, "auto_play": True}, timeout=MUSIC_TIMEOUT)
         if d := self.room.find(source, "media"):
             d.playing = False
+        if any(d.pair for d in self.room.of("media")) and (d := self.room.find(dest, "media")):
+            d.playing = True
+            self._now_on(dest)
 
     async def press(self, button: str) -> None:
         await self._call("button", "press", {"entity_id": button})
 
     async def set_volume(self, entity: str, percent: int) -> None:
-        await self._call("media_player", "volume_set", {"entity_id": entity, "volume_level": round(percent / 100, 2)})
+        await self._call("media_player", "volume_set", {"entity_id": self._both(entity), "volume_level": round(percent / 100, 2)})
 
     async def seek(self, entity: str, seconds: float) -> None:
         await self._call("media_player", "media_seek", {"entity_id": entity, "seek_position": seconds})

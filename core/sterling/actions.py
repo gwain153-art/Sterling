@@ -976,6 +976,7 @@ class Actions:
         if r.ok and not await self._confirm_playing(d):
             r = self._unconfirmed(d, name, label or query)
         if r.ok:
+            r.reply += self._apart(d)
             self.last_music[d.id] = ("play", time.time())
             if self._keeps_history(d):
                 self._played_from = {"how": how, "private": self.private, "at": time.time(), "noted": False, "follow": radio}
@@ -985,6 +986,10 @@ class Actions:
                 await self._keep_playing(d, "add", try_radio=not radio)
             self._follow = asyncio.create_task(follow())
         return r
+
+    def _apart(self, d) -> str:
+        """Said after music starts on the pair, if only the soundbar half is playing it."""
+        return " Only the Soundbar half is playing: the other speaker couldn't be joined." if d.pair and getattr(self.home, "pair_apart", "") else ""
 
     async def _confirm_playing(self, d) -> bool:
         """Is the speaker really playing? Music Assistant can accept a request and then sit silent (on 19 December
@@ -1828,6 +1833,8 @@ class Actions:
                 self.last_music[src.id], self.last_music[dest.id] = ("pause", time.time()), ("play", time.time())
                 if not await self._confirm_playing(dest):
                     r = self._unconfirmed(dest, "", f"move the music to {dest.name}")
+                else:
+                    r.reply += self._apart(dest)
             return r
         return await self._within_grace(asyncio.create_task(go()), f"Moving the music to {dest.name}. I'll say if it fails.", route)
 
@@ -1960,9 +1967,16 @@ class Actions:
         return Result(f"Voice volume {percent}%.", ["Voice"], changed=True)
 
     def music_speaker(self):
-        """The speaker the music volume slider controls: the Soundbar, or the first speaker if none is called that."""
+        """The speaker the music volume slider controls: the Soundbar, or the first speaker if none is called that. With a
+        pair, the one he's using, which the room lists first."""
         media = self.room.of("media")
+        if any(d.pair for d in media):
+            return media[0]
         return next((d for d in media if "soundbar" in d.name.lower()), media[0] if media else None)
+
+    def alarm_speaker(self):
+        """The one that wakes him: never the pair, which needs the Wi-Fi and both halves."""
+        return next((d for d in self.room.of("media") if not d.pair), None) if any(d.pair for d in self.room.of("media")) else self.music_speaker()
 
     async def sophie(self) -> Result:
         """The "Sophie's here" scene: the bedroom light goes red and "Earned It" plays on the Soundbar.
@@ -2103,7 +2117,7 @@ class Actions:
         return now + dt.timedelta(days=8)
 
     def _alarm_does(self, music: str) -> str:
-        lights, d = self.room.of("light"), self.music_speaker()
+        lights, d = self.room.of("light"), self.alarm_speaker()
         bits = [f"{names(lights)} fade{'s' if len(lights) == 1 else ''} up"] if lights else []
         if d is not None:
             bits.append(f"{music} plays on {d.name}" if d.search else f"the music resumes on {d.name}")
@@ -2304,7 +2318,7 @@ class Actions:
         if self.room.of("light") and not a.get("snooze"):
             r = await self.wake_light()
             done += [r.reply] if r.ok else []
-        d = self.music_speaker()
+        d = self.alarm_speaker()
         self._set_ducked(None)   # the alarm sets its own volume
         self.ringing = {"id": a["id"], "speaker": d.id if d else None, "since": time.time(), "music": a.get("music", ""),
                         "volume": a.get("volume")}

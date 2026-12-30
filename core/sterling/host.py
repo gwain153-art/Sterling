@@ -6,7 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
-SERVICES = ("sterling", "voice", "soundbar", "music-assistant", "homeassistant", "upgrader")
+SERVICES = ("sterling", "voice", "soundbar", "both-speakers", "music-assistant", "homeassistant", "upgrader")
 SETTINGS = ("STERLING_EFFORT", "NIGHT_START", "NIGHT_END", "ALERT_MIN_TEMP", "PROACTIVE", "PROACTIVE_PER_HOUR", "IDEAS_AUTO",
             "WEB_SEARCH", "VOICE_OUT", "VOICE_NAME", "VOICE_SPEED", "HEATING_MAX", "MONTHLY_TOKEN_CAP")
 NEEDS_APPROVAL = ("HEATING_MAX", "MONTHLY_TOKEN_CAP")   # safety limits: only George can loosen them, with a tap

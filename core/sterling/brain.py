@@ -330,6 +330,11 @@ def time_off(facts: list[dict], now: dt.datetime) -> str:
 
 
 def _device_prop(devs) -> dict:
+    if any(d.pair for d in devs):
+        both, one = next(d.name for d in devs if d.pair), next((d.name for d in devs if not d.pair), "the other")
+        return {"type": "string", "enum": [d.name for d in devs],
+                "description": f"{both}: the Soundbar and the HomePod in time with each other, for 'both speakers', 'everywhere' or the HomePod. "
+                               f"{one}: that alone, for 'just the soundbar'. Leave out to use the one he's using now."}
     return {"type": "string", "enum": [d.name for d in devs],
             "description": "Which one. Leave out to use " + ("all of them." if len(devs) > 1 else "the only one.")}
 

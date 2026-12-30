@@ -65,6 +65,24 @@ services:
       - TZ=Europe/London
     restart: unless-stopped
 
+  both-speakers:
+    # The soundbar again, as a player Music Assistant can keep in time with the HomePod. Only for PAIR_PLAYER.
+    build: ./both-speakers
+    container_name: sterling-both-speakers
+    network_mode: host          # Music Assistant at localhost
+    ipc: host                   # shares the soundbar mixer with the other two
+    volumes:
+      - /dev/snd:/dev/snd
+      - ./soundbar/asound.conf:/etc/asound.conf:ro
+      - ./data/both-speakers:/cfg
+    device_cgroup_rules:
+      - "c 116:* rmw"           # ALSA devices
+    group_add:
+      - audio
+    environment:
+      - TZ=Europe/London
+    restart: unless-stopped
+
   tailscale:
     # Reaches Sterling from outside the house: a private WireGuard network between George's own devices only.
     # Nothing is opened to the internet and no router port is forwarded. Set up once with deploy/remote-setup.sh.

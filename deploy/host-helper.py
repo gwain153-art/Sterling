@@ -34,7 +34,7 @@ PROFILE = Path(os.environ.get("BROWSER_PROFILE", Path.home() / ".local/share/ste
 CHROME = os.environ.get("BROWSER_BIN", "google-chrome")
 
 # name -> docker compose service
-CONTAINERS = {"sterling": "sterling", "voice": "voice", "soundbar": "soundbar", "music-assistant": "music-assistant",
+CONTAINERS = {"sterling": "sterling", "voice": "voice", "soundbar": "soundbar", "both-speakers": "both-speakers", "music-assistant": "music-assistant",
               "homeassistant": "homeassistant"}
 SERVICES = (*CONTAINERS, "upgrader")
 BUSY = ("running", "testing", "deploying")   # an upgrade at these stages must not be interrupted
