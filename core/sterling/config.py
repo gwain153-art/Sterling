@@ -61,6 +61,7 @@ class Settings:
     ma_url: str = "http://localhost:8095"   # Music Assistant itself: only for changing playlists, the library and the queue, which Home Assistant can't do
     pair_player: str = ""          # a Music Assistant player that plays on two speakers in time ("" for none),
     pair_with: str = ""            # and the player it's joined with, e.g. media_player.bedroom for the HomePod
+    pair_boost: int = 0            # added to the joined one's volume, if it's still quieter once matched (see home._other_half)
     ma_token: str = ""             # a long-lived token made in Music Assistant. Empty: none of that
 
     @property
@@ -117,5 +118,6 @@ def load_settings() -> Settings:
         ma_url=os.getenv("MA_URL", "").strip().rstrip("/") or "http://localhost:8095",
         pair_player=os.getenv("PAIR_PLAYER", "").strip(),
         pair_with=os.getenv("PAIR_WITH", "").strip(),
+        pair_boost=max(-50, min(50, int(os.getenv("PAIR_BOOST", "").strip() or 0))),
         ma_token=os.getenv("MA_TOKEN", "").strip(),
     )

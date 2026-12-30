@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 from dataclasses import asdict, dataclass, field
 
 import httpx
@@ -245,6 +246,7 @@ def sort_devices(devs: list[Device]) -> list[Device]:
 # old stream to let go before it answers, so play and skip can take far longer than a light switch.
 PLAY_TIMEOUT = 90     # starting music runs in the background, and Music Assistant retries by itself when Spotify limits it
 MUSIC_TIMEOUT = 30
+VOLUME_STEP = 5       # percent, for "louder" and "quieter" on the pair
 QUEUE_PAGE = 500      # how many queued songs Music Assistant is asked for at a time
 SPOTIFY_PROBE = "Beethoven Symphony No. 5"   # searched for to see if Spotify is connected (always the same, so it's cheap to repeat)
 
@@ -399,9 +401,13 @@ class HomeAssistant:
             devs = [d for d in devs if d.kind != "media"] + media
         return devs
 
-    def _both(self, entity: str) -> str | list[str]:
-        """What to send a volume to: both halves, for the pair."""
-        return [entity, self.s.pair_with] if entity == self.s.pair_player and self.s.pair_with else entity
+    def _other_half(self, percent: int) -> int:
+        """The volume that makes the HomePod as loud as the soundbar at this one. AirPlay's scale is even steps of 0.3 dB,
+        and the soundbar's player turns sound down by the percentage to the power 1.5, which is 30 * log10(percent/100) dB:
+        so 28% on the soundbar is 45% on the HomePod, not 28%. pair_boost is what his own two need on top of that."""
+        if percent <= 0:
+            return 0
+        return max(percent, min(100, round(100 + 100 * math.log10(percent / 100) + self.s.pair_boost)))
 
     async def _take_over(self, entity: str) -> None:
         """Before music starts on one speaker. The pair and the plain speaker are the same soundbar, and Spotify plays one
@@ -419,6 +425,8 @@ class HomeAssistant:
             st = await self._get(f"/api/states/{entity}")
             if self.s.pair_with not in (((st or {}).get("attributes") or {}).get("group_members") or []):
                 await self._call("media_player", "join", {"entity_id": entity, "group_members": [self.s.pair_with]}, timeout=MUSIC_TIMEOUT)
+                if (d := self.room.find(entity, "media")) and d.volume is not None:
+                    await self.set_volume(entity, d.volume)   # it may have been used alone, at another volume
         except HomeError as e:
             log.warning("the speakers couldn't be joined: %s", e)
             self.pair_apart = "the other speaker"
@@ -582,8 +590,11 @@ class HomeAssistant:
                     "previous": "media_previous_track", "volume_up": "volume_up", "volume_down": "volume_down"}
         if action == "play":
             await self._take_over(entity)
-        await self._call("media_player", services[action], {"entity_id": self._both(entity) if action.startswith("volume") else entity},
-                         timeout=MUSIC_TIMEOUT)
+        d = self.room.find(entity, "media")
+        if action.startswith("volume") and d and d.pair and d.volume is not None:   # one step each would part them
+            d.volume = max(0, min(100, d.volume + (VOLUME_STEP if action == "volume_up" else -VOLUME_STEP)))
+            return await self.set_volume(entity, d.volume)
+        await self._call("media_player", services[action], {"entity_id": entity}, timeout=MUSIC_TIMEOUT)
         if action in ("play", "pause", "stop") and (d := self.room.find(entity, "media")):
             d.playing = action == "play"
             if d.playing:
@@ -736,7 +747,12 @@ class HomeAssistant:
         await self._call("button", "press", {"entity_id": button})
 
     async def set_volume(self, entity: str, percent: int) -> None:
-        await self._call("media_player", "volume_set", {"entity_id": self._both(entity), "volume_level": round(percent / 100, 2)})
+        await self._call("media_player", "volume_set", {"entity_id": entity, "volume_level": round(percent / 100, 2)})
+        if entity == self.s.pair_player and self.s.pair_with:
+            try:
+                await self._call("media_player", "volume_set", {"entity_id": self.s.pair_with, "volume_level": round(self._other_half(percent) / 100, 2)})
+            except HomeError as e:   # it's off or gone: the soundbar's half still did as he asked
+                log.warning("the other speaker's volume: %s", e)
 
     async def seek(self, entity: str, seconds: float) -> None:
         await self._call("media_player", "media_seek", {"entity_id": entity, "seek_position": seconds})

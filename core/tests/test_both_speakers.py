@@ -58,7 +58,7 @@ async def test_playing_on_both_joins_them_and_pauses_the_plain_one():
     h = await home(house)
     assert order(h) == ["Soundbar", "Both speakers"]
     await h.play_music(BOTH, "Mary")
-    assert [c[0] for c in house.calls] == ["media_pause", "join", "play_media"]
+    assert [c[0] for c in house.calls] == ["media_pause", "join", "volume_set", "volume_set", "play_media"]
     assert house.calls[0][1]["entity_id"] == BAR and house.calls[1][1] == {"entity_id": BOTH, "group_members": [POD]}
     assert order(h) == ["Both speakers", "Soundbar"] and not h.pair_apart
 
@@ -84,11 +84,20 @@ async def test_a_homepod_that_wont_join_doesnt_stop_the_music():
 async def test_volume_goes_to_both_halves_but_skip_goes_to_the_pair_once():
     house = House(joined=True)
     h = await home(house)
-    await h.set_volume(BOTH, 30)
     await h.music(BOTH, "volume_up")
     await h.music(BOTH, "next")
     await h.set_volume(BAR, 30)
-    assert [c[1]["entity_id"] for c in house.calls] == [[BOTH, POD], [BOTH, POD], BOTH, BAR]
+    assert [(c[1]["entity_id"], c[1].get("volume_level")) for c in house.calls] == [(BOTH, .45), (POD, .65), (BOTH, None), (BAR, .3)]
+
+
+@pytest.mark.asyncio
+async def test_the_two_are_as_loud_as_each_other():
+    """Same loudness, not the same number: 0.3 dB a point on AirPlay, 30 * log10 on the soundbar's player."""
+    h = await home(House())
+    assert [h._other_half(p) for p in (0, 5, 28, 40, 100)] == [0, 5, 45, 60, 100]
+    h = await home(House(), pair_boost=5)
+    assert [h._other_half(p) for p in (0, 28, 100)] == [0, 50, 100]
+    assert all(h._other_half(p) <= h._other_half(p + 1) for p in range(100))
 
 
 @pytest.mark.asyncio
