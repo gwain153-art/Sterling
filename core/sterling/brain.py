@@ -195,7 +195,13 @@ def step_label(name: str, args: dict) -> str:
     return f"{words}: {q}" if q else words
 
 
-STEPS = {"show": "Moving the screen", "recall": "Searching memory and notes", "journal": "Reading your work journal", "journal_edit": "Changing your work journal", "calendar": "Checking the calendar", "calendar_find": "Checking the calendar",
+def lost_words(name: str, args: dict) -> str:
+    """What a tool call was for, to note as unfinished if Home Assistant is down: "weather hours: day 2027-01-04"."""
+    given = ", ".join(f"{k} {v}" for k, v in args.items() if v not in (None, "", False))
+    return name.replace("_", " ") + (f": {given}" if given else "")
+
+
+STEPS = {"show":"Moving the screen", "recall": "Searching memory and notes", "journal": "Reading your work journal", "journal_edit": "Changing your work journal", "calendar": "Checking the calendar", "calendar_find": "Checking the calendar",
          "calendar_add": "Adding to the calendar", "calendar_change": "Changing the calendar", "calendar_delete": "Deleting from the calendar",
          "email_search": "Searching email", "email_read": "Reading an email", "email_tidy": "Tidying email", "email_draft": "Writing a draft", "email_send": "Writing an email for your OK",
          "iphone_reminders": "Reading your iPhone reminders", "list_reminders": "Checking reminders", "pending_request": "Noting what's unfinished", "add_reminder": "Saving a reminder",
@@ -1327,10 +1333,10 @@ class Brain:
         name, args = step["tool"], step["args"]
         if name == "play_music":   # there's nobody to choose between versions of a song
             uri = str(args.get("uri") or "")
-            return await self.a.play_music(uri or str(args.get("query") or ""), args.get("media_type"), target=args.get("device") or None, radio=bool(args.get("radio")),
-                                           enqueue=args.get("enqueue") or "replace", name=str(args.get("query") or "") if uri else "")
+            return await self.a.patiently(self.a.play_music(uri or str(args.get("query") or ""), args.get("media_type"), target=args.get("device") or None, radio=bool(args.get("radio")),
+                                                            enqueue=args.get("enqueue") or "replace", name=str(args.get("query") or "") if uri else ""))
         try:
-            return await self._tool(name, args)
+            return await self.a.patiently(self._tool(name, args), lost_words(name, args))
         except Exception as e:   # an argument that doesn't fit
             log.warning("plan step %s failed: %s", name, e)
             return Result(f"{name.replace('_', ' ')} didn't work.", ok=False)
@@ -1444,7 +1450,7 @@ class Brain:
                         if b.name in OUTSIDE:
                             _READ.get().add(b.name)
                         try:
-                            r = await self._tool(b.name, args)
+                            r = await self.a.patiently(self._tool(b.name, args), lost_words(b.name, args))
                         finally:
                             turn.acting = False
                         route += [x for x in r.route if x not in route]

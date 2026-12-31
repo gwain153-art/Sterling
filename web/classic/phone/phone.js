@@ -164,7 +164,7 @@ const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 // The Soundbar's tile spans the row, with the music slider in place of its meter; the tiles wait while it's being dragged.
 function renderTiles(s) {
   const r = s.room;
-  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: devSub(d), on: devOn(d),
+  const tiles = r.devices.map((d) => ({id: d.id, k: d.name, v: devText(d), sub: r.online ? devSub(d) : "Home Assistant reconnecting", on: devOn(d),
     lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
   if (r.calendar) tiles.push({cal: 1, k: r.next_event ? when(r.next_event_when) || "Next up" : "Next up", v: r.next_event || "Nothing booked", sub: ""});
   if (r.weather) {  // tap for the next few days

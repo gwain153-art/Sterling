@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from email.utils import parseaddr, parsedate_to_datetime
 import asyncio
+import contextvars
 import datetime as dt
 import itertools
 import json
@@ -35,7 +36,7 @@ from .recall import Embedder, Recall
 from .privacy import looks_secret
 from .proactive import Proactive
 from .gmail import Gmail
-from .home import hours_between
+from .home import WAITS, hours_between
 from .jobs import FINISHED as JOB_FINISHED, Jobs
 from .upgrades import ACTIVE as UPGRADE_ACTIVE, FINISHED, Upgrades
 
@@ -127,7 +128,8 @@ class Hub:
         self.actions.screen = self._screen
         self.actions.places, self.actions.go = self.places, self.go
         self.actions.on_music_late = lambda text, asker: self._background(self._music_late(text, asker))
-        self._watching: asyncio.Task | None = None   # watch_music running in the background
+        home.on_link = lambda: self._background(self.push_state())   # the tiles say when Home Assistant isn't answering
+        self._watching: asyncio.Task | None = None  # watch_music running in the background
         self.actions.on_calendar = lambda: self._background(self.refresh_feeds())
         self.brain = brain or Brain(self.actions, memory, settings)
         self.clients: list[Client] = []
@@ -458,8 +460,10 @@ class Hub:
                 self._background(self.push_state())
 
     def _background(self, coro) -> None:
+        ctx = contextvars.copy_context()
+        ctx.run(WAITS.set, None)   # nobody is waiting for it, even if it was George's request that set it going
         try:
-            task = asyncio.get_running_loop().create_task(coro)
+            task = asyncio.get_running_loop().create_task(coro, context=ctx)
         except RuntimeError:  # no event loop (shutting down)
             coro.close()
             return
@@ -896,6 +900,9 @@ class Hub:
         return on_text
 
     async def run(self, intent: fastlane.Intent, target: str | None = None) -> Result:
+        return await self.actions.patiently(self._run(intent, target), background=True)
+
+    async def _run(self, intent: fastlane.Intent, target: str | None = None) -> Result:
         a, n = intent.args, intent.name
         if n == "lights":
             return await self.actions.lights(a["on"], a.get("brightness"), target=target, rgb=a.get("rgb"), kelvin=a.get("kelvin"))
@@ -983,7 +990,7 @@ class Hub:
             return
         kept = item["private"] or item["quiet"]
         if ok:
-            result = await self.actions.run_approved(item["action"], aid, item["private"], item["quiet"])
+            result = await self.actions.patiently(self.actions.run_approved(item["action"], aid, item["private"], item["quiet"]), background=True)
             await self.tell({"t": "route", "labels": ["Claude"] + result.route}, kept)
             text = result.reply
             if not result.ok and item["action"].get("kind") == "email":   # not lost: he can approve it again
@@ -1468,12 +1475,13 @@ class Hub:
             log.exception("watching the music failed")
 
     async def _music_late(self, text: str, asker: tuple) -> None:
-        """Music George asked for failed after he'd had his reply. Said once, where he asked: aloud only if he asked
-        out loud or typed on the wall, and a private phone chat stays off the wall."""
+        """Music George asked for (or anything, if Home Assistant was down) failed after he'd had his reply. Said once, where he
+        asked: aloud only if he asked out loud or typed on the wall, and a private phone chat stays off the wall."""
         kind, private, aloud = asker
+        label = HA if text.startswith(HA) else "Music"
         self.mem.log("sterling", "sterling", text, private, kind="notice")
-        self.mem.add_failure("late", "Music asked for in a private chat failed after the reply" if private else text)
-        msg = {"t": "proactive", "label": "Music", "text": text, "route": [HA], "speak": False}
+        self.mem.add_failure("late", f"{label}: something asked for in a private chat failed after the reply" if private else text)
+        msg = {"t": "proactive", "label": label, "text": text, "route": [HA], "speak": False}
         await self.to("phone", msg)
         if not private and (kind in ("wall", "voice") or not self.night()):
             await self.to("wall", msg)

@@ -7,12 +7,15 @@ A device that HA doesn't have, or reports as unavailable, is simply not in the r
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import datetime as dt
 import asyncio
 import hashlib
 import json
 import logging
 import math
+import time
 from dataclasses import asdict, dataclass, field
 
 import httpx
@@ -251,8 +254,59 @@ QUEUE_PAGE = 500      # how many queued songs Music Assistant is asked for at a 
 SPOTIFY_PROBE = "Beethoven Symphony No. 5"   # searched for to see if Spotify is connected (always the same, so it's cheap to repeat)
 
 
+# When Home Assistant stops answering one of George's requests: reconnect, look for it, restart it, and try once more.
+HA_WAIT = (20, 2)        # after reconnecting, give it this many seconds to answer, checking this often, before restarting it
+HA_BACK = (180, 3)       # the same, for it to come back after the restart
+HA_CHECK = 5             # seconds for one of those checks
+HA_RESTART_GAP = 600     # it's restarted at most once in this many seconds
+HA_DOWN_FOR = 15         # once it's found to be down, other requests in the next few seconds don't look all over again
+RECONNECTED, RESTARTED = "reconnected", "restarted"
+# What can be sent again when nobody knows if the first one arrived: doing these twice is the same as doing them once.
+REPEATABLE = {"turn_on", "turn_off", "media_play", "media_pause", "media_stop", "media_seek", "volume_set", "volume_mute",
+              "shuffle_set", "repeat_set", "join"}
+PLAYBACK = {"media_play", "media_pause", "media_stop", "media_next_track", "media_previous_track", "play_media", "transfer_queue"}
+NOT_DEVICES = ("calendar", "button", "todo", "notify")   # a second one of these doesn't replace the first
+
+
 class HomeError(Exception):
     """Home Assistant refused or could not be reached."""
+
+
+class HomeDown(Exception):
+    """Still not answering after everything was tried. lost: what didn't happen, as [(device key, words)]. Not a HomeError:
+    it goes all the way up to Actions, past whatever handles an ordinary failure."""
+    def __init__(self, why: str, lost: list | None = None):
+        super().__init__(why)
+        self.why, self.lost = why, list(lost or [])
+
+
+class Superseded(Exception):
+    """A newer command for the same device came while this one was held up."""
+
+
+@dataclass
+class Wait:
+    """A request that may wait for Home Assistant to recover: whether it's waiting now, and how that went."""
+    waiting: bool = False
+    how: str = ""
+
+
+# Set (by Actions.patiently) for what George asks for. Without it, as in the background loop, a call fails straight away.
+WAITS: contextvars.ContextVar[Wait | None] = contextvars.ContextVar("waits", default=None)
+
+
+@contextlib.contextmanager
+def no_wait():
+    """For the part of a request that isn't worth holding the rest up for."""
+    token = WAITS.set(None)
+    try:
+        yield
+    finally:
+        WAITS.reset(token)
+
+
+async def _no_helper() -> dict:
+    return {"ok": False, "error": "there's nothing here that can"}
 
 
 class HomeAssistant:
@@ -260,11 +314,20 @@ class HomeAssistant:
 
     def __init__(self, settings, client: httpx.AsyncClient | None = None):
         self.s = settings
-        self.client = client or httpx.AsyncClient(
+        self.connect = (lambda: client) if client else lambda: httpx.AsyncClient(
             base_url=settings.ha_url,
             headers={"Authorization": f"Bearer {settings.ha_token}"},
             timeout=8,
         )
+        self.client = self.connect()
+        self.restart = _no_helper           # async () -> {"ok", "error"}: restarts Home Assistant, set by Actions
+        self.on_newer = lambda key: None    # a new command for this device, set by Actions
+        self.on_link = lambda: None         # Home Assistant went or came back, set by the hub
+        self._sleep = asyncio.sleep
+        self._turns: dict[str, int] = {}    # device key -> how many commands it has had, to tell when one has been replaced
+        self._fixing: asyncio.Task | None = None   # the recovery under way: everything that's waiting shares it
+        self._restarted = 0.0               # when Home Assistant was last restarted (see HA_RESTART_GAP)
+        self._down_until, self._down_why = 0.0, ""
         self.room = Room()
         self.states: dict[str, dict] = {}   # everything in the area as Home Assistant lists it, for room_control and plans
         self._pictures: dict[str, str] = {}   # art name -> its address in Home Assistant, for what's playing now
@@ -273,21 +336,129 @@ class HomeAssistant:
         self._main = ""            # the speaker last played on: the one meant when he doesn't name one
         self.pair_apart = ""       # the other half of the pair, if it couldn't be joined on the last play
 
-    async def _get(self, path: str, **params):
+    # ---------- when it stops answering ----------
+    async def _send(self, send, what: str, key: str = "", lost: str = "", repeat: tuple = (RECONNECTED, RESTARTED)) -> httpx.Response:
+        """One request, send(client). If it times out or can't connect and George is waiting for it, Home Assistant is recovered
+        and it's sent once more, unless a newer command for the same device (key) has come meanwhile. lost: what to call it if
+        it never gets there. repeat: after which recoveries it may be sent again even if the first one could have arrived."""
+        w, turn = WAITS.get(), 0
+        if w is not None and key:
+            turn = self._turns[key] = self._turns.get(key, 0) + 1
+            self.on_newer(key)
         try:
-            r = await self.client.get(path, params=params or None)
+            return await send(self.client)
         except httpx.HTTPError as e:  # timeouts and dropped connections count as "couldn't reach"
-            raise HomeError(f"GET {path}: {type(e).__name__}") from e
+            failed = HomeError(f"{what}: {type(e).__name__}")
+            if w is None or not isinstance(e, httpx.TransportError):
+                raise failed from e
+            arrived = not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        how, why = await self._recover(w)
+        if key and self._turns[key] != turn:
+            raise Superseded(what)
+        if not how:
+            raise HomeDown(why, [(key, lost)] if lost else [])
+        if arrived and how not in repeat:
+            raise failed
+        w.how = how
+        try:
+            return await send(self.client)
+        except httpx.HTTPError as e:
+            raise HomeError(f"{what}: {type(e).__name__}") from e
+
+    async def _recover(self, w: Wait) -> tuple[str, str]:
+        """(how it came back, "") or ("", why it didn't). One recovery at a time, however many requests are waiting for it."""
+        if self._fixing is None or self._fixing.done():
+            if time.monotonic() < self._down_until:
+                return "", self._down_why
+            self._fixing = asyncio.create_task(self._fix())
+        w.waiting = True
+        try:
+            return await asyncio.shield(self._fixing)
+        finally:
+            w.waiting = False
+
+    async def _fix(self) -> tuple[str, str]:
+        self.reconnect()
+        if await self._up(0, 1):   # only Sterling's own connection had gone stale
+            return RECONNECTED, ""
+        log.warning("Home Assistant isn't answering")
+        self._show(False)
+        how, why = "", ""
+        if await self._up(*HA_WAIT):
+            how = RECONNECTED
+        elif time.time() - self._restarted < HA_RESTART_GAP:
+            why = "it isn't answering, and I already restarted it a few minutes ago"
+        elif not (r := await self.restart()).get("ok"):
+            why = f"it isn't answering, and I couldn't restart it: {r.get('error', 'no reason given')}"
+        else:
+            log.warning("restarted Home Assistant")
+            self._restarted = time.time()
+            self.reconnect()
+            if await self._up(*HA_BACK, running=True):
+                how = RESTARTED
+            else:
+                why = "it isn't answering, even after I restarted it"
+        if how:
+            self._show(True)
+        else:
+            self._down_until, self._down_why = time.monotonic() + HA_DOWN_FOR, why
+        return how, why
+
+    async def _up(self, wait: float, every: float, running: bool = False) -> bool:
+        """Is Home Assistant answering, within `wait` seconds? running: it answers before it has finished starting, when it
+        doesn't know its lights yet, so wait for that too (but if it only ever answers, that will have to do)."""
+        start, answered = time.monotonic(), False
+        for i in range(int(wait // every) + 1):
+            if i:
+                await self._sleep(every)
+            try:
+                r = await self.client.get("/api/config" if running else "/api/", timeout=HA_CHECK)
+                answered = r.status_code < 500
+                if answered and (not running or r.status_code != 200 or r.json().get("state", "RUNNING") == "RUNNING"):
+                    return True
+            except (httpx.HTTPError, ValueError):
+                answered = False
+            if time.monotonic() - start >= wait:   # the checks themselves can be slow
+                break
+        return answered
+
+    def reconnect(self) -> None:
+        """A new connection and session. The old one is closed later, as slow music may still be using it."""
+        old, self.client = self.client, self.connect()
+        if old is not self.client:
+            loop = asyncio.get_running_loop()
+            loop.call_later(PLAY_TIMEOUT, lambda: loop.create_task(old.aclose()))
+
+    def _show(self, online: bool) -> None:
+        self.room.online = online
+        self.on_link()
+
+    def _about(self, domain: str, service: str, data: dict) -> dict:
+        """What _send needs to know about a command: its device, what to call it, and when it can be sent twice."""
+        entity, key = str(data.get("entity_id") or ""), ""
+        if entity and domain not in NOT_DEVICES and data.get("enqueue", "replace") == "replace":   # adding to the queue replaces nothing
+            music = domain in ("media_player", "music_assistant")   # the volume and what's playing are separate things
+            key = entity if not music or service in PLAYBACK else f"{entity} {service.split('_')[0]}"
+        d = self.room.find(entity)
+        name = d.name if d else (self.states.get(entity, {}).get("attributes") or {}).get("friendly_name") or entity
+        extra = "".join(f", {k.replace('_', ' ')} {v}" for k, v in data.items() if k not in ("entity_id", "transition"))
+        repeat = ()
+        if service == "play_media" and key:   # still loading, perhaps: sending it again only adds to the queue
+            repeat = (RESTARTED,)
+        elif (service in REPEATABLE or service.startswith("set_")) and not any("step" in k for k in data):
+            repeat = (RECONNECTED, RESTARTED)
+        return {"key": key, "lost": f"{name}: {service.replace('_', ' ')}{extra}" if entity else "", "repeat": repeat}
+
+    async def _get(self, path: str, **params):
+        r = await self._send(lambda c: c.get(path, params=params or None), f"GET {path}")
         if r.status_code >= 400:
             raise HomeError(f"GET {path} -> {r.status_code}")
         return r.json()
 
     async def _call(self, domain: str, service: str, data: dict, timeout: float | None = None) -> None:
-        try:
-            kw = {"timeout": timeout} if timeout else {}
-            r = await self.client.post(f"/api/services/{domain}/{service}", json=data, **kw)
-        except httpx.HTTPError as e:  # e.g. Home Assistant waiting on a bulb that dropped off the network
-            raise HomeError(f"{domain}.{service}: {type(e).__name__}") from e
+        kw = {"timeout": timeout} if timeout else {}
+        r = await self._send(lambda c: c.post(f"/api/services/{domain}/{service}", json=data, **kw), f"{domain}.{service}",
+                             **self._about(domain, service, data))
         if r.status_code >= 400:
             raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
 
@@ -308,10 +479,7 @@ class HomeAssistant:
 
     async def _call_response(self, domain: str, service: str, data: dict):
         """A service that answers (Music Assistant's search, library and queue)."""
-        try:
-            r = await self.client.post(f"/api/services/{domain}/{service}?return_response", json=data)
-        except httpx.HTTPError as e:
-            raise HomeError(f"{domain}.{service}: {type(e).__name__}") from e
+        r = await self._send(lambda c: c.post(f"/api/services/{domain}/{service}?return_response", json=data), f"{domain}.{service}")
         if r.status_code >= 400:
             raise HomeError(f"{domain}.{service} -> {r.status_code} {r.text[:120]}")
         body = r.json()
@@ -333,13 +501,16 @@ class HomeAssistant:
         return [e for e in (self.s.light_entity, self.s.heating_entity, self.s.media_entity) if e]
 
     async def refresh(self) -> Room:
-        """Re-discover the room from scratch, so new devices appear and vanished ones go."""
+        """Re-discover the room from scratch, so new devices appear and vanished ones go. While Home Assistant isn't answering,
+        the devices stay as they last were, so that a command still has something to reconnect for."""
         room = Room()
         try:
             await self._get("/api/")
         except (httpx.HTTPError, HomeError) as e:
             log.warning("Home Assistant unreachable: %s", e)
-            room.online = False
+            if self.room.online:   # the first time: it may only be this connection
+                self.reconnect()
+            room.online, room.devices, room.weather_entity = False, self.room.devices, self.room.weather_entity
             self.room = room
             return room
         try:
@@ -515,14 +686,11 @@ class HomeAssistant:
         """The next few days from Home Assistant's weather entity: [{"date", "condition", "high", "low", "rain_mm"}]."""
         if not self.room.weather_entity:
             return []
-        try:
-            r = await self.client.post("/api/services/weather/get_forecasts?return_response",
-                                       json={"entity_id": self.room.weather_entity, "type": "daily"})
-        except httpx.HTTPError as e:
-            raise HomeError(f"forecast: {type(e).__name__}") from e
+        entity = self.room.weather_entity
+        r = await self._send(lambda c: c.post("/api/services/weather/get_forecasts?return_response", json={"entity_id": entity, "type": "daily"}), "forecast")
         if r.status_code >= 400:
             raise HomeError(f"forecast -> {r.status_code}")
-        data = r.json().get("service_response", {}).get(self.room.weather_entity, {}).get("forecast", [])
+        data = r.json().get("service_response", {}).get(entity, {}).get("forecast", [])
         return [{"date": f.get("datetime", "")[:10], "condition": f.get("condition", ""), "high": f.get("temperature"),
                  "low": f.get("templow"), "rain_mm": f.get("precipitation")} for f in data[:5]]
 

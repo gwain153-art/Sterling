@@ -3,7 +3,7 @@
 // shared/views.js; this file puts that on the screen. Chats: chat.js. Inbox, memory and journal: sheets.js.
 import {applyLook, LOOK} from "/s/shared/look.js";
 import {connect, esc, reloadWhenUp, savedPin, savePin} from "/s/shared/link.js";
-import {cap, checkIdeas, devColour, devLevel, devMeterLabel, devOn, devSub, devText, isMusic, MUSIC_ROW, patch, readMs, SKIP, skipOnce, statusText, tapAction, upFirst, upLine, when, wxCond, wxDay, wxTemps} from "/s/shared/fmt.js";
+import {cap, checkIdeas, devColour, devLevel, devMeterLabel, devOn, devText, isMusic, MUSIC_ROW, patch, readMs, SKIP, skipOnce, statusText, tapAction, tileSub, upFirst, upLine, when, wxCond, wxDay, wxTemps} from "/s/shared/fmt.js";
 import {md, plain} from "/s/shared/md.js";
 import {bindSliders, midDrag, renderSliders, volumes} from "/s/shared/slider.js";
 import {CALM, DASH, makeViews} from "/s/shared/views.js";
@@ -170,7 +170,7 @@ $("talkClose").addEventListener("click", back);
 // ---------- the dashboard: a tile for each device, then the calendar, the weather and the latest upgrade ----------
 function tiles(s) {
   const r = s.room, box = $("tiles"), cold = new Map((s.alerts || []).map((a) => [a.device, a.text]));
-  const list = r.devices.map((d) => ({id: d.id, k: cap(d.name), v: devText(d), sub: cold.has(d.id) ? "Alert: colder than it should be" : devSub(d), on: devOn(d), red: cold.has(d.id),
+  const list = r.devices.map((d) => ({id: d.id, k: cap(d.name), v: devText(d), sub: cold.has(d.id) && r.online ? "Alert: colder than it should be" : tileSub(s, d), on: devOn(d), red: cold.has(d.id),
     lvl: isMusic(s, d) ? null : devLevel(d), sw: devColour(d), ml: devMeterLabel(d), music: isMusic(s, d)}));
   if (s.calendar_on) { const e = (s.agenda || [])[0]; list.push({to: "cal", k: e ? when(e.start) || "Next up" : "Next up", v: e ? e.summary || "Busy" : "Nothing booked"}); }   // the same as in Calm and on the wall
   if (r.weather) {

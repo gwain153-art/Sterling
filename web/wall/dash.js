@@ -1,7 +1,7 @@
 // The wall's dashboard: the clock, the calendar, reminders and upgrades on the left, one tile per connected device, the
 // weather and mail on the right. Nothing that isn't connected is shown.
 import {esc} from "/s/shared/link.js";
-import {cap, IDEAS_FAILED, when, devText, devSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, SKIP, MUSIC_ROW, isMusic, skipOnce, upBusy, upFirst, upLine, wxCond, wxDay, wxHours, wxTemps, wxRain} from "/s/shared/fmt.js";
+import {cap, IDEAS_FAILED, when, devText, tileSub, devOn, tapAction, devLevel, devColour, devMeterLabel, readMs, roll, patch, SKIP, MUSIC_ROW, isMusic, skipOnce, upBusy, upFirst, upLine, wxCond, wxDay, wxHours, wxTemps, wxRain} from "/s/shared/fmt.js";
 import {bindSliders, renderSliders, volumes} from "/s/shared/slider.js";
 import {plain} from "/s/shared/md.js";
 import {ICON} from "/s/shared/things.js";
@@ -14,7 +14,7 @@ function devices(s) {
   const r = s.room, box = $("devs"), cold = new Map((s.alerts || []).map((a) => [a.device, a.text]));
   box.className = `devs n${Math.min(r.devices.length, 9)}`;
   patch(box, r.devices.map((d) => {
-    const music = isMusic(s, d), sub = cold.has(d.id) ? "Alert: colder than it should be" : devSub(d), lvl = music ? null : devLevel(d), sw = devColour(d);
+    const music = isMusic(s, d), sub = cold.has(d.id) && s.room.online ? "Alert: colder than it should be" : tileSub(s, d), lvl = music ? null : devLevel(d), sw = devColour(d);
     const meter = lvl == null ? "" : `<div class="meter" aria-label="${esc(devMeterLabel(d))}"><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
     return `<button class="tile${devOn(d) ? " on" : ""}${cold.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(cap(d.name))}</div>`
       + `<div class="row1"><div class="v">${esc(devText(d))}</div>${music ? SKIP : ""}${sw ? `<span class="sw" style="background:${sw}"></span>` : ""}</div>`

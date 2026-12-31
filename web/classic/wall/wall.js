@@ -239,7 +239,7 @@ function renderDevices(s) {
   const red = new Set([...box.querySelectorAll(".red")].map((t) => t.dataset.id));
   box.className = `devs n${Math.min(r.devices.length, 9)}`;
   patch(box, r.devices.map((d) => {
-    const music = isMusic(s, d), sub = devSub(d), lvl = music ? null : devLevel(d), sw = devColour(d);
+    const music = isMusic(s, d), sub = r.online ? devSub(d) : "Home Assistant reconnecting", lvl = music ? null : devLevel(d), sw = devColour(d);
     const meter = lvl == null ? "" : `<div class="meter"><span>${esc(devMeterLabel(d))}</span><div class="track"><div class="fill" style="width:${Math.round(lvl * 100)}%"></div></div><b>${d.kind === "heating" ? esc(devText(d)) : Math.round(lvl * 100) + "%"}</b></div>`;
     return `<button class="tile${devOn(d) ? " on" : ""}${red.has(d.id) ? " red" : ""}" data-id="${esc(d.id)}"><div class="k">${esc(d.name)}</div>`
       + `<div class="row1"><div class="v">${esc(devText(d))}</div>${music ? SKIP : ""}${sw ? `<span class="sw" style="background:${sw};color:${sw}"></span>` : ""}</div>`

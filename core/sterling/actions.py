@@ -24,7 +24,7 @@ from . import audience
 from .audience import KEPT, quiet_topic
 from .browser import Browser, BrowserError
 from .fastlane import NEEDS, due_at, parse as parse_command
-from .home import QUEUE_PAGE, HomeError, hours_between
+from .home import QUEUE_PAGE, RESTARTED as HA_RESTARTED, WAITS, HomeDown, HomeError, Superseded, Wait, hours_between, no_wait
 from .host import NEEDS_APPROVAL, SERVICES, SETTINGS, Host
 from . import control, jobs as jobs_
 from .modes import MODES_MAX, Modes, NAME_MAX, PHRASES_MAX, key as mode_key
@@ -43,6 +43,8 @@ NONE_OF = {"light": "There's no light connected, so I can't do that.",
 # (HomePod status isn't read back), and it goes once the speaker has had no commands for an hour.
 MUSIC_IDLE = 3600
 MUSIC_GRACE = 4         # wait this long for music before replying; slower than that, it carries on in the background
+HA_GRACE = 3            # a button waits this long for Home Assistant to recover; after that, it carries on in the background
+DROPPED = "Dropped that for a newer request."
 MUSIC_HOLD = 60         # after Spotify didn't answer, send it nothing more for this many seconds
 FOLLOW_DELAY = 10       # similar songs are queued this long after a song starts, so they can't slow its start
 SPOTIFY_SETTLE = 3      # seconds after stopping a stuck Spotify stream before playing again
@@ -545,6 +547,8 @@ class Actions:
         # The voice service (Jabra speakerphone), set by the hub: is it connected, and send it a message.
         self.voice_on = lambda: False
         self.host = Host(getattr(settings, "host_socket", None))
+        home.restart = lambda: self.host.ask("restart", service="homeassistant")
+        home.on_newer = self._newer
         self.browser = Browser(self.host, getattr(settings, "browser_cdp", ""))
         self.screen = None            # async (night=, reload=) -> None: the hub's side of screen_control
         self.to_voice = None
@@ -624,14 +628,99 @@ class Actions:
         return (devs if default_all else devs[:1]), None
 
     async def _do(self, calls, route, ok: str, music: bool = False) -> Result:
+        down, dropped = None, 0
         try:
             for c in calls:
-                await c
+                try:
+                    await c
+                except HomeDown as e:   # the others are still asked, so each is noted as unfinished
+                    e.lost = (down.lost if down else []) + e.lost
+                    down = e
+                except Superseded:
+                    dropped += 1
         except HomeError as e:
             for c in calls:
                 c.close()  # don't leave unawaited coroutines behind
             return fail(music_failure(str(e)) if music else "I couldn't reach Home Assistant for that.", route)
-        return Result(ok, route, changed=True)
+        if down:
+            raise down
+        if dropped and dropped == len(calls):
+            raise Superseded(ok)
+        return Result(ok + (" Except where a newer command replaced it." if dropped else ""), route, changed=True)
+
+    # ---------- when Home Assistant stops answering (home.py recovers it; this says what happened) ----------
+    async def patiently(self, coro, lost: str = "", background: bool = False) -> Result:
+        """Something George asked for, which may wait while Home Assistant is reconnected or restarted. The result says so.
+        lost: what to note as unfinished if it stays down and the command itself doesn't say. background: for the buttons and
+        fixed commands, which are done one at a time: don't hold the next one up, as it may be the one that replaces this."""
+        if WAITS.get() is not None:
+            return await self._told(coro, lost)
+        w, asker = Wait(), self.asker
+
+        async def go() -> Result:
+            token = WAITS.set(w)
+            try:
+                r = await self._told(coro, lost)
+            finally:
+                WAITS.reset(token)
+            if w.how:
+                r.reply += f" (Home Assistant had stopped answering, so I {'restarted' if w.how == HA_RESTARTED else 'reconnected to'} it and tried again.)"
+            return r
+        if not background:
+            return await go()
+        task = asyncio.create_task(go())
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.5)
+            if w.waiting:
+                await asyncio.wait({task}, timeout=HA_GRACE)
+                break
+        if task.done():
+            return task.result()
+        task.add_done_callback(lambda t: self._late(t, asker))
+        return fail("Home Assistant isn't answering. I'm reconnecting to it, and I'll say if this doesn't work.", [HA])
+
+    async def _told(self, coro, lost: str = "") -> Result:
+        try:
+            return await coro
+        except Superseded:
+            return fail(DROPPED, [HA])
+        except HomeDown as e:
+            e.lost = e.lost or ([("", lost)] if lost else [])
+            return self._still_down(e)
+
+    async def _named(self, coro, d, what: str, enqueue: str = "replace") -> Result:
+        """Music that needs looking up first: what to call it if Home Assistant is down, whichever part of it failed."""
+        try:
+            return await coro
+        except HomeDown as e:
+            e.lost = [(d.id if enqueue == "replace" else "", what)]
+            raise
+
+    def _still_down(self, e: HomeDown) -> Result:
+        """Note what didn't happen as unfinished, in place of anything older for the same device. Nothing sends it again by itself."""
+        noted = []
+        for key, what in e.lost:
+            text = f"{what[:260]} (Home Assistant was down)"
+            self._newer(key)
+            pid = next((x["id"] for x in self.mem.pending() if x["text"] == text), None) or self.mem.add_pending(text, **self.marks(text))
+            if key:
+                self.mem.set("home_pending", json.dumps({**self._home_pending(), key: pid}))
+            noted.append(f"#{pid}")
+        return fail(f"Home Assistant is still down: {e.why}." + (f" I've noted this as unfinished ({', '.join(noted)})." if noted else ""), [HA])
+
+    def _home_pending(self) -> dict:
+        """Device key -> the unfinished note made for it while Home Assistant was down."""
+        try:
+            return json.loads(self.mem.get("home_pending", "") or "{}")
+        except ValueError:
+            return {}
+
+    def _newer(self, key: str) -> None:
+        """A new command for this device: an unfinished older one no longer counts."""
+        held = self._home_pending()
+        if key in held:
+            self.mem.clear_pending(held.pop(key))
+            self.mem.set("home_pending", json.dumps(held))
 
     async def lights(self, on: bool, brightness: int | None = None, target: str | None = None,
                      rgb: list[int] | None = None, kelvin: int | None = None, effect: str | None = None,
@@ -712,9 +801,13 @@ class Actions:
         seconds = default if seconds is None else max(lo, min(hi, float(seconds)))
         brightness = None if brightness is None else max(1, min(100, int(brightness)))
         self._stop_cycle()
-        r = await self._do([self.home.set_light(d.id, True, brightness, CYCLE_COLOURS[0], None, None, 0) for d in devs],
-                           [HA] + [d.name for d in devs],
-                           f"{names(devs)} fading through colours{f' at {brightness}%' if brightness else ''}, {seconds:g}s per colour.")
+        try:
+            r = await self._do([self.home.set_light(d.id, True, brightness, CYCLE_COLOURS[0], None, None, 0) for d in devs],
+                               [HA] + [d.name for d in devs],
+                               f"{names(devs)} fading through colours{f' at {brightness}%' if brightness else ''}, {seconds:g}s per colour.")
+        except HomeDown as e:   # what he wanted was the cycle, not its first colour
+            e.lost = [(key, f"{what.split(':')[0]}: colour cycle, {seconds:g}s per colour") for key, what in e.lost]
+            raise
         if r.ok:
             ids = [d.id for d in devs]
             task = asyncio.get_running_loop().create_task(self._run_cycle(ids, brightness, seconds, sleep))
@@ -724,6 +817,7 @@ class Actions:
     async def _run_cycle(self, ids: list[str], brightness: int | None, seconds: float, sleep) -> None:
         """Each colour fades into the next over `seconds`; stops if Home Assistant can't be reached."""
         i = 0
+        WAITS.set(None)   # it goes on long after the request that started it
         try:
             while True:
                 i = (i + 1) % len(CYCLE_COLOURS)
@@ -786,7 +880,8 @@ class Actions:
             return
         if d.volume is None or min(abs(d.volume - k["to"]), abs(d.volume - k["was"])) <= 2:
             try:
-                await self.home.set_volume(d.id, k["was"])
+                with no_wait():
+                    await self.home.set_volume(d.id, k["was"])
             except HomeError:
                 return
             d.volume = k["was"]
@@ -840,25 +935,33 @@ class Actions:
     # ---------- music in the background: Spotify can take minutes, and nothing else should wait for it ----------
     async def _within_grace(self, task: asyncio.Task, pending: str, route: list) -> Result:
         """The task's own result if it's quick. Otherwise `pending` now, and on_music_late if it fails later."""
-        asker = self.asker
+        asker, w = self.asker, WAITS.get()
         await asyncio.wait({task}, timeout=MUSIC_GRACE)
+        if not task.done() and w is not None and w.waiting:   # it's Home Assistant that's slow: the reply says how that went
+            await asyncio.wait({task})
         if task.done():
-            return Result("Dropped that for a newer request.", route) if task.cancelled() else task.result()
-
-        def late(t: asyncio.Task) -> None:
-            if t.cancelled():
-                return
-            if t.exception() is not None:
-                log.error("music request failed", exc_info=t.exception())
-                text = "The music didn't start: something went wrong."
-            elif t.result().ok:
-                return
-            else:
-                text = t.result().reply
-            if self.on_music_late is not None:
-                self.on_music_late(text, asker)
-        task.add_done_callback(late)
+            return Result(DROPPED, route) if task.cancelled() else task.result()
+        task.add_done_callback(lambda t: self._late(t, asker))
         return Result(pending, route, changed=True)
+
+    def _late(self, t: asyncio.Task, asker: tuple) -> None:
+        """Something that carried on in the background after its reply has finished: say so if it failed."""
+        if t.cancelled():
+            return
+        e = t.exception()
+        if isinstance(e, Superseded):
+            return
+        if isinstance(e, HomeDown):
+            text = self._still_down(e).reply
+        elif e is not None:
+            log.error("a request failed after its reply", exc_info=e)
+            text = "That didn't work: something went wrong."
+        elif t.result().ok or t.result().reply == DROPPED:
+            return
+        else:
+            text = t.result().reply
+        if self.on_music_late is not None:
+            self.on_music_late(text, asker)
 
     def music_loading(self) -> bool:
         return self._music_job is not None and not self._music_job.done()
@@ -884,6 +987,10 @@ class Actions:
         d, err = self._music_player(target)
         if err:
             return err
+        return await self._named(self._song_choices(d, query, media_type, target, radio, enqueue), d, f"Play {query} on {d.name}", enqueue)
+
+    async def _song_choices(self, d, query: str, media_type: str | None, target: str | None, radio: bool, enqueue: str) -> Result:
+        """The versions of a song for Claude to pick from, unless it's one of his playlists: that plays."""
         if media_type != "track" and await self._own_playlist(d, query):
             return await self.play_music(query, None, target, radio, enqueue)
         route = [HA, "Spotify"]
@@ -938,10 +1045,11 @@ class Actions:
                 return Result(pending, route)   # asked again while it loads: more requests only slow Spotify down
             self.cancel_music()
             self._auto_music.pop(d.id, None)   # George asked: watch_music may help this speaker again
-            task = self._music_job = asyncio.create_task(self._play_now(d, query, kind, radio, name, how))
+            task = self._music_job = asyncio.create_task(self._named(self._play_now(d, query, kind, radio, name, how), d, f"Play {name or query} on {d.name}"))
             self._music_key = key
         else:
-            task = asyncio.create_task(self._play_queued(d, query, kind, radio, enqueue, self._music_job, name))
+            task = asyncio.create_task(self._named(self._play_queued(d, query, kind, radio, enqueue, self._music_job, name), d,
+                                                   f"Queue {name or query} on {d.name}", enqueue))
         return await self._within_grace(task, pending, route)
 
     async def _resolve(self, d, query: str, kind: str | None) -> tuple[str, str | None, str]:
@@ -984,6 +1092,7 @@ class Actions:
                 self._played_from = {"how": how, "private": self.private, "at": time.time(), "noted": False, "follow": radio}
 
             async def follow():
+                WAITS.set(None)
                 await self._sleep(FOLLOW_DELAY)
                 await self._keep_playing(d, "add", try_radio=not radio)
             self._follow = asyncio.create_task(follow())
@@ -2397,7 +2506,8 @@ class Actions:
         self.cancel_music()   # alarm music still loading mustn't start now
         if r["speaker"]:
             try:
-                await self.home.music(r["speaker"], "pause")
+                with no_wait():   # a snooze has to be saved now, whatever the speaker does
+                    await self.home.music(r["speaker"], "pause")
             except HomeError:
                 pass
         if not snooze:
@@ -2548,7 +2658,7 @@ class Actions:
             days = await self.home.forecast()
         except HomeError:
             return fail("I couldn't get the forecast just now.")
-        lines = [f"Now: {self.room.weather}."] + [
+        lines = ([f"Now: {self.room.weather}."] if self.room.weather else []) + [   # not known yet, just after an outage
             f"{d['date']}: {d['condition']}, high {d['high']}, low {d['low']}" + (f", rain {d['rain_mm']} mm" if d.get("rain_mm") else "")
             for d in days]
         return Result("\n".join(lines), ["Weather"], card={"kind": "weather", "now": self.room.weather, "days": days})
@@ -3446,7 +3556,8 @@ class Actions:
         r = self.room
         parts = []
         if not r.online:
-            parts.append("Home Assistant is offline right now, so no devices can be controlled.")
+            parts.append("Home Assistant isn't answering right now, so what's below is how things last were. If he asks for something, still try it: "
+                         "that reconnects, and restarts Home Assistant if need be (a few minutes), and the result says what happened. Tell him that plainly.")
         if r.devices:
             parts.append("Connected devices (nothing else exists in this room):")
             for d in r.devices:

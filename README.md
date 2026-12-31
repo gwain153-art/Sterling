@@ -41,6 +41,8 @@ wall ──┘   (this repo)        └─ Claude API ── everything that isn
 
 **Its own systems:** ask Sterling how it's doing, to restart something that's stuck, or to change a setting. Needs the host helper (`./deploy/host-helper-setup.sh`), which only does a short fixed list of things. `HEATING_MAX` and `MONTHLY_TOKEN_CAP` wait for your approval, settings can't be changed by voice, and Sterling can't approve anything itself.
 
+**If Home Assistant stops answering:** the next thing you ask for makes Sterling reconnect to it, restart it if it's still silent after about 20 seconds (at most once in ten minutes, through the host helper), and try again once it's back. It says which of those happened. If nothing works, it notes the request as unfinished and doesn't send it later by itself; a newer command for the same device replaces it. The device tiles say "Home Assistant reconnecting" meanwhile.
+
 **Big jobs:** ask for something that takes real work ("research e-bikes under £1000 and make me a spreadsheet") and Sterling hands it to Claude Code on the mini PC, on your Claude subscription. It works in the background, Sterling tells you when it's done, and the report is in the phone's Inbox. Files go in `~/Sterling Jobs`. With only the web and its own folder a job starts straight away; one that needs your folders, or to run commands on the PC, waits for your tap and says exactly what it'll have. Commands can only be asked for by typing. Set it up once with `./deploy/jobs-setup.sh` (after the upgrader), and `./deploy/jobs-setup.sh off` turns it off.
 
 **Self-upgrades work:** ask Sterling for a change from your phone, approve it in the inbox, and Claude Code builds, tests and deploys it.

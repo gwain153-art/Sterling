@@ -70,7 +70,7 @@ async def test_unknown_area_means_no_devices():
 
 
 @pytest.mark.asyncio
-async def test_offline_is_reported_not_raised_and_clears_devices():
+async def test_offline_is_reported_not_raised_and_keeps_the_devices_as_they_were():
     up = {"on": True}
     base = fake_ha_handler(STATES, AREAS, [])
     def handler(req):
@@ -82,7 +82,9 @@ async def test_offline_is_reported_not_raised_and_clears_devices():
     assert len((await h.refresh()).devices) == 3
     up["on"] = False
     r = await h.refresh()
-    assert r.online is False and r.devices == []
+    assert r.online is False and len(r.devices) == 3   # their tiles say it's reconnecting, and a command can still try
+    up["on"] = True
+    assert (await h.refresh()).online
 
 
 @pytest.mark.asyncio

@@ -59,7 +59,9 @@ export function devText(d) {
 // A light that Sterling turned off because George was out says so.
 export const devSub = (d) => (d.kind === "heating" && d.target != null ? `set to ${fmtDeg(d.target)}`
   : d.kind === "media" ? (d.last_sent || "") : (d.note || ""));
-export const devOn = (d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.playing : false);
+/** The small line on a device's tile. While Home Assistant isn't answering it says so, as taps can't work until it does. */
+export const tileSub = (s, d) => (s.room.online ? devSub(d) : "Home Assistant reconnecting");
+export const devOn =(d) => (d.kind === "light" ? d.on : d.kind === "media" ? d.playing : false);
 // What a tap on a tile does (the same on the phone and the wall).
 export const devAction = (d) => ({id: d.id, action: d.kind === "heating" ? "up" : "toggle"});
 // What a tap on a tile does.
