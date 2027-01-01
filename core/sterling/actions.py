@@ -94,6 +94,7 @@ ALONE = {"own": "I'll build what you ask for straight away, and one idea of my o
          "tap": "Every upgrade waits for your tap again."}
 ALONE_A_DAY = 8      # upgrades built without a tap: they use his Claude allowance
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+FULL_DAY = "%A %d %B %Y"
 MUSIC_WORDS = {"play": "play", "pause": "pause", "next": "next", "previous": "previous",
                "volume_up": "volume up", "volume_down": "volume down"}
 
@@ -2188,7 +2189,7 @@ class Actions:
     # ---------- alarms: sound and light, kept in memory so they last through restarts ----------
     def alarms(self) -> list[dict]:
         """Each alarm is one-off {"id", "at": timestamp} or repeating {"id", "time": "HH:MM", "days": [0-6, Monday 0]},
-        with "music" (empty: the default) and, for repeating ones, "last": the date it last went off."""
+        with "music" (empty: the default) and, for repeating ones, "last": the date it last went off, and "skip": dates it won't."""
         saved = self._read_alarms("alarms")
         return saved if saved is not None else self._read_alarms("alarms_good") or []
 
@@ -2252,11 +2253,21 @@ class Actions:
         if "at" in a:
             return dt.datetime.fromtimestamp(a["at"]).astimezone()
         h, m = (int(x) for x in a["time"].split(":"))
-        for i in range(8):
+        skip = a.get("skip", [])
+        for i in range(8 + 7 * len(skip)):
             t = (now + dt.timedelta(days=i)).replace(hour=h, minute=m, second=0, microsecond=0)
-            if t.weekday() in a["days"] and t > now:
+            if t.weekday() in a["days"] and t > now and t.date().isoformat() not in skip:
                 return t
         return now + dt.timedelta(days=8)
+
+    @staticmethod
+    def _skipped(a: dict, now: dt.datetime) -> list[dt.date]:
+        """The mornings a repeating alarm is to skip, without the ones that are over."""
+        return [d for d in map(dt.date.fromisoformat, a.get("skip", [])) if d >= now.date()]
+
+    def _skip_words(self, a: dict, now: dt.datetime) -> str:
+        days = self._skipped(a, now)
+        return f" (skipping {_and([f'{d:{FULL_DAY}}' for d in days])})" if days else ""
 
     def _alarm_does(self, music: str) -> str:
         lights, d = self.room.of("light"), self.alarm_speaker()
@@ -2316,9 +2327,9 @@ class Actions:
         lo, hi = ALARM_VOLUMES
         return v if lo <= v <= hi else fail(f"An alarm's volume can be {lo} to {hi}%.")
 
-    def _alarm_saved(self, a: dict) -> Result:
+    def _alarm_saved(self, a: dict, skips: str = "") -> Result:
         loud = f", building up to {a['volume']}% volume" if a.get("volume") and self.music_speaker() is not None else ""
-        return Result(f"Alarm set for {self._alarm_when(a)}: {self._alarm_does(a.get('music') or self.alarm_music())}{loud}.",
+        return Result(f"Alarm set for {self._alarm_when(a)}{skips}: {self._alarm_does(a.get('music') or self.alarm_music())}{loud}.",
                       ["Alarm"], changed=True)
 
     def change_alarm(self, which: str, when: str | None = None, date: str | None = None, days: list | None = None,
@@ -2352,6 +2363,8 @@ class Actions:
                 idx = a.get("days", [])   # still repeating, or still one-off
             for k in ("at", "time", "days", "last", "snooze"):
                 a.pop(k, None)
+            if date or days:
+                a.pop("skip", None)   # a new set of days starts afresh, which is also how a skip is undone
             if idx:
                 a["time"], a["days"] = f"{h:02d}:{mins:02d}", idx
                 if now.replace(hour=h, minute=mins, second=0, microsecond=0) <= now:
@@ -2370,7 +2383,7 @@ class Actions:
             a["volume"] = volume
         self._save_alarms([a if x["id"] == a["id"] else x for x in self.alarms()],
                           ("changed", f"{was}, now {self._alarm_named(a)}", self._alarm_cause()))
-        return self._alarm_saved(a)
+        return self._alarm_saved(a, self._skip_words(a, now))
 
     def list_alarms(self, now: dt.datetime | None = None) -> Result:
         """George's alarms, numbered soonest first."""
@@ -2378,9 +2391,9 @@ class Actions:
         alarms = sorted(self.alarms(), key=lambda a: self._next_ring(a, now))
         if not alarms:
             return Result("No alarms set.", ["Alarm"])
-        return Result("\n".join(f"{i}. {self._alarm_when(a)}{' (snoozed)' if a.get('snooze') else ''}, "
+        return Result("\n".join(f"{i}. {self._alarm_when(a)}{self._skip_words(a, now)}{' (snoozed)' if a.get('snooze') else ''}, "
                                 f"playing {a.get('music') or self.alarm_music()}{f" at {a['volume']}%" if a.get('volume') else ''}" for i, a in enumerate(alarms, 1)), ["Alarm"],
-                      card={"kind": "alarms", "items": [{"title": self._alarm_when(a), "when": ""} for a in alarms]})
+                      card={"kind": "alarms", "items": [{"title": self._alarm_when(a) + self._skip_words(a, now), "when": ""} for a in alarms]})
 
     def alarm_history(self) -> str:
         """For Claude, under the list: what happened to his alarms lately, newest first."""
@@ -2401,8 +2414,9 @@ class Actions:
         self._save_alarms([x for x in self.alarms() if x["id"] != aid], ("cancelled", self._alarm_named(a), self._alarm_cause()))
         return Result(f"Cancelled the alarm for {self._alarm_when(a)}.", ["Alarm"], changed=True)
 
-    def _pick_alarm(self, which: str, now: dt.datetime) -> dict | Result:
-        """The one alarm with this number in list_alarms or this time (HH:MM), or what to say if there isn't just one."""
+    def _pick_alarm(self, which: str, now: dt.datetime, day: dt.date | None = None) -> dict | Result:
+        """The one alarm with this number in list_alarms or this time (HH:MM), and due on `day` if that's given, or what to
+        say if there isn't just one."""
         which = str(which or "").strip().rstrip(".").lower()
         alarms = sorted(self.alarms(), key=lambda a: self._next_ring(a, now))
         if not which:
@@ -2418,21 +2432,76 @@ class Actions:
             hits = [a for a in alarms if self._next_ring(a, now).strftime("%H:%M") == hm]
         if not hits:
             return fail(f"There's no alarm at {which}.")
+        if day and not (hits := [a for a in hits if self._rings_on(a, day, now)]):
+            return fail(f"Nothing changed: alarm {which} isn't due to ring on {day:{FULL_DAY}}. {self._next_alarm_words(now)}")
         if len(hits) > 1:
             return fail("More than one alarm matches: " + "; ".join(self._alarm_when(a) for a in hits) + ". Which one?")
         return hits[0]
 
-    def cancel_alarm(self, which: str, now: dt.datetime | None = None) -> Result:
-        """Cancel one alarm by its number in list_alarms or its time (HH:MM), or "all"."""
-        alarms = self.alarms()
-        if str(which or "").strip().rstrip(".").lower() == "all":
-            self._save_alarms([], *[("cancelled", self._alarm_named(a), f"{self._alarm_cause()}, all of them") for a in alarms])
-            return Result(f"Cancelled all {len(alarms)} alarms." if alarms else "There were no alarms set.", ["Alarm"], changed=bool(alarms))
-        a = self._pick_alarm(which, now or dt.datetime.now().astimezone())
-        if isinstance(a, Result):
-            return a
-        self._save_alarms([x for x in alarms if x["id"] != a["id"]], ("cancelled", self._alarm_named(a), self._alarm_cause()))
-        return Result(f"Cancelled the alarm for {self._alarm_when(a)}.", ["Alarm"], changed=True)
+    def _alarm_day(self, date: str, now: dt.datetime) -> dt.date | Result:
+        """"today", "tomorrow", a weekday (the next one, today included) or YYYY-MM-DD, by the house clock. Before 5am he may
+        not have slept yet, so today and tomorrow could each be either morning: what to ask, instead of a guess."""
+        text, today = str(date).strip().lower(), now.date()
+        tomorrow = today + dt.timedelta(days=1)
+        if text in ("today", "tomorrow"):
+            if now.hour < 5:
+                return fail(f"Nothing changed: it's {now:%H:%M}, so \"{text}\" could mean {today:{FULL_DAY}} or {tomorrow:{FULL_DAY}}. "
+                            "Ask which morning is meant, then give that date as YYYY-MM-DD.")
+            return today if text == "today" else tomorrow
+        for day in (today + dt.timedelta(days=i) for i in range(7)):
+            if text in (f"{day:%A}".lower(), DAYS[day.weekday()]):
+                return day
+        try:
+            return dt.date.fromisoformat(text)
+        except ValueError:
+            return fail("Nothing changed: give the date as today, tomorrow, a weekday or YYYY-MM-DD.")
+
+    @staticmethod
+    def _rings_on(a: dict, day: dt.date, now: dt.datetime) -> bool:
+        """Whether this alarm is still to go off on that day."""
+        if "at" in a:
+            return dt.datetime.fromtimestamp(a["at"]).date() == day
+        return day.weekday() in a["days"] and day.isoformat() not in a.get("skip", []) \
+            and (day.isoformat(), a["time"]) > (now.date().isoformat(), f"{now:%H:%M}")
+
+    def _next_alarm_words(self, now: dt.datetime) -> str:
+        rings = [self._next_ring(a, now) for a in self.alarms()]
+        return f"The next alarm rings at {min(rings):%H:%M on {FULL_DAY}}." if rings else "No alarms are set now."
+
+    def cancel_alarm(self, which: str, date: str | None = None, now: dt.datetime | None = None) -> Result:
+        """Cancel one alarm by its number in list_alarms or its time (HH:MM), or "all". With a date, only what rings that day:
+        a repeating alarm skips it and keeps repeating."""
+        now = now or dt.datetime.now().astimezone()
+        alarms, day = self.alarms(), None
+        if date and isinstance(day := self._alarm_day(date, now), Result):
+            return day
+        every = str(which or "").strip().rstrip(".").lower() == "all"
+        if every:
+            hits = [a for a in alarms if day is None or self._rings_on(a, day, now)]
+            if not hits:
+                return Result(f"Nothing changed: no alarm is due to ring on {day:{FULL_DAY}}. {self._next_alarm_words(now)}" if day
+                              else "There were no alarms set.", ["Alarm"])
+        else:
+            a = self._pick_alarm(which, now, day)
+            if isinstance(a, Result):
+                return a
+            hits = [a]
+        gone, events, said = set(), [], []
+        cause = self._alarm_cause() + (", all of them" if every and day is None else "")
+        for a in hits:
+            ring = self._next_ring(a, now)
+            if "at" in a or day is None:
+                gone.add(a["id"])
+                events.append(("cancelled", self._alarm_named(a), cause))
+                said.append(f"Cancelled the alarm for {ring:%H:%M on {FULL_DAY}}." if "at" in a else
+                            f"Cancelled the alarm for {self._alarm_when(a)}, which was next due on {ring:{FULL_DAY}}.")
+            else:
+                a["skip"] = sorted(d.isoformat() for d in [*self._skipped(a, now), day])
+                events.append(("skipped once", f"{self._alarm_named(a)}, on {day:{FULL_DAY}}", cause))
+                said.append(f"Skipped the {a['time']} alarm on {day:{FULL_DAY}} only: it still repeats {self._days_words(a['days'])}.")
+        changed = {a["id"]: a for a in hits}
+        self._save_alarms([changed.get(x["id"], x) for x in alarms if x["id"] not in gone], *events)
+        return Result(" ".join([*said, self._next_alarm_words(now)]), ["Alarm"], changed=True)
 
     def due_alarms(self, now: dt.datetime) -> list[dict]:
         """The alarms going off now, each once. One-off alarms are removed when they go off, or once missed."""
@@ -2446,7 +2515,7 @@ class Actions:
             else:
                 h, m = (int(x) for x in a["time"].split(":"))
                 t = now.replace(hour=h, minute=m, second=0, microsecond=0)
-                if now.weekday() in a["days"] and t <= now and a.get("last") != now.date().isoformat():
+                if now.weekday() in a["days"] and t <= now and now.date().isoformat() not in (a.get("last"), *a.get("skip", [])):
                     a["last"] = now.date().isoformat()   # gone off or missed: either way, not again today
                     (due if now < t + dt.timedelta(seconds=ALARM_WINDOW) else missed).append(a)
             keep.append(a)
@@ -3614,7 +3683,7 @@ class Actions:
             parts.append("Plans (what you're set to do later): " + "; ".join(self.plans.line(p) for p in plans[:12]) + ".")
         if alarms := self.alarms():
             now = dt.datetime.now().astimezone()
-            parts.append("Alarms: " + "; ".join(self._alarm_when(a) for a in sorted(alarms, key=lambda a: self._next_ring(a, now))[:8])
+            parts.append("Alarms: " + "; ".join(self._alarm_when(a) + self._skip_words(a, now) for a in sorted(alarms, key=lambda a: self._next_ring(a, now))[:8])
                          + f". Default alarm music: {self.alarm_music()}.")
         rems, left = self._reminders()
         if rems or left:

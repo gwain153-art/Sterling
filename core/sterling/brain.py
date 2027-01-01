@@ -598,7 +598,7 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                           "music": {"type": "string", "description": "A Spotify song or playlist to wake to. Leave out for the default alarm music."},
                           "default": {"type": "boolean", "description": "Also make this music the default for alarms."}, **_LOUD},
                           "required": ["time"]}})
-        tools.append({"name": "list_alarms", "description": "List George's alarms, numbered soonest first, then the recent history: each one set, changed, cancelled, "
+        tools.append({"name": "list_alarms", "description": "List George's alarms, numbered soonest first, then the recent history: each one set, changed, cancelled, skipped, "
                       "gone off, expired or put back, when and why. Answer 'why didn't my alarm go off' from that history, never from a guess.",
                       "input_schema": {"type": "object", "properties": {}}})
         tools.append({"name": "change_alarm", "description": "Change an alarm George already has, instead of setting a new one. Give only what changes: the rest stays as it was. "
@@ -612,8 +612,13 @@ def tools_for(room, upgrades: bool = True, web: bool = False, jabra: bool = Fals
                                    "description": "All the days it should repeat on, not just the added ones."},
                           "music": {"type": "string", "description": "A Spotify song or playlist to wake to."}, **_LOUD},
                           "required": ["alarm"]}})
-        tools.append({"name": "cancel_alarm", "description": "Cancel one alarm, by its number from list_alarms or its time, or 'all'.",
-                      "input_schema": {"type": "object", "properties": {"alarm": {"type": "string", "description": "E.g. '2', '07:00' or 'all'."}},
+        tools.append({"name": "cancel_alarm", "description": "Cancel one alarm, by its number from list_alarms or its time, or 'all'. "
+                      "If he names a day, always give date, in his own word: with it, only what rings that day goes, and a repeating alarm skips just that "
+                      "morning and keeps repeating (without it, a repeating alarm is cancelled for good). Between midnight and 5am 'today' and 'tomorrow' "
+                      "are unclear: nothing changes and the result gives both mornings, so ask him which he means, never guess, then give that date. "
+                      "To undo a skip, use change_alarm with the days it already has. Tell George the day, date and next alarm exactly as the result gives them.",
+                      "input_schema": {"type": "object", "properties": {"alarm": {"type": "string", "description": "E.g. '2', '07:00' or 'all' (with date: all that day)."},
+                                                                        "date": {"type": "string", "description": "'today', 'tomorrow', a weekday or YYYY-MM-DD."}},
                                        "required": ["alarm"]}})
         tools.append({"name": "stop_alarm", "description": "Stop the alarm that's going off now, or snooze it for nine minutes.",
                       "input_schema": {"type": "object", "properties": {"snooze": {"type": "boolean"}}}})
@@ -1047,7 +1052,7 @@ class Brain:
             return self.a.change_alarm(args.get("alarm", ""), args.get("time"), args.get("date") or None,
                                        days if isinstance(days, list) else None, args.get("music"), volume=args.get("volume"))
         if name == "cancel_alarm":
-            return self.a.cancel_alarm(args.get("alarm", ""))
+            return self.a.cancel_alarm(args.get("alarm", ""), args.get("date") or None)
         if name == "stop_alarm":
             return await self.a.stop_alarm(snooze=args.get("snooze") is True)
         if name == "set_heating":

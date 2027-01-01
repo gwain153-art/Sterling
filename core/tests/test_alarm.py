@@ -51,7 +51,7 @@ def test_repeating_alarm_list_and_cancel():
     assert not a.set_alarm("08:00", days=["someday"]).ok
     listing = a.list_alarms().reply
     assert "06:30 every weekday" in listing and "09:15 every weekend day" in listing
-    assert a.cancel_alarm("09:15").reply == "Cancelled the alarm for 09:15 every weekend day."
+    assert a.cancel_alarm("09:15").reply.startswith("Cancelled the alarm for 09:15 every weekend day, which was next due on S")
     assert not a.cancel_alarm("5").ok
     assert len(a.alarms()) == 1
     assert a.cancel_alarm("all").ok and a.list_alarms().reply == "No alarms set."
@@ -127,6 +127,90 @@ async def test_change_alarm_tool():
     hub.actions.set_alarm("06:30", days=WEEKDAYS)
     r = await hub.brain._tool("change_alarm", {"alarm": "06:30", "time": "06:00"})
     assert r.ok and "06:00 every weekday" in r.reply and len(hub.actions.alarms()) == 1
+
+
+THU, FRI = "Thursday 07 January 2027", "Friday 08 January 2027"
+
+
+def clock(day, h, m=0):
+    return dt.datetime(2027, 1, day, h, m).astimezone()
+
+
+NIGHT = clock(7, 4, 21)   # a Thursday
+
+
+@pytest.mark.parametrize("word", ["today", "Tomorrow"])
+@pytest.mark.parametrize("which", ["07:00", "1", "all"])
+def test_today_and_tomorrow_before_5am_change_nothing_and_give_both_mornings(word, which):
+    hub = make()
+    a = hub.actions
+    a.set_alarm("07:00", days=WEEKDAYS, now=NIGHT)
+    before = a.alarms()
+    r = a.cancel_alarm(which, word, now=NIGHT)
+    assert not r.ok and not r.changed and THU in r.reply and FRI in r.reply
+    assert a.alarms() == before and history(hub) == ["set"]
+
+
+def test_a_date_cancels_only_that_days_alarm():
+    a = make().actions
+    a.set_alarm("07:00", date="2027-01-07", now=NIGHT)
+    a.set_alarm("07:00", date="2027-01-08", now=NIGHT)
+    r = a.cancel_alarm("07:00", "2027-01-08", now=NIGHT)
+    assert r.changed and r.reply == f"Cancelled the alarm for 07:00 on {FRI}. The next alarm rings at 07:00 on {THU}."
+    assert [x["at"] for x in a.alarms()] == [clock(7, 7).timestamp()]
+    r = a.cancel_alarm("1", "fri", now=NIGHT)   # the one that's left is Thursday's
+    assert not r.ok and FRI in r.reply and len(a.alarms()) == 1
+    assert a.cancel_alarm("1", now=NIGHT).reply == f"Cancelled the alarm for 07:00 on {THU}. No alarms are set now."
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_repeating_alarm_misses_one_morning_and_rings_the_next_week():
+    hub = make()
+    a = hub.actions
+    a.set_alarm("07:00", days=["fri"], now=NIGHT)
+    r = a.cancel_alarm("07:00", "Friday", now=NIGHT)
+    assert r.reply == (f"Skipped the 07:00 alarm on {FRI} only: it still repeats every Fri. "
+                       "The next alarm rings at 07:00 on Friday 15 January 2027.")
+    assert a.list_alarms(now=NIGHT).reply.startswith(f"1. 07:00 every Fri (skipping {FRI}), playing")
+    assert a.alarm_list(now=NIGHT)[0]["next"] == clock(15, 7).isoformat()
+    assert history(hub) == ["set", "skipped once"] and FRI in a.alarm_history()
+    assert not a.cancel_alarm("07:00", "2027-01-08", now=NIGHT).ok   # already skipped
+    assert not await hub.check_alarms(clock(8, 7)) and history(hub) == ["set", "skipped once"]
+    assert "skipping" not in a.list_alarms(now=clock(9, 12)).reply   # over
+    assert await hub.check_alarms(clock(15, 7))
+
+
+def test_a_date_by_day_and_all_that_ring_then():
+    a, noon = make().actions, clock(7, 12)
+    a.set_alarm("07:00", days=WEEKDAYS, now=noon)
+    a.set_alarm("08:00", date="2027-01-08", now=noon)
+    a.set_alarm("09:00", date="2027-01-09", now=noon)
+    before = a.alarms()
+    for bad in ("today", "thursday", "soon", "2020-01-01"):   # today's has already gone
+        assert not a.cancel_alarm("07:00", bad, now=noon).changed
+        assert not a.cancel_alarm("all", bad, now=noon).changed
+    assert a.alarms() == before
+    r = a.cancel_alarm("all", "tomorrow", now=noon)
+    assert r.reply.count(FRI) == 2 and r.reply.endswith("The next alarm rings at 09:00 on Saturday 09 January 2027.")
+    assert [x["id"] for x in a.alarms()] == [1, 3]
+
+
+def test_a_skip_outlasts_a_new_time_and_giving_the_days_again_undoes_it():
+    a = make().actions
+    a.set_alarm("07:00", days=WEEKDAYS, now=NIGHT)
+    a.cancel_alarm("1", "fri", now=NIGHT)
+    assert f"06:30 every weekday (skipping {FRI})" in a.change_alarm("1", when="06:30", now=NIGHT).reply
+    assert "skipping" not in a.change_alarm("1", days=WEEKDAYS, now=NIGHT).reply and "skip" not in a.alarms()[0]
+
+
+@pytest.mark.asyncio
+async def test_cancel_alarm_tool_passes_the_date_on():
+    hub = make()
+    hub.actions.set_alarm("06:30", days=WEEKDAYS)
+    r = await hub.brain._tool("cancel_alarm", {"alarm": "06:30", "date": "2020-01-01"})
+    assert not r.ok and "Wednesday 01 January 2020" in r.reply and len(hub.actions.alarms()) == 1
+    tool = next(t for t in tools_for(hub.home.room) if t["name"] == "cancel_alarm")
+    assert "date" in tool["input_schema"]["properties"] and "ask him which" in tool["description"]
 
 
 def test_alarms_last_through_a_restart(tmp_path):
